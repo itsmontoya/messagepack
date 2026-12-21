@@ -1838,6 +1838,10 @@ func (d *reflectedDecoder) decodeAny(depth int) (value any, err error) {
 }
 
 func (d *reflectedDecoder) decodeAnyValue(tag byte, depth int) (value any, err error) {
+	if tag == 0xc0 || tag == 0xc1 || tag >= 0xc7 && tag <= 0xc9 || tag >= 0xd4 && tag <= 0xd8 {
+		return nil, d.reader.fail(readTypeError(tag))
+	}
+
 	if err = d.visit(depth + 1); err != nil {
 		return nil, err
 	}

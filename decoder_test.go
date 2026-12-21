@@ -942,6 +942,36 @@ func TestDecoderConcreteAdversarialAndErrors(t *testing.T) {
 			})
 		}
 	})
+	t.Run("invalid and ext tags at depth boundary", func(t *testing.T) {
+		var (
+			prefix = bytes.Repeat([]byte{0x91}, maximumReflectionDepth/2)
+			cases  = []struct {
+				name    string
+				tag     byte
+				wantErr error
+			}{
+				{name: "reserved 0xc1", tag: 0xc1, wantErr: ErrInvalidFormat},
+				{name: "ext8 0xc7", tag: 0xc7, wantErr: ErrUnsupportedType},
+				{name: "ext32 0xc9", tag: 0xc9, wantErr: ErrUnsupportedType},
+				{name: "fixext1 0xd4", tag: 0xd4, wantErr: ErrUnsupportedType},
+				{name: "fixext16 0xd8", tag: 0xd8, wantErr: ErrUnsupportedType},
+			}
+		)
+
+		for _, tt := range cases {
+			t.Run(tt.name, func(t *testing.T) {
+				var (
+					wire   = append(append([]byte(nil), prefix...), tt.tag)
+					target []any
+					err    = NewDecoder(bytes.NewReader(wire)).Decode(&target)
+				)
+
+				if err != tt.wantErr {
+					t.Fatalf("Decode %s at depth boundary = %v, want %v", tt.name, err, tt.wantErr)
+				}
+			})
+		}
+	})
 }
 
 func TestDecoderPublicMethods(t *testing.T) {

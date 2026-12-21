@@ -17,11 +17,6 @@ var defaultReaderLimits = ReaderLimits{
 	MaxSkipBytes:    defaultMaxSkipBytes,
 }
 
-// makeReaderLimitsWithDefault returns the finite limits used by new readers.
-func makeReaderLimitsWithDefault() (limits ReaderLimits) {
-	return defaultReaderLimits
-}
-
 // ReaderLimits bounds owned payload results and the work of each Skip call.
 // A zero field selects its finite default; no field can disable its limit.
 type ReaderLimits struct {

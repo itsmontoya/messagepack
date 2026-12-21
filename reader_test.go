@@ -3522,6 +3522,117 @@ func TestReaderPeekTagSkipAndReset(t *testing.T) {
 	}
 }
 
+func TestReaderTruncatedLargePayloadNoOOM(t *testing.T) {
+	var (
+		sources = []struct {
+			name  string
+			build func(wire []byte) (src io.Reader)
+		}{
+			{name: "bytes.Reader", build: func(wire []byte) (src io.Reader) {
+				return bytes.NewReader(wire)
+			}},
+			{name: "bytes.Buffer", build: func(wire []byte) (src io.Reader) {
+				return bytes.NewBuffer(append([]byte(nil), wire...))
+			}},
+			{name: "generic io.Reader", build: func(wire []byte) (src io.Reader) {
+				return &decoderTestReader{data: wire, maxRead: 16}
+			}},
+		}
+		cases = []struct {
+			name     string
+			wire     []byte
+			isString bool
+			wantErr  error
+		}{
+			{name: "str32 2GiB-1 truncated", wire: []byte{0xdb, 0x7f, 0xff, 0xff, 0xff, 'a', 'b'}, isString: true, wantErr: io.ErrUnexpectedEOF},
+			{name: "bin32 2GiB-1 truncated", wire: []byte{0xc6, 0x7f, 0xff, 0xff, 0xff, 1, 2}, isString: false, wantErr: io.ErrUnexpectedEOF},
+			{name: "str32 4GiB-1 truncated", wire: []byte{0xdb, 0xff, 0xff, 0xff, 0xff}, isString: true, wantErr: io.ErrUnexpectedEOF},
+			{name: "bin32 4GiB-1 truncated", wire: []byte{0xc6, 0xff, 0xff, 0xff, 0xff}, isString: false, wantErr: io.ErrUnexpectedEOF},
+		}
+	)
+
+	for _, source := range sources {
+		for _, tt := range cases {
+			t.Run(source.name+"/"+tt.name, func(t *testing.T) {
+				var (
+					r   = NewReader(source.build(tt.wire))
+					err error
+				)
+
+				if err = r.SetLimits(ReaderLimits{MaxPayloadBytes: math.MaxUint32}); err != nil {
+					t.Fatal(err)
+				}
+
+				if tt.isString {
+					var s string
+					s, err = r.DecodeString()
+					if s != "" {
+						t.Fatalf("DecodeString returned %q on truncated header", s)
+					}
+				} else {
+					var b []byte
+					b, err = r.DecodeBytes()
+					if b != nil {
+						t.Fatalf("DecodeBytes returned %d bytes on truncated header", len(b))
+					}
+				}
+
+				var want = tt.wantErr
+				if tt.wire[1] == 0xff && uint64(^uint(0)>>1) < math.MaxUint32 {
+					want = ErrOverflow
+				}
+
+				if !errors.Is(err, want) {
+					t.Fatalf("decode truncated large payload = %v, want %v", err, want)
+				}
+
+				if want == io.ErrUnexpectedEOF && errors.Is(err, io.EOF) {
+					t.Fatal("truncated large payload matched clean io.EOF")
+				}
+			})
+		}
+	}
+}
+
+func TestReaderStreamingLargePayloadGrowth(t *testing.T) {
+	for _, length := range []int{payloadBufferSize + 1, payloadBufferSize + 17, 2*payloadBufferSize + 5} {
+		t.Run(fmt.Sprintf("Bytes%d", length), func(t *testing.T) {
+			var (
+				want   = bytes.Repeat([]byte("abcde"), length/5+1)[:length]
+				strBuf bytes.Buffer
+				binBuf bytes.Buffer
+				err    error
+			)
+
+			if err = NewWriter(&strBuf).EncodeString(string(want)); err != nil {
+				t.Fatal(err)
+			}
+
+			if err = NewWriter(&binBuf).EncodeBytes(want); err != nil {
+				t.Fatal(err)
+			}
+
+			var (
+				strReader = &decoderTestReader{data: strBuf.Bytes(), maxRead: 4096}
+				gotStr    string
+			)
+
+			if gotStr, err = NewReader(strReader).DecodeString(); err != nil || gotStr != string(want) || strReader.position != len(strReader.data) {
+				t.Fatalf("DecodeString(%d) = (len %d, %v), position %d", length, len(gotStr), err, strReader.position)
+			}
+
+			var (
+				binReader = &decoderTestReader{data: binBuf.Bytes(), maxRead: 4096}
+				gotBin    []byte
+			)
+
+			if gotBin, err = NewReader(binReader).DecodeBytes(); err != nil || !bytes.Equal(gotBin, want) || cap(gotBin) != len(gotBin) || binReader.position != len(binReader.data) {
+				t.Fatalf("DecodeBytes(%d) = (len %d, cap %d, %v), position %d", length, len(gotBin), cap(gotBin), err, binReader.position)
+			}
+		})
+	}
+}
+
 func requireStreamHeaderFailure(t *testing.T, d *Reader, want error) {
 	t.Helper()
 	array, arrayErr := d.DecodeArrayHeader()

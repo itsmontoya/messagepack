@@ -623,6 +623,133 @@ func TestEncoderReflectionMapHookAddressability(t *testing.T) {
 	}
 }
 
+func TestEncoderReflectionInterfaceDepthParity(t *testing.T) {
+	type myAny any
+
+	var (
+		buildAnySlice = func(levels int, leaf any) (out any) {
+			out = leaf
+			for index := 0; index < levels; index++ {
+				out = []any{out}
+			}
+
+			return out
+		}
+		buildMyAnySlice = func(levels int, leaf any) (out any) {
+			var current myAny = leaf
+			for index := 0; index < levels; index++ {
+				current = []myAny{current}
+			}
+
+			return current
+		}
+		buildMapStringAny = func(levels int, leaf any) (out any) {
+			out = leaf
+			for index := 0; index < levels; index++ {
+				out = map[string]any{"k": out}
+			}
+
+			return out
+		}
+		buildMapStringMyAny = func(levels int, leaf any) (out any) {
+			var current myAny = leaf
+			for index := 0; index < levels; index++ {
+				current = map[string]myAny{"k": current}
+			}
+
+			return current
+		}
+		buildMapAnyAny = func(levels int, leaf any) (out any) {
+			out = leaf
+			for index := 0; index < levels; index++ {
+				var key any = "k"
+				if index == 0 && leaf == nil {
+					key = nil
+				}
+
+				out = map[any]any{key: out}
+			}
+
+			return out
+		}
+		buildMapMyAnyMyAny = func(levels int, leaf any) (out any) {
+			var current myAny = leaf
+			for index := 0; index < levels; index++ {
+				var key myAny = "k"
+				if index == 0 && leaf == nil {
+					key = nil
+				}
+
+				current = map[myAny]myAny{key: current}
+			}
+
+			return current
+		}
+		maxLevels = maximumReflectionDepth / 2
+		tests     = []struct {
+			name    string
+			fast    any
+			generic any
+			wantErr error
+		}{
+			{name: "[]any max non-nil", fast: buildAnySlice(maxLevels-1, 1), generic: buildMyAnySlice(maxLevels-1, 1)},
+			{name: "[]any over non-nil", fast: buildAnySlice(maxLevels, 1), generic: buildMyAnySlice(maxLevels, 1), wantErr: ErrLimitExceeded},
+			{name: "[]any max nil", fast: buildAnySlice(maxLevels, nil), generic: buildMyAnySlice(maxLevels, nil)},
+			{name: "[]any over nil", fast: buildAnySlice(maxLevels+1, nil), generic: buildMyAnySlice(maxLevels+1, nil), wantErr: ErrLimitExceeded},
+			{name: "map[string]any max non-nil", fast: buildMapStringAny(maxLevels-1, 1), generic: buildMapStringMyAny(maxLevels-1, 1)},
+			{name: "map[string]any over non-nil", fast: buildMapStringAny(maxLevels, 1), generic: buildMapStringMyAny(maxLevels, 1), wantErr: ErrLimitExceeded},
+			{name: "map[string]any max nil", fast: buildMapStringAny(maxLevels, nil), generic: buildMapStringMyAny(maxLevels, nil)},
+			{name: "map[any]any max non-nil", fast: buildMapAnyAny(maxLevels-1, 1), generic: buildMapMyAnyMyAny(maxLevels-1, 1)},
+			{name: "map[any]any over non-nil", fast: buildMapAnyAny(maxLevels, 1), generic: buildMapMyAnyMyAny(maxLevels, 1), wantErr: ErrLimitExceeded},
+			{name: "map[any]any max nil key and value", fast: buildMapAnyAny(maxLevels, nil), generic: buildMapMyAnyMyAny(maxLevels, nil)},
+			{name: "map[any]any over nil", fast: buildMapAnyAny(maxLevels+1, nil), generic: buildMapMyAnyMyAny(maxLevels+1, nil), wantErr: ErrLimitExceeded},
+		}
+	)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				fastBuf    bytes.Buffer
+				genericBuf bytes.Buffer
+				fastErr    = NewEncoder(&fastBuf).Encode(tt.fast)
+				genericErr = NewEncoder(&genericBuf).Encode(tt.generic)
+			)
+
+			if fastErr != tt.wantErr || genericErr != tt.wantErr {
+				t.Fatalf("Encode fast=%v generic=%v, want %v", fastErr, genericErr, tt.wantErr)
+			}
+
+			if tt.wantErr == nil && !bytes.Equal(fastBuf.Bytes(), genericBuf.Bytes()) {
+				t.Fatalf("wire mismatch between fast and generic interface paths")
+			}
+		})
+	}
+}
+
+func TestEncoderCloseReleasesBufferWriter(t *testing.T) {
+	var (
+		output bytes.Buffer
+		e      = NewEncoder(&output)
+		err    error
+	)
+
+	if err = e.Encode("hello"); err != nil {
+		t.Fatal(err)
+	}
+
+	if e.reflected.writer.state.bufferWriter != &output {
+		t.Fatal("expected bufferWriter to reference attached buffer before Close")
+	}
+
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if e.reflected.writer.state.writer != nil || e.reflected.writer.state.bufferWriter != nil {
+		t.Fatal("Close retained writer or bufferWriter reference")
+	}
+}
+
 func TestEncoderPublicMethods(t *testing.T) {
 	var (
 		typ  = reflect.TypeOf(&Encoder{})

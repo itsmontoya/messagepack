@@ -221,7 +221,7 @@ func (w *Writer) EncodeString(value string) (err error) {
 
 	var buffer = w.payloadBuffer(min(len(value), payloadBufferSize))
 	for len(value) > 0 {
-		n := copy(buffer, value)
+		var n = copy(buffer, value)
 		if _, err = w.writeReady("encode string", buffer[:n]); err != nil {
 			return err
 		}

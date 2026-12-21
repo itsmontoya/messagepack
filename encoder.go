@@ -78,5 +78,6 @@ func (e *Encoder) Close() (err error) {
 	}
 
 	e.reflected.writer.state.writer = nil
+	e.reflected.writer.state.bufferWriter = nil
 	return e.reflected.writer.state.err
 }

@@ -100,9 +100,20 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		return e.fail(ErrLimitExceeded)
 	}
 
-	switch v := value.(type) {
-	case nil:
+	if value == nil {
 		return e.writer.EncodeNil()
+	}
+
+	if depth+1 == maximumReflectionDepth {
+		if hook, ok := value.(Encodee); ok {
+			return hook.EncodeMessagePack(e.writer)
+		}
+
+		return e.fail(ErrLimitExceeded)
+	}
+
+	depth++
+	switch v := value.(type) {
 	case string:
 		return e.writer.EncodeString(v)
 	case int64:
