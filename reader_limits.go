@@ -10,14 +10,16 @@ const (
 	defaultMaxSkipBytes    = 67108864
 )
 
+var defaultReaderLimits = ReaderLimits{
+	MaxPayloadBytes: defaultMaxPayloadBytes,
+	MaxSkipDepth:    defaultMaxSkipDepth,
+	MaxSkipValues:   defaultMaxSkipValues,
+	MaxSkipBytes:    defaultMaxSkipBytes,
+}
+
 // makeReaderLimitsWithDefault returns the finite limits used by new readers.
 func makeReaderLimitsWithDefault() (limits ReaderLimits) {
-	return ReaderLimits{
-		MaxPayloadBytes: defaultMaxPayloadBytes,
-		MaxSkipDepth:    defaultMaxSkipDepth,
-		MaxSkipValues:   defaultMaxSkipValues,
-		MaxSkipBytes:    defaultMaxSkipBytes,
-	}
+	return defaultReaderLimits
 }
 
 // ReaderLimits bounds owned payload results and the work of each Skip call.

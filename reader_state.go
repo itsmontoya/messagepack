@@ -1,10 +1,20 @@
 package messagepack
 
-import "io"
+import (
+	"bytes"
+	"io"
+)
+
+const (
+	readerKindGeneric uint8 = iota
+	readerKindBytesReader
+	readerKindBytesBuffer
+)
 
 // newReaderState allocates detached state for a Reader to initialize.
 func newReaderState() (out *readerState) {
 	var s readerState
+	s.limits = defaultReaderLimits
 	return &s
 }
 
@@ -15,6 +25,21 @@ type readerState struct {
 	eof    bool
 	tag    byte
 	hasTag bool
+	kind   uint8
 	limits ReaderLimits
 	buffer []byte
+}
+
+func readerKind(src io.Reader) (kind uint8) {
+	switch value := src.(type) {
+	case *bytes.Reader:
+		if value != nil {
+			return readerKindBytesReader
+		}
+	case *bytes.Buffer:
+		if value != nil {
+			return readerKindBytesBuffer
+		}
+	}
+	return readerKindGeneric
 }
