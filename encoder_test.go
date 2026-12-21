@@ -593,6 +593,36 @@ func TestEncoderUninitialized(t *testing.T) {
 	}
 }
 
+func TestEncoderReflectionMapHookAddressability(t *testing.T) {
+	type holder struct {
+		Value encoderTestEncodee
+	}
+	var (
+		output bytes.Buffer
+		e      = NewEncoder(&output)
+		calls  int
+		hook   = encoderTestEncodee{encode: func(w Writer) (err error) {
+			calls++
+			return w.EncodeBool(true)
+		}}
+		err error
+	)
+
+	if err = e.Encode(map[string]holder{"k": {Value: hook}}); err != nil || calls != 0 {
+		t.Fatalf("map value hook = %v, calls %d, want (nil, 0)", err, calls)
+	}
+
+	output.Reset()
+	if err = e.Encode(map[string]*holder{"k": {Value: hook}}); err != nil || calls != 1 {
+		t.Fatalf("map pointer hook = %v, calls %d, want (nil, 1)", err, calls)
+	}
+
+	output.Reset()
+	if err = e.Encode(map[string][]holder{"k": {{Value: hook}}}); err != nil || calls != 2 {
+		t.Fatalf("map slice hook = %v, calls %d, want (nil, 2)", err, calls)
+	}
+}
+
 func TestEncoderPublicMethods(t *testing.T) {
 	var (
 		typ  = reflect.TypeOf(&Encoder{})

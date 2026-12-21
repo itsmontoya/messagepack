@@ -11,7 +11,7 @@ import (
 // A nil interface leaves the Decoder unattached.
 func NewDecoder(r io.Reader) (out *Decoder) {
 	var d Decoder
-	d.reflected.reader.Reset(r)
+	d.reflected.reader.resetWithState(&d.readerState, r)
 	return &d
 }
 
@@ -20,8 +20,9 @@ func NewDecoder(r io.Reader) (out *Decoder) {
 // Its zero value is unattached. Decoding failures are terminal;
 // instances must not be copied after first use or used concurrently.
 type Decoder struct {
-	reflected reflectedDecoder
-	closed    bool
+	reflected   reflectedDecoder
+	readerState readerState
+	closed      bool
 }
 
 // Decode uses Decodee when available and otherwise reflects a non-nil pointer target.
@@ -46,19 +47,32 @@ func (d *Decoder) Decode(value any) (err error) {
 	if decodee, ok = value.(Decodee); ok {
 		err = decodee.DecodeMessagePack(d.reflected.reader)
 	} else {
-		var reflected = reflect.ValueOf(value)
+		var (
+			handled   bool
+			supported bool
+		)
 
-		if !reflected.IsValid() || reflected.Kind() != reflect.Pointer || reflected.IsNil() {
+		handled, supported, err = d.reflected.decodeConcrete(value)
+		if !supported {
 			return ErrUnsupportedType
 		}
 
-		if !supportsReflection(reflected.Elem().Kind()) {
-			return ErrUnsupportedType
+		if !handled {
+			var reflected = reflect.ValueOf(value)
+
+			if !reflected.IsValid() || reflected.Kind() != reflect.Pointer || reflected.IsNil() {
+				return ErrUnsupportedType
+			}
+
+			if !supportsReflection(reflected.Elem().Kind()) {
+				return ErrUnsupportedType
+			}
+
+			d.reflected.remainingVisits = maximumReflectionVisits
+			d.reflected.started = false
+			err = d.reflected.decode(reflected.Elem(), 0)
 		}
 
-		d.reflected.remainingVisits = maximumReflectionVisits
-		d.reflected.started = false
-		err = d.reflected.decode(reflected.Elem(), 0)
 		if err == nil {
 			err = d.reflected.reader.state.err
 		}

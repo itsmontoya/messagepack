@@ -40,6 +40,11 @@ func (w *Writer) Reset(dst io.Writer) {
 	s.err = nil
 }
 
+func (w *Writer) resetWithState(state *writerState, dst io.Writer) {
+	w.state = state
+	w.Reset(dst)
+}
+
 // EncodeNil writes a nil value, preserving the distinction from empty payloads.
 func (w *Writer) EncodeNil() (err error) {
 	return w.writeByte("encode nil", 0xc0)

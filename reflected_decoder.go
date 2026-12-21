@@ -1,16 +1,446 @@
 package messagepack
 
-import "reflect"
+import (
+	"math"
+	"reflect"
+)
 
 // reflectedDecoder materializes one value within finite traversal and payload limits.
 type reflectedDecoder struct {
 	reader          Reader
 	remainingVisits uint64
 	started         bool
+	lastType        reflect.Type
+	lastPlan        *reflectionPlan
+}
+
+func (d *reflectedDecoder) lookupPlan(typ reflect.Type) (plan *reflectionPlan) {
+	if d.lastType == typ {
+		return d.lastPlan
+	}
+
+	plan = lookupReflectionPlan(typ)
+	d.lastType = typ
+	d.lastPlan = plan
+	return plan
+}
+
+func (d *reflectedDecoder) decodeConcrete(value any) (handled bool, supported bool, err error) {
+	switch dst := value.(type) {
+	case *bool:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		var decoded bool
+		if decoded, err = d.reader.DecodeBool(); err != nil {
+			return true, true, err
+		}
+
+		d.started = true
+		*dst = decoded
+		return true, true, nil
+	case *int:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		var decoded int64
+		if decoded, err = d.reader.DecodeInt64(); err != nil {
+			return true, true, err
+		}
+
+		d.started = true
+		if int64(int(decoded)) != decoded {
+			return true, true, d.reader.fail(ErrOverflow)
+		}
+
+		*dst = int(decoded)
+		return true, true, nil
+	case *int8:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		var decoded int64
+		if decoded, err = d.reader.DecodeInt64(); err != nil {
+			return true, true, err
+		}
+
+		d.started = true
+		if decoded < math.MinInt8 || decoded > math.MaxInt8 {
+			return true, true, d.reader.fail(ErrOverflow)
+		}
+
+		*dst = int8(decoded)
+		return true, true, nil
+	case *int16:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		var decoded int64
+		if decoded, err = d.reader.DecodeInt64(); err != nil {
+			return true, true, err
+		}
+
+		d.started = true
+		if decoded < math.MinInt16 || decoded > math.MaxInt16 {
+			return true, true, d.reader.fail(ErrOverflow)
+		}
+
+		*dst = int16(decoded)
+		return true, true, nil
+	case *int32:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		var decoded int64
+		if decoded, err = d.reader.DecodeInt64(); err != nil {
+			return true, true, err
+		}
+
+		d.started = true
+		if decoded < math.MinInt32 || decoded > math.MaxInt32 {
+			return true, true, d.reader.fail(ErrOverflow)
+		}
+
+		*dst = int32(decoded)
+		return true, true, nil
+	case *int64:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		var decoded int64
+		if decoded, err = d.reader.DecodeInt64(); err != nil {
+			return true, true, err
+		}
+
+		d.started = true
+		*dst = decoded
+		return true, true, nil
+	case *uint:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		var decoded uint64
+		if decoded, err = d.reader.DecodeUint64(); err != nil {
+			return true, true, err
+		}
+
+		d.started = true
+		if uint64(uint(decoded)) != decoded {
+			return true, true, d.reader.fail(ErrOverflow)
+		}
+
+		*dst = uint(decoded)
+		return true, true, nil
+	case *uint8:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		var decoded uint64
+		if decoded, err = d.reader.DecodeUint64(); err != nil {
+			return true, true, err
+		}
+
+		d.started = true
+		if decoded > math.MaxUint8 {
+			return true, true, d.reader.fail(ErrOverflow)
+		}
+
+		*dst = uint8(decoded)
+		return true, true, nil
+	case *uint16:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		var decoded uint64
+		if decoded, err = d.reader.DecodeUint64(); err != nil {
+			return true, true, err
+		}
+
+		d.started = true
+		if decoded > math.MaxUint16 {
+			return true, true, d.reader.fail(ErrOverflow)
+		}
+
+		*dst = uint16(decoded)
+		return true, true, nil
+	case *uint32:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		var decoded uint64
+		if decoded, err = d.reader.DecodeUint64(); err != nil {
+			return true, true, err
+		}
+
+		d.started = true
+		if decoded > math.MaxUint32 {
+			return true, true, d.reader.fail(ErrOverflow)
+		}
+
+		*dst = uint32(decoded)
+		return true, true, nil
+	case *uint64:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		var decoded uint64
+		if decoded, err = d.reader.DecodeUint64(); err != nil {
+			return true, true, err
+		}
+
+		d.started = true
+		*dst = decoded
+		return true, true, nil
+	case *uintptr:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		var decoded uint64
+		if decoded, err = d.reader.DecodeUint64(); err != nil {
+			return true, true, err
+		}
+
+		d.started = true
+		if uint64(uintptr(decoded)) != decoded {
+			return true, true, d.reader.fail(ErrOverflow)
+		}
+
+		*dst = uintptr(decoded)
+		return true, true, nil
+	case *float32:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		var decoded float32
+		if decoded, err = d.reader.DecodeFloat32(); err != nil {
+			return true, true, err
+		}
+
+		d.started = true
+		*dst = decoded
+		return true, true, nil
+	case *float64:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		var decoded float64
+		if decoded, err = d.reader.DecodeFloat64(); err != nil {
+			return true, true, err
+		}
+
+		d.started = true
+		*dst = decoded
+		return true, true, nil
+	case *string:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		var decoded string
+		if decoded, err = d.reader.DecodeString(); err != nil {
+			return true, true, err
+		}
+
+		d.started = true
+		*dst = decoded
+		return true, true, nil
+	case *[]byte:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		return true, true, d.decodeBytesTarget(dst)
+	case *[]string:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		return true, true, d.decodeStringSlice(dst, 0)
+	case *[]int:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		return true, true, d.decodeIntSlice(dst, 0)
+	case *[]int64:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		return true, true, d.decodeInt64Slice(dst, 0)
+	case *[]uint64:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		return true, true, d.decodeUint64Slice(dst, 0)
+	case *[]float64:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		return true, true, d.decodeFloat64Slice(dst, 0)
+	case *[]bool:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		return true, true, d.decodeBoolSlice(dst, 0)
+	case *[]any:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		return true, true, d.decodeAnySlice(dst, 0)
+	case *map[string]string:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		return true, true, d.decodeMapStringString(dst, 0)
+	case *map[string]int:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		return true, true, d.decodeMapStringInt(dst, 0)
+	case *map[string]int64:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		return true, true, d.decodeMapStringInt64(dst, 0)
+	case *map[string]uint64:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		return true, true, d.decodeMapStringUint64(dst, 0)
+	case *map[string]float64:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		return true, true, d.decodeMapStringFloat64(dst, 0)
+	case *map[string]bool:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		return true, true, d.decodeMapStringBool(dst, 0)
+	case *map[string]any:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		return true, true, d.decodeMapStringAny(dst, 0)
+	case *map[any]any:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits - 1
+		d.started = false
+		return true, true, d.decodeMapAnyAny(dst, 0)
+	case *any:
+		if dst == nil {
+			return false, false, nil
+		}
+
+		if *dst != nil {
+			return false, true, nil
+		}
+
+		d.remainingVisits = maximumReflectionVisits
+		d.started = false
+		var decoded any
+		if decoded, err = d.decodeAny(0); err != nil {
+			return true, true, err
+		}
+
+		*dst = decoded
+		return true, true, nil
+	default:
+		return false, true, nil
+	}
 }
 
 func (d *reflectedDecoder) decode(value reflect.Value, depth int) (err error) {
-	return d.decodePlanned(value, lookupReflectionPlan(value.Type()), depth)
+	return d.decodePlanned(value, d.lookupPlan(value.Type()), depth)
 }
 
 func (d *reflectedDecoder) decodePlanned(value reflect.Value, plan *reflectionPlan, depth int) (err error) {
@@ -18,7 +448,158 @@ func (d *reflectedDecoder) decodePlanned(value reflect.Value, plan *reflectionPl
 		return err
 	}
 
-	plan.once.Do(plan.initialize)
+	if !plan.initialized.Load() {
+		plan.once.Do(plan.initialize)
+	}
+
+	switch plan.decodeKind {
+	case planKindUint64:
+		var decoded uint64
+		if decoded, err = d.reader.DecodeUint64(); err != nil {
+			return err
+		}
+
+		d.started = true
+		value.SetUint(decoded)
+		return nil
+	case planKindInt64:
+		var decoded int64
+		if decoded, err = d.reader.DecodeInt64(); err != nil {
+			return err
+		}
+
+		d.started = true
+		value.SetInt(decoded)
+		return nil
+	case planKindString:
+		var decoded string
+		if decoded, err = d.reader.DecodeString(); err != nil {
+			return err
+		}
+
+		d.started = true
+		value.SetString(decoded)
+		return nil
+	case planKindBool:
+		var decoded bool
+		if decoded, err = d.reader.DecodeBool(); err != nil {
+			return err
+		}
+
+		d.started = true
+		value.SetBool(decoded)
+		return nil
+	case planKindFloat64:
+		var decoded float64
+		if decoded, err = d.reader.DecodeFloat64(); err != nil {
+			return err
+		}
+
+		d.started = true
+		value.SetFloat(decoded)
+		return nil
+	case planKindUint:
+		var decoded uint64
+		if decoded, err = d.reader.DecodeUint64(); err != nil {
+			return err
+		}
+
+		d.started = true
+		if value.OverflowUint(decoded) {
+			return d.reader.fail(ErrOverflow)
+		}
+
+		value.SetUint(decoded)
+		return nil
+	case planKindInt:
+		var decoded int64
+		if decoded, err = d.reader.DecodeInt64(); err != nil {
+			return err
+		}
+
+		d.started = true
+		if value.OverflowInt(decoded) {
+			return d.reader.fail(ErrOverflow)
+		}
+
+		value.SetInt(decoded)
+		return nil
+	case planKindFloat32:
+		return d.decodeFloat32Value(value)
+	case planKindStruct:
+		return d.decodeStruct(value, plan.fields, plan.fieldsByName, depth)
+	case planKindArray:
+		return d.decodeFixedArray(value, plan.element, depth)
+	case planKindBytes:
+		return d.decodeNullableBytes(value)
+	case planKindPointer:
+		return d.decodePointerFast(plan, value, depth)
+	case planKindSliceString:
+		if value.CanAddr() {
+			return d.decodeStringSlice(value.Addr().Interface().(*[]string), depth)
+		}
+	case planKindSliceInt:
+		if value.CanAddr() {
+			return d.decodeIntSlice(value.Addr().Interface().(*[]int), depth)
+		}
+	case planKindSliceInt64:
+		if value.CanAddr() {
+			return d.decodeInt64Slice(value.Addr().Interface().(*[]int64), depth)
+		}
+	case planKindSliceUint64:
+		if value.CanAddr() {
+			return d.decodeUint64Slice(value.Addr().Interface().(*[]uint64), depth)
+		}
+	case planKindSliceFloat64:
+		if value.CanAddr() {
+			return d.decodeFloat64Slice(value.Addr().Interface().(*[]float64), depth)
+		}
+	case planKindSliceBool:
+		if value.CanAddr() {
+			return d.decodeBoolSlice(value.Addr().Interface().(*[]bool), depth)
+		}
+	case planKindSliceAny:
+		if value.CanAddr() {
+			return d.decodeAnySlice(value.Addr().Interface().(*[]any), depth)
+		}
+	case planKindMapStringString:
+		if value.CanAddr() {
+			return d.decodeMapStringString(value.Addr().Interface().(*map[string]string), depth)
+		}
+	case planKindMapStringInt:
+		if value.CanAddr() {
+			return d.decodeMapStringInt(value.Addr().Interface().(*map[string]int), depth)
+		}
+	case planKindMapStringInt64:
+		if value.CanAddr() {
+			return d.decodeMapStringInt64(value.Addr().Interface().(*map[string]int64), depth)
+		}
+	case planKindMapStringUint64:
+		if value.CanAddr() {
+			return d.decodeMapStringUint64(value.Addr().Interface().(*map[string]uint64), depth)
+		}
+	case planKindMapStringFloat64:
+		if value.CanAddr() {
+			return d.decodeMapStringFloat64(value.Addr().Interface().(*map[string]float64), depth)
+		}
+	case planKindMapStringBool:
+		if value.CanAddr() {
+			return d.decodeMapStringBool(value.Addr().Interface().(*map[string]bool), depth)
+		}
+	case planKindMapStringAny:
+		if value.CanAddr() {
+			return d.decodeMapStringAny(value.Addr().Interface().(*map[string]any), depth)
+		}
+	case planKindMapAnyAny:
+		if value.CanAddr() {
+			return d.decodeMapAnyAny(value.Addr().Interface().(*map[any]any), depth)
+		}
+	}
+
+	return d.decodeGeneric(plan, value, depth)
+}
+
+func (d *reflectedDecoder) decodeGeneric(plan *reflectionPlan, value reflect.Value, depth int) (err error) {
 	if plan.kind == reflect.Pointer && value.IsNil() && value.CanSet() {
 		value.Set(reflect.New(value.Type().Elem()))
 	}
@@ -50,7 +631,7 @@ func (d *reflectedDecoder) decodePlanned(value reflect.Value, plan *reflectionPl
 		return nil
 	}
 
-	return plan.decode(d, value, tag, depth)
+	return plan.decode(d, plan, value, tag, depth)
 }
 
 func (d *reflectedDecoder) visit(depth int) (err error) {
@@ -62,11 +643,34 @@ func (d *reflectedDecoder) visit(depth int) (err error) {
 	return nil
 }
 
-func (d *reflectedDecoder) decodePointer(value reflect.Value, element *reflectionPlan, depth int) (err error) {
-	return d.decodePlanned(value.Elem(), element, depth+1)
+func (d *reflectedDecoder) decodePointer(plan *reflectionPlan, value reflect.Value, _ byte, depth int) (err error) {
+	return d.decodePlanned(value.Elem(), plan.element, depth+1)
 }
 
-func (d *reflectedDecoder) decodeBool(value reflect.Value, _ byte, _ int) (err error) {
+func (d *reflectedDecoder) decodePointerFast(plan *reflectionPlan, value reflect.Value, depth int) (err error) {
+	var tag byte
+	if tag, err = d.reader.peekTag(); err != nil {
+		return err
+	}
+
+	d.started = true
+	if tag == 0xc0 {
+		if err = d.reader.DecodeNil(); err != nil {
+			return err
+		}
+
+		value.SetZero()
+		return nil
+	}
+
+	if value.IsNil() && value.CanSet() {
+		value.Set(reflect.New(value.Type().Elem()))
+	}
+
+	return d.decodePlanned(value.Elem(), plan.element, depth+1)
+}
+
+func (d *reflectedDecoder) decodeBool(_ *reflectionPlan, value reflect.Value, _ byte, _ int) (err error) {
 	var decoded bool
 	if decoded, err = d.reader.DecodeBool(); err != nil {
 		return err
@@ -76,7 +680,7 @@ func (d *reflectedDecoder) decodeBool(value reflect.Value, _ byte, _ int) (err e
 	return nil
 }
 
-func (d *reflectedDecoder) decodeString(value reflect.Value, _ byte, _ int) (err error) {
+func (d *reflectedDecoder) decodeString(_ *reflectionPlan, value reflect.Value, _ byte, _ int) (err error) {
 	var decoded string
 	if decoded, err = d.reader.DecodeString(); err != nil {
 		return err
@@ -86,11 +690,11 @@ func (d *reflectedDecoder) decodeString(value reflect.Value, _ byte, _ int) (err
 	return nil
 }
 
-func (d *reflectedDecoder) decodeUnsupported(_ reflect.Value, _ byte, _ int) (err error) {
+func (d *reflectedDecoder) decodeUnsupported(_ *reflectionPlan, _ reflect.Value, _ byte, _ int) (err error) {
 	return d.reader.fail(ErrUnsupportedType)
 }
 
-func (d *reflectedDecoder) decodeInt(value reflect.Value, _ byte, _ int) (err error) {
+func (d *reflectedDecoder) decodeInt(_ *reflectionPlan, value reflect.Value, _ byte, _ int) (err error) {
 	var decoded int64
 	if decoded, err = d.reader.DecodeInt64(); err != nil {
 		return err
@@ -104,7 +708,7 @@ func (d *reflectedDecoder) decodeInt(value reflect.Value, _ byte, _ int) (err er
 	return nil
 }
 
-func (d *reflectedDecoder) decodeUint(value reflect.Value, _ byte, _ int) (err error) {
+func (d *reflectedDecoder) decodeUint(_ *reflectionPlan, value reflect.Value, _ byte, _ int) (err error) {
 	var decoded uint64
 	if decoded, err = d.reader.DecodeUint64(); err != nil {
 		return err
@@ -118,15 +722,25 @@ func (d *reflectedDecoder) decodeUint(value reflect.Value, _ byte, _ int) (err e
 	return nil
 }
 
-func (d *reflectedDecoder) decodeFloat(value reflect.Value, _ byte, _ int) (err error) {
-	if value.Kind() == reflect.Float32 {
-		var narrow float32
-		if narrow, err = d.reader.DecodeFloat32(); err != nil {
-			return err
-		}
+func (d *reflectedDecoder) decodeFloat32Value(value reflect.Value) (err error) {
+	var narrow float32
+	if narrow, err = d.reader.DecodeFloat32(); err != nil {
+		return err
+	}
 
-		value.Set(reflect.ValueOf(narrow).Convert(value.Type()))
+	d.started = true
+	if value.CanAddr() {
+		*value.Addr().Convert(reflect.TypeFor[*float32]()).Interface().(*float32) = narrow
 		return nil
+	}
+
+	value.Set(reflect.ValueOf(narrow).Convert(value.Type()))
+	return nil
+}
+
+func (d *reflectedDecoder) decodeFloat(_ *reflectionPlan, value reflect.Value, _ byte, _ int) (err error) {
+	if value.Kind() == reflect.Float32 {
+		return d.decodeFloat32Value(value)
 	}
 
 	var decoded float64
@@ -138,7 +752,7 @@ func (d *reflectedDecoder) decodeFloat(value reflect.Value, _ byte, _ int) (err 
 	return nil
 }
 
-func (d *reflectedDecoder) decodeBytes(value reflect.Value, _ byte, _ int) (err error) {
+func (d *reflectedDecoder) decodeBytes(_ *reflectionPlan, value reflect.Value, _ byte, _ int) (err error) {
 	var decoded []byte
 	if decoded, err = d.reader.readPayload("decode reflected bytes", false, value.Bytes()); err != nil {
 		return err
@@ -148,7 +762,413 @@ func (d *reflectedDecoder) decodeBytes(value reflect.Value, _ byte, _ int) (err 
 	return nil
 }
 
-func (d *reflectedDecoder) decodeArray(value reflect.Value, element *reflectionPlan, depth int) (err error) {
+func (d *reflectedDecoder) decodeNullableBytes(value reflect.Value) (err error) {
+	var tag byte
+	if tag, err = d.reader.peekTag(); err != nil {
+		return err
+	}
+
+	d.started = true
+	if tag == 0xc0 {
+		if err = d.reader.DecodeNil(); err != nil {
+			return err
+		}
+
+		value.SetZero()
+		return nil
+	}
+
+	var decoded []byte
+	if decoded, err = d.reader.readPayload("decode reflected bytes", false, value.Bytes()); err != nil {
+		return err
+	}
+
+	value.SetBytes(decoded)
+	return nil
+}
+
+func (d *reflectedDecoder) decodeBytesTarget(dst *[]byte) (err error) {
+	var tag byte
+	if tag, err = d.reader.peekTag(); err != nil {
+		return err
+	}
+
+	d.started = true
+	if tag == 0xc0 {
+		if err = d.reader.DecodeNil(); err != nil {
+			return err
+		}
+
+		*dst = nil
+		return nil
+	}
+
+	var decoded []byte
+	if decoded, err = d.reader.readPayload("decode reflected bytes", false, *dst); err != nil {
+		return err
+	}
+
+	*dst = decoded
+	return nil
+}
+
+func (d *reflectedDecoder) decodeSliceHeader(depth int, leaf bool) (count uint32, isNil bool, err error) {
+	var tag byte
+	if tag, err = d.reader.peekTag(); err != nil {
+		return 0, false, err
+	}
+
+	d.started = true
+	if tag == 0xc0 {
+		if err = d.reader.DecodeNil(); err != nil {
+			return 0, false, err
+		}
+
+		return 0, true, nil
+	}
+
+	if count, err = d.reader.DecodeArrayHeader(); err != nil {
+		return 0, false, err
+	}
+
+	if uint64(count) > d.remainingVisits {
+		return 0, false, d.reader.fail(ErrLimitExceeded)
+	}
+
+	if leaf && count > 0 {
+		if depth+1 == maximumReflectionDepth {
+			return 0, false, d.reader.fail(ErrLimitExceeded)
+		}
+
+		d.remainingVisits -= uint64(count)
+	}
+
+	return count, false, nil
+}
+
+func (d *reflectedDecoder) decodeMapHeader(depth int, leaf bool) (count uint32, isNil bool, err error) {
+	var tag byte
+	if tag, err = d.reader.peekTag(); err != nil {
+		return 0, false, err
+	}
+
+	d.started = true
+	if tag == 0xc0 {
+		if err = d.reader.DecodeNil(); err != nil {
+			return 0, false, err
+		}
+
+		return 0, true, nil
+	}
+
+	if count, err = d.reader.DecodeMapHeader(); err != nil {
+		return 0, false, err
+	}
+
+	if uint64(count)*2 > d.remainingVisits {
+		return 0, false, d.reader.fail(ErrLimitExceeded)
+	}
+
+	if leaf && count > 0 {
+		if depth+1 == maximumReflectionDepth {
+			return 0, false, d.reader.fail(ErrLimitExceeded)
+		}
+
+		d.remainingVisits -= uint64(count) * 2
+	}
+
+	return count, false, nil
+}
+
+func (d *reflectedDecoder) decodeStringSlice(dst *[]string, depth int) (err error) {
+	var (
+		count uint32
+		isNil bool
+	)
+
+	if count, isNil, err = d.decodeSliceHeader(depth, true); err != nil || isNil {
+		if err == nil {
+			*dst = nil
+		}
+
+		return err
+	}
+
+	if count == 0 {
+		*dst = make([]string, 0)
+		return nil
+	}
+
+	if count <= maxInitialSliceCap {
+		var decoded = make([]string, int(count))
+		for index := range decoded {
+			if decoded[index], err = d.reader.DecodeString(); err != nil {
+				return err
+			}
+		}
+		*dst = decoded
+		return nil
+	}
+
+	var decoded = make([]string, 0, maxInitialSliceCap)
+	for index := uint32(0); index < count; index++ {
+		var item string
+		if item, err = d.reader.DecodeString(); err != nil {
+			return err
+		}
+
+		decoded = append(decoded, item)
+	}
+	*dst = decoded
+	return nil
+}
+
+func (d *reflectedDecoder) decodeIntSlice(dst *[]int, depth int) (err error) {
+	var (
+		count uint32
+		isNil bool
+	)
+
+	if count, isNil, err = d.decodeSliceHeader(depth, true); err != nil || isNil {
+		if err == nil {
+			*dst = nil
+		}
+
+		return err
+	}
+
+	if count == 0 {
+		*dst = make([]int, 0)
+		return nil
+	}
+
+	if count <= maxInitialSliceCap {
+		var decoded = make([]int, int(count))
+		for index := range decoded {
+			var item int64
+			if item, err = d.reader.DecodeInt64(); err != nil {
+				return err
+			}
+
+			if int64(int(item)) != item {
+				return d.reader.fail(ErrOverflow)
+			}
+
+			decoded[index] = int(item)
+		}
+		*dst = decoded
+		return nil
+	}
+
+	var decoded = make([]int, 0, maxInitialSliceCap)
+	for index := uint32(0); index < count; index++ {
+		var item int64
+		if item, err = d.reader.DecodeInt64(); err != nil {
+			return err
+		}
+
+		if int64(int(item)) != item {
+			return d.reader.fail(ErrOverflow)
+		}
+
+		decoded = append(decoded, int(item))
+	}
+	*dst = decoded
+	return nil
+}
+
+func (d *reflectedDecoder) decodeInt64Slice(dst *[]int64, depth int) (err error) {
+	var (
+		count uint32
+		isNil bool
+	)
+
+	if count, isNil, err = d.decodeSliceHeader(depth, true); err != nil || isNil {
+		if err == nil {
+			*dst = nil
+		}
+
+		return err
+	}
+
+	if count == 0 {
+		*dst = make([]int64, 0)
+		return nil
+	}
+
+	if count <= maxInitialSliceCap {
+		var decoded = make([]int64, int(count))
+		for index := range decoded {
+			if decoded[index], err = d.reader.DecodeInt64(); err != nil {
+				return err
+			}
+		}
+		*dst = decoded
+		return nil
+	}
+
+	var decoded = make([]int64, 0, maxInitialSliceCap)
+	for index := uint32(0); index < count; index++ {
+		var item int64
+		if item, err = d.reader.DecodeInt64(); err != nil {
+			return err
+		}
+
+		decoded = append(decoded, item)
+	}
+	*dst = decoded
+	return nil
+}
+
+func (d *reflectedDecoder) decodeUint64Slice(dst *[]uint64, depth int) (err error) {
+	var (
+		count uint32
+		isNil bool
+	)
+
+	if count, isNil, err = d.decodeSliceHeader(depth, true); err != nil || isNil {
+		if err == nil {
+			*dst = nil
+		}
+
+		return err
+	}
+
+	if count == 0 {
+		*dst = make([]uint64, 0)
+		return nil
+	}
+
+	if count <= maxInitialSliceCap {
+		var decoded = make([]uint64, int(count))
+		for index := range decoded {
+			if decoded[index], err = d.reader.DecodeUint64(); err != nil {
+				return err
+			}
+		}
+		*dst = decoded
+		return nil
+	}
+
+	var decoded = make([]uint64, 0, maxInitialSliceCap)
+	for index := uint32(0); index < count; index++ {
+		var item uint64
+		if item, err = d.reader.DecodeUint64(); err != nil {
+			return err
+		}
+
+		decoded = append(decoded, item)
+	}
+	*dst = decoded
+	return nil
+}
+
+func (d *reflectedDecoder) decodeFloat64Slice(dst *[]float64, depth int) (err error) {
+	var (
+		count uint32
+		isNil bool
+	)
+
+	if count, isNil, err = d.decodeSliceHeader(depth, true); err != nil || isNil {
+		if err == nil {
+			*dst = nil
+		}
+
+		return err
+	}
+
+	if count == 0 {
+		*dst = make([]float64, 0)
+		return nil
+	}
+
+	if count <= maxInitialSliceCap {
+		var decoded = make([]float64, int(count))
+		for index := range decoded {
+			if decoded[index], err = d.reader.DecodeFloat64(); err != nil {
+				return err
+			}
+		}
+		*dst = decoded
+		return nil
+	}
+
+	var decoded = make([]float64, 0, maxInitialSliceCap)
+	for index := uint32(0); index < count; index++ {
+		var item float64
+		if item, err = d.reader.DecodeFloat64(); err != nil {
+			return err
+		}
+
+		decoded = append(decoded, item)
+	}
+	*dst = decoded
+	return nil
+}
+
+func (d *reflectedDecoder) decodeBoolSlice(dst *[]bool, depth int) (err error) {
+	var (
+		count uint32
+		isNil bool
+	)
+
+	if count, isNil, err = d.decodeSliceHeader(depth, true); err != nil || isNil {
+		if err == nil {
+			*dst = nil
+		}
+
+		return err
+	}
+
+	if count == 0 {
+		*dst = make([]bool, 0)
+		return nil
+	}
+
+	if count <= maxInitialSliceCap {
+		var decoded = make([]bool, int(count))
+		for index := range decoded {
+			if decoded[index], err = d.reader.DecodeBool(); err != nil {
+				return err
+			}
+		}
+		*dst = decoded
+		return nil
+	}
+
+	var decoded = make([]bool, 0, maxInitialSliceCap)
+	for index := uint32(0); index < count; index++ {
+		var item bool
+		if item, err = d.reader.DecodeBool(); err != nil {
+			return err
+		}
+
+		decoded = append(decoded, item)
+	}
+	*dst = decoded
+	return nil
+}
+
+func (d *reflectedDecoder) decodeAnySlice(dst *[]any, depth int) (err error) {
+	var tag byte
+	if tag, err = d.reader.peekTag(); err != nil {
+		return err
+	}
+
+	d.started = true
+	if tag == 0xc0 {
+		if err = d.reader.DecodeNil(); err != nil {
+			return err
+		}
+
+		*dst = nil
+		return nil
+	}
+
+	return d.decodeAnySliceBody(dst, depth)
+}
+
+func (d *reflectedDecoder) decodeAnySliceBody(dst *[]any, depth int) (err error) {
 	var count uint32
 	if count, err = d.reader.DecodeArrayHeader(); err != nil {
 		return err
@@ -158,34 +1178,343 @@ func (d *reflectedDecoder) decodeArray(value reflect.Value, element *reflectionP
 		return d.reader.fail(ErrLimitExceeded)
 	}
 
-	if value.Kind() == reflect.Array {
-		if uint64(count) != uint64(value.Len()) {
-			return d.reader.fail(ErrTypeMismatch)
-		}
-
-		for index := 0; index < value.Len(); index++ {
-			if err = d.decodePlanned(value.Index(index), element, depth+1); err != nil {
-				return err
-			}
-		}
+	if count == 0 {
+		*dst = make([]any, 0)
 		return nil
 	}
 
-	// Grow only after children arrive; a declared count alone never sizes storage.
-	var decoded = reflect.MakeSlice(value.Type(), 0, 0)
+	if count <= maxInitialSliceCap {
+		var decoded = make([]any, int(count))
+		for index := range decoded {
+			if decoded[index], err = d.decodeAny(depth + 1); err != nil {
+				return err
+			}
+		}
+		*dst = decoded
+		return nil
+	}
+
+	var decoded = make([]any, 0, maxInitialSliceCap)
 	for index := uint32(0); index < count; index++ {
-		var child = reflect.New(value.Type().Elem()).Elem()
-		if err = d.decodePlanned(child, element, depth+1); err != nil {
+		var item any
+		if item, err = d.decodeAny(depth + 1); err != nil {
 			return err
 		}
 
-		decoded = reflect.Append(decoded, child)
+		decoded = append(decoded, item)
 	}
-	value.Set(decoded)
+	*dst = decoded
 	return nil
 }
 
-func (d *reflectedDecoder) decodeMap(value reflect.Value, key, element *reflectionPlan, depth int) (err error) {
+func (d *reflectedDecoder) decodeMapStringString(dst *map[string]string, depth int) (err error) {
+	var (
+		count uint32
+		isNil bool
+	)
+
+	if count, isNil, err = d.decodeMapHeader(depth, true); err != nil || isNil {
+		if err == nil {
+			*dst = nil
+		}
+
+		return err
+	}
+
+	if count == 0 {
+		*dst = make(map[string]string)
+		return nil
+	}
+
+	var decoded = make(map[string]string, cappedMapCap(count))
+	for index := uint32(0); index < count; index++ {
+		var (
+			k string
+			v string
+		)
+
+		if k, err = d.reader.DecodeString(); err != nil {
+			return err
+		}
+
+		if v, err = d.reader.DecodeString(); err != nil {
+			return err
+		}
+
+		decoded[k] = v
+	}
+	*dst = decoded
+	return nil
+}
+
+func (d *reflectedDecoder) decodeMapStringInt(dst *map[string]int, depth int) (err error) {
+	var (
+		count uint32
+		isNil bool
+	)
+
+	if count, isNil, err = d.decodeMapHeader(depth, true); err != nil || isNil {
+		if err == nil {
+			*dst = nil
+		}
+
+		return err
+	}
+
+	if count == 0 {
+		*dst = make(map[string]int)
+		return nil
+	}
+
+	var decoded = make(map[string]int, cappedMapCap(count))
+	for index := uint32(0); index < count; index++ {
+		var (
+			k string
+			v int64
+		)
+
+		if k, err = d.reader.DecodeString(); err != nil {
+			return err
+		}
+
+		if v, err = d.reader.DecodeInt64(); err != nil {
+			return err
+		}
+
+		if int64(int(v)) != v {
+			return d.reader.fail(ErrOverflow)
+		}
+
+		decoded[k] = int(v)
+	}
+	*dst = decoded
+	return nil
+}
+
+func (d *reflectedDecoder) decodeMapStringInt64(dst *map[string]int64, depth int) (err error) {
+	var (
+		count uint32
+		isNil bool
+	)
+
+	if count, isNil, err = d.decodeMapHeader(depth, true); err != nil || isNil {
+		if err == nil {
+			*dst = nil
+		}
+
+		return err
+	}
+
+	if count == 0 {
+		*dst = make(map[string]int64)
+		return nil
+	}
+
+	var decoded = make(map[string]int64, cappedMapCap(count))
+	for index := uint32(0); index < count; index++ {
+		var (
+			k string
+			v int64
+		)
+
+		if k, err = d.reader.DecodeString(); err != nil {
+			return err
+		}
+
+		if v, err = d.reader.DecodeInt64(); err != nil {
+			return err
+		}
+
+		decoded[k] = v
+	}
+	*dst = decoded
+	return nil
+}
+
+func (d *reflectedDecoder) decodeMapStringUint64(dst *map[string]uint64, depth int) (err error) {
+	var (
+		count uint32
+		isNil bool
+	)
+
+	if count, isNil, err = d.decodeMapHeader(depth, true); err != nil || isNil {
+		if err == nil {
+			*dst = nil
+		}
+
+		return err
+	}
+
+	if count == 0 {
+		*dst = make(map[string]uint64)
+		return nil
+	}
+
+	var decoded = make(map[string]uint64, cappedMapCap(count))
+	for index := uint32(0); index < count; index++ {
+		var (
+			k string
+			v uint64
+		)
+
+		if k, err = d.reader.DecodeString(); err != nil {
+			return err
+		}
+
+		if v, err = d.reader.DecodeUint64(); err != nil {
+			return err
+		}
+
+		decoded[k] = v
+	}
+	*dst = decoded
+	return nil
+}
+
+func (d *reflectedDecoder) decodeMapStringFloat64(dst *map[string]float64, depth int) (err error) {
+	var (
+		count uint32
+		isNil bool
+	)
+
+	if count, isNil, err = d.decodeMapHeader(depth, true); err != nil || isNil {
+		if err == nil {
+			*dst = nil
+		}
+
+		return err
+	}
+
+	if count == 0 {
+		*dst = make(map[string]float64)
+		return nil
+	}
+
+	var decoded = make(map[string]float64, cappedMapCap(count))
+	for index := uint32(0); index < count; index++ {
+		var (
+			k string
+			v float64
+		)
+
+		if k, err = d.reader.DecodeString(); err != nil {
+			return err
+		}
+
+		if v, err = d.reader.DecodeFloat64(); err != nil {
+			return err
+		}
+
+		decoded[k] = v
+	}
+	*dst = decoded
+	return nil
+}
+
+func (d *reflectedDecoder) decodeMapStringBool(dst *map[string]bool, depth int) (err error) {
+	var (
+		count uint32
+		isNil bool
+	)
+
+	if count, isNil, err = d.decodeMapHeader(depth, true); err != nil || isNil {
+		if err == nil {
+			*dst = nil
+		}
+
+		return err
+	}
+
+	if count == 0 {
+		*dst = make(map[string]bool)
+		return nil
+	}
+
+	var decoded = make(map[string]bool, cappedMapCap(count))
+	for index := uint32(0); index < count; index++ {
+		var (
+			k string
+			v bool
+		)
+
+		if k, err = d.reader.DecodeString(); err != nil {
+			return err
+		}
+
+		if v, err = d.reader.DecodeBool(); err != nil {
+			return err
+		}
+
+		decoded[k] = v
+	}
+	*dst = decoded
+	return nil
+}
+
+func (d *reflectedDecoder) decodeMapStringAny(dst *map[string]any, depth int) (err error) {
+	var (
+		count uint32
+		isNil bool
+	)
+
+	if count, isNil, err = d.decodeMapHeader(depth, false); err != nil || isNil {
+		if err == nil {
+			*dst = nil
+		}
+
+		return err
+	}
+
+	if count == 0 {
+		*dst = make(map[string]any)
+		return nil
+	}
+
+	var decoded = make(map[string]any, cappedMapCap(count))
+	for index := uint32(0); index < count; index++ {
+		if err = d.visit(depth + 1); err != nil {
+			return err
+		}
+
+		var (
+			k string
+			v any
+		)
+
+		if k, err = d.reader.DecodeString(); err != nil {
+			return err
+		}
+
+		if v, err = d.decodeAny(depth + 1); err != nil {
+			return err
+		}
+
+		decoded[k] = v
+	}
+	*dst = decoded
+	return nil
+}
+
+func (d *reflectedDecoder) decodeMapAnyAny(dst *map[any]any, depth int) (err error) {
+	var tag byte
+	if tag, err = d.reader.peekTag(); err != nil {
+		return err
+	}
+
+	d.started = true
+	if tag == 0xc0 {
+		if err = d.reader.DecodeNil(); err != nil {
+			return err
+		}
+
+		*dst = nil
+		return nil
+	}
+
+	return d.decodeMapAnyAnyBody(dst, depth)
+}
+
+func (d *reflectedDecoder) decodeMapAnyAnyBody(dst *map[any]any, depth int) (err error) {
 	var count uint32
 	if count, err = d.reader.DecodeMapHeader(); err != nil {
 		return err
@@ -195,14 +1524,141 @@ func (d *reflectedDecoder) decodeMap(value reflect.Value, key, element *reflecti
 		return d.reader.fail(ErrLimitExceeded)
 	}
 
-	var decoded = reflect.MakeMap(value.Type())
+	if count == 0 {
+		*dst = make(map[any]any)
+		return nil
+	}
+
+	var decoded = make(map[any]any, cappedMapCap(count))
 	for index := uint32(0); index < count; index++ {
 		var (
-			decodedKey   = reflect.New(value.Type().Key()).Elem()
-			decodedValue = reflect.New(value.Type().Elem()).Elem()
+			k any
+			v any
 		)
 
-		if err = d.decodePlanned(decodedKey, key, depth+1); err != nil {
+		if k, err = d.decodeAny(depth + 1); err != nil {
+			return err
+		}
+
+		switch k.(type) {
+		case []byte, []any, map[any]any:
+			return d.reader.fail(ErrTypeMismatch)
+		}
+
+		if v, err = d.decodeAny(depth + 1); err != nil {
+			return err
+		}
+
+		decoded[k] = v
+	}
+	*dst = decoded
+	return nil
+}
+
+func (d *reflectedDecoder) decodeFixedArray(value reflect.Value, element *reflectionPlan, depth int) (err error) {
+	var count uint32
+	if count, err = d.reader.DecodeArrayHeader(); err != nil {
+		return err
+	}
+
+	d.started = true
+	if uint64(count) > d.remainingVisits {
+		return d.reader.fail(ErrLimitExceeded)
+	}
+
+	if uint64(count) != uint64(value.Len()) {
+		return d.reader.fail(ErrTypeMismatch)
+	}
+
+	for index := 0; index < value.Len(); index++ {
+		if err = d.decodePlanned(value.Index(index), element, depth+1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *reflectedDecoder) decodeArray(plan *reflectionPlan, value reflect.Value, _ byte, depth int) (err error) {
+	if value.Kind() == reflect.Array {
+		return d.decodeFixedArray(value, plan.element, depth)
+	}
+
+	var count uint32
+	if count, err = d.reader.DecodeArrayHeader(); err != nil {
+		return err
+	}
+
+	if uint64(count) > d.remainingVisits {
+		return d.reader.fail(ErrLimitExceeded)
+	}
+
+	var sliceType = value.Type()
+	if count == 0 {
+		value.Set(reflect.MakeSlice(sliceType, 0, 0))
+		return nil
+	}
+
+	// Cap initial storage so an untrusted header count cannot allocate unbounded memory.
+	var (
+		initial = cappedSliceCap(count, sliceType.Elem().Size())
+		decoded = reflect.MakeSlice(sliceType, initial, initial)
+		element = plan.element
+	)
+
+	for index := uint32(0); index < count; index++ {
+		if int(index) == decoded.Len() {
+			var nextLen = decoded.Len() * 2
+			if uint64(nextLen) > uint64(count) {
+				nextLen = int(count)
+			}
+
+			var grown = reflect.MakeSlice(sliceType, nextLen, nextLen)
+			reflect.Copy(grown, decoded)
+			decoded = grown
+		}
+
+		if err = d.decodePlanned(decoded.Index(int(index)), element, depth+1); err != nil {
+			return err
+		}
+	}
+	value.Set(decoded)
+	return nil
+}
+
+func (d *reflectedDecoder) decodeMap(plan *reflectionPlan, value reflect.Value, _ byte, depth int) (err error) {
+	var count uint32
+	if count, err = d.reader.DecodeMapHeader(); err != nil {
+		return err
+	}
+
+	if uint64(count)*2 > d.remainingVisits {
+		return d.reader.fail(ErrLimitExceeded)
+	}
+
+	var (
+		mapType = value.Type()
+		decoded = reflect.MakeMapWithSize(mapType, cappedMapCap(count))
+	)
+
+	if count == 0 {
+		value.Set(decoded)
+		return nil
+	}
+
+	var (
+		decodedKey   = reflect.New(mapType.Key()).Elem()
+		decodedValue = reflect.New(mapType.Elem()).Elem()
+		keyPlan      = plan.key
+		elementPlan  = plan.element
+	)
+
+	for index := uint32(0); index < count; index++ {
+		if index > 0 {
+			decodedKey.SetZero()
+			decodedValue.SetZero()
+		}
+
+		if err = d.decodePlanned(decodedKey, keyPlan, depth+1); err != nil {
 			return err
 		}
 
@@ -210,7 +1666,7 @@ func (d *reflectedDecoder) decodeMap(value reflect.Value, key, element *reflecti
 			return d.reader.fail(ErrTypeMismatch)
 		}
 
-		if err = d.decodePlanned(decodedValue, element, depth+1); err != nil {
+		if err = d.decodePlanned(decodedValue, elementPlan, depth+1); err != nil {
 			return err
 		}
 
@@ -220,48 +1676,207 @@ func (d *reflectedDecoder) decodeMap(value reflect.Value, key, element *reflecti
 	return nil
 }
 
+func (d *reflectedDecoder) decodeStructPlan(plan *reflectionPlan, value reflect.Value, _ byte, depth int) (err error) {
+	return d.decodeStruct(value, plan.fields, plan.fieldsByName, depth)
+}
+
 func (d *reflectedDecoder) decodeStruct(value reflect.Value, fields []reflectionField, fieldsByName map[string]int, depth int) (err error) {
 	var count uint32
 	if count, err = d.reader.DecodeMapHeader(); err != nil {
 		return err
 	}
 
+	d.started = true
 	if uint64(count)*2 > d.remainingVisits {
 		return d.reader.fail(ErrLimitExceeded)
 	}
 
+	if count > 0 && depth+1 == maximumReflectionDepth {
+		return d.reader.fail(ErrLimitExceeded)
+	}
+
 	for index := uint32(0); index < count; index++ {
-		if err = d.visit(depth + 1); err != nil {
+		if d.remainingVisits == 0 {
+			return d.reader.fail(ErrLimitExceeded)
+		}
+
+		d.remainingVisits--
+		var name []byte
+		if name, err = d.reader.readStringPayload(); err != nil {
 			return err
 		}
 
-		var name string
-		if name, err = d.reader.DecodeString(); err != nil {
-			return err
+		var field *reflectionField
+		if int(index) < len(fields) && string(name) == fields[index].name {
+			field = &fields[index]
+		} else if fieldIndex, ok := fieldsByName[string(name)]; ok {
+			field = &fields[fieldIndex]
 		}
 
-		if fieldIndex, ok := fieldsByName[name]; ok {
-			var field = fields[fieldIndex]
-			if err = d.decodePlanned(value.Field(field.index), field.plan, depth+1); err != nil {
+		if field == nil {
+			if d.remainingVisits == 0 {
+				return d.reader.fail(ErrLimitExceeded)
+			}
+
+			d.remainingVisits--
+			if err = d.reader.Skip(); err != nil {
 				return err
 			}
 
 			continue
 		}
 
-		if d.remainingVisits == 0 {
-			return d.reader.fail(ErrLimitExceeded)
+		if field.decodeKind != planKindGeneric {
+			if d.remainingVisits == 0 {
+				return d.reader.fail(ErrLimitExceeded)
+			}
+
+			d.remainingVisits--
+			switch field.decodeKind {
+			case planKindUint64:
+				var decoded uint64
+				if decoded, err = d.reader.DecodeUint64(); err != nil {
+					return err
+				}
+
+				value.Field(field.index).SetUint(decoded)
+				continue
+			case planKindInt64:
+				var decoded int64
+				if decoded, err = d.reader.DecodeInt64(); err != nil {
+					return err
+				}
+
+				value.Field(field.index).SetInt(decoded)
+				continue
+			case planKindString:
+				var decoded string
+				if decoded, err = d.reader.DecodeString(); err != nil {
+					return err
+				}
+
+				value.Field(field.index).SetString(decoded)
+				continue
+			case planKindBool:
+				var decoded bool
+				if decoded, err = d.reader.DecodeBool(); err != nil {
+					return err
+				}
+
+				value.Field(field.index).SetBool(decoded)
+				continue
+			case planKindFloat64:
+				var decoded float64
+				if decoded, err = d.reader.DecodeFloat64(); err != nil {
+					return err
+				}
+
+				value.Field(field.index).SetFloat(decoded)
+				continue
+			case planKindUint:
+				var decoded uint64
+				if decoded, err = d.reader.DecodeUint64(); err != nil {
+					return err
+				}
+
+				var target = value.Field(field.index)
+				if target.OverflowUint(decoded) {
+					return d.reader.fail(ErrOverflow)
+				}
+
+				target.SetUint(decoded)
+				continue
+			case planKindInt:
+				var decoded int64
+				if decoded, err = d.reader.DecodeInt64(); err != nil {
+					return err
+				}
+
+				var target = value.Field(field.index)
+				if target.OverflowInt(decoded) {
+					return d.reader.fail(ErrOverflow)
+				}
+
+				target.SetInt(decoded)
+				continue
+			case planKindFloat32:
+				if err = d.decodeFloat32Value(value.Field(field.index)); err != nil {
+					return err
+				}
+
+				continue
+			}
 		}
 
-		d.remainingVisits--
-		if err = d.reader.Skip(); err != nil {
+		if err = d.decodePlanned(value.Field(field.index), field.plan, depth+1); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (d *reflectedDecoder) decodeInterface(value reflect.Value, tag byte, depth int) (err error) {
+func (d *reflectedDecoder) decodeAny(depth int) (value any, err error) {
+	if err = d.visit(depth); err != nil {
+		return nil, err
+	}
+
+	var tag byte
+	if tag, err = d.reader.peekTag(); err != nil {
+		return nil, err
+	}
+
+	d.started = true
+	if tag == 0xc0 {
+		if err = d.reader.DecodeNil(); err != nil {
+			return nil, err
+		}
+
+		return nil, nil
+	}
+
+	return d.decodeAnyValue(tag, depth)
+}
+
+func (d *reflectedDecoder) decodeAnyValue(tag byte, depth int) (value any, err error) {
+	if err = d.visit(depth + 1); err != nil {
+		return nil, err
+	}
+
+	switch {
+	case tag <= 0x7f || tag >= 0xcc && tag <= 0xcf:
+		return d.reader.DecodeUint64()
+	case tag >= 0xe0 || tag >= 0xd0 && tag <= 0xd3:
+		return d.reader.DecodeInt64()
+	case tag == 0xc2 || tag == 0xc3:
+		return d.reader.DecodeBool()
+	case tag == 0xca:
+		return d.reader.DecodeFloat32()
+	case tag == 0xcb:
+		return d.reader.DecodeFloat64()
+	case tag >= 0xa0 && tag <= 0xbf || tag >= 0xd9 && tag <= 0xdb:
+		return d.reader.DecodeString()
+	case tag >= 0xc4 && tag <= 0xc6:
+		return d.reader.DecodeBytes()
+	case tag >= 0x90 && tag <= 0x9f || tag == 0xdc || tag == 0xdd:
+		var slice []any
+		if err = d.decodeAnySliceBody(&slice, depth+1); err != nil {
+			return nil, err
+		}
+
+		return slice, nil
+	case tag >= 0x80 && tag <= 0x8f || tag == 0xde || tag == 0xdf:
+		var mapping map[any]any
+		if err = d.decodeMapAnyAnyBody(&mapping, depth+1); err != nil {
+			return nil, err
+		}
+
+		return mapping, nil
+	default:
+		return nil, d.reader.fail(readTypeError(tag))
+	}
+}
+
+func (d *reflectedDecoder) decodeInterface(_ *reflectionPlan, value reflect.Value, tag byte, depth int) (err error) {
 	if !value.IsNil() && value.Elem().Kind() == reflect.Pointer && !value.Elem().IsNil() {
 		return d.decode(value.Elem(), depth+1)
 	}
@@ -270,34 +1885,11 @@ func (d *reflectedDecoder) decodeInterface(value reflect.Value, tag byte, depth 
 		return d.reader.fail(ErrUnsupportedType)
 	}
 
-	var typ reflect.Type
-	switch {
-	case tag <= 0x7f || tag >= 0xcc && tag <= 0xcf:
-		typ = reflect.TypeFor[uint64]()
-	case tag >= 0xe0 || tag >= 0xd0 && tag <= 0xd3:
-		typ = reflect.TypeFor[int64]()
-	case tag == 0xc2 || tag == 0xc3:
-		typ = reflect.TypeFor[bool]()
-	case tag == 0xca:
-		typ = reflect.TypeFor[float32]()
-	case tag == 0xcb:
-		typ = reflect.TypeFor[float64]()
-	case tag >= 0xa0 && tag <= 0xbf || tag >= 0xd9 && tag <= 0xdb:
-		typ = reflect.TypeFor[string]()
-	case tag >= 0xc4 && tag <= 0xc6:
-		typ = reflect.TypeFor[[]byte]()
-	case tag >= 0x90 && tag <= 0x9f || tag == 0xdc || tag == 0xdd:
-		typ = reflect.TypeFor[[]any]()
-	case tag >= 0x80 && tag <= 0x8f || tag == 0xde || tag == 0xdf:
-		typ = reflect.TypeFor[map[any]any]()
-	default:
-		return d.reader.fail(readTypeError(tag))
-	}
-	var decoded = reflect.New(typ).Elem()
-	if err = d.decode(decoded, depth+1); err != nil {
+	var decoded any
+	if decoded, err = d.decodeAnyValue(tag, depth); err != nil {
 		return err
 	}
 
-	value.Set(decoded)
+	value.Set(reflect.ValueOf(decoded))
 	return nil
 }

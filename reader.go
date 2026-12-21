@@ -42,6 +42,12 @@ func (r *Reader) Reset(src io.Reader) {
 	s.hasTag = false
 }
 
+func (r *Reader) resetWithState(state *readerState, src io.Reader) {
+	state.resetDefaults()
+	r.state = state
+	r.Reset(src)
+}
+
 // SetLimits atomically replaces limits without I/O or clearing a stored failure.
 // Zero fields select defaults; invalid fields return ErrInvalidArgument unchanged.
 func (r *Reader) SetLimits(limits ReaderLimits) (err error) {

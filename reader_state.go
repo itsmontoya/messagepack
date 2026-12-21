@@ -14,7 +14,7 @@ const (
 // newReaderState allocates detached state for a Reader to initialize.
 func newReaderState() (out *readerState) {
 	var s readerState
-	s.limits = defaultReaderLimits
+	s.resetDefaults()
 	return &s
 }
 
@@ -28,6 +28,10 @@ type readerState struct {
 	kind   uint8
 	limits ReaderLimits
 	buffer []byte
+}
+
+func (s *readerState) resetDefaults() {
+	s.limits = defaultReaderLimits
 }
 
 func readerKind(src io.Reader) (kind uint8) {
