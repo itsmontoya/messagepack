@@ -504,6 +504,35 @@ Representative median results:
 These figures come from synthetic in-memory and streaming endpoints (`200ms`
 sample targets) and will vary by CPU, Go version, and payload shape.
 
+### Cross-library comparison
+
+Measured with `go1.27.3` on `darwin/arm64` (Apple M3, `-benchtime=250ms`) using
+the companion `messagepack-shootout` harness against `vmihailenco/msgpack/v5`
+(`v5.4.1`), `shamaton/msgpack/v2` (`v2.4.6`), `ugorji/go/codec` (`v1.3.2`), and
+`tinylib/msgp` (`v1.6.5`, codegen/manual-schema baseline using `unsafe`).
+Each cell shows `ns/op (allocs/op)`:
+
+| Workload | `itsmontoya` (Reflect) | `itsmontoya` (Typed) | `vmihailenco/v5` | `shamaton/v2` | `ugorji/codec` | `tinylib/msgp` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `SmallStruct` Encode | 84.6 (0) | 70.7 (1) | 135.7 (0) | 138.7 (2) | 90.9 (0) | 31.5 (0) |
+| `SmallStruct` Decode | 153.6 (2) | 135.9 (3) | 264.7 (2) | 125.7 (3) | 176.3 (2) | 46.2 (2) |
+| `DomainStruct` Encode | 166.1 (0) | 136.5 (1) | 283.0 (1) | 279.8 (4) | 166.7 (0) | 66.1 (0) |
+| `DomainStruct` Decode | 329.4 (8) | 275.2 (8) | 515.5 (7) | 292.2 (10) | 356.2 (7) | 116.4 (7) |
+| `Stream DomainStruct` Encode | 194.4 (0) | 184.8 (1) | 801.3 (23) | — | 251.0 (0) | 108.0 (0) |
+| `Stream DomainStruct` Decode | 438.9 (8) | 387.9 (8) | 555.2 (7) | — | 639.3 (7) | 223.1 (8) |
+| `[]int64` (128) Encode | 715.7 (1) | — | 1904 (1) | 627.7 (3) | 603.3 (1) | 274.1 (0) |
+| `[]int64` (128) Decode | 1206 (2) | — | 2852 (1) | 572.4 (3) | 502.6 (0) | 257.6 (0) |
+| `[]string` (64) Encode | 335.4 (1) | — | 401.9 (1) | 302.2 (3) | 375.4 (1) | 173.5 (0) |
+| `[]string` (64) Decode | 992.6 (65) | — | 1176 (64) | 858.8 (67) | 879.2 (64) | 565.8 (64) |
+| `map[string]int64` (32) Encode | 593.5 (0) | — | 1979 (64) | 655.6 (2) | 677.7 (1) | 370.1 (0) |
+| `map[string]int64` (32) Decode | 1197 (36) | — | 3157 (96) | 889.1 (37) | 1369 (32) | 702.5 (32) |
+| `map[string]any` (16) Encode | 310.3 (0) | — | 346.4 (0) | 1343 (40) | 283.2 (0) | — |
+| `map[string]any` (16) Decode | 814.1 (33) | — | 804.5 (33) | 1535 (62) | 1613 (36) | — |
+
+`shamaton/msgpack/v2` exposes byte-slice `Marshal`/`Unmarshal` APIs only and is
+omitted from opaque `io.Writer`/`io.Reader` streaming rows. `itsmontoya/messagepack`
+uses only the Go standard library with zero `unsafe` imports and no code generation.
+
 ## Verification and remaining scope
 
 ```sh
