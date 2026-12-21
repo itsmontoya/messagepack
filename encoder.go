@@ -10,7 +10,7 @@ import (
 // A nil interface leaves the Encoder unattached.
 func NewEncoder(w io.Writer) (out *Encoder) {
 	var e Encoder
-	e.reflected.writer.Reset(w)
+	e.reflected.writer.resetWithState(&e.writerState, w)
 	return &e
 }
 
@@ -19,8 +19,9 @@ func NewEncoder(w io.Writer) (out *Encoder) {
 // Its zero value is unattached. Encoding failures are terminal;
 // instances must not be copied after first use or used concurrently.
 type Encoder struct {
-	reflected reflectedEncoder
-	closed    bool
+	reflected   reflectedEncoder
+	writerState writerState
+	closed      bool
 }
 
 // Encode uses Encodee when available and otherwise reflects supported Go values.
@@ -43,13 +44,17 @@ func (e *Encoder) Encode(value any) (err error) {
 	if encodee, ok = value.(Encodee); ok {
 		err = encodee.EncodeMessagePack(e.reflected.writer)
 	} else {
-		var reflected = reflect.ValueOf(value)
+		var handled bool
+		if handled, err = e.reflected.encodeConcrete(value); !handled {
+			var reflected = reflect.ValueOf(value)
 
-		if reflected.IsValid() && !supportsReflection(reflected.Kind()) {
-			return ErrUnsupportedType
+			if reflected.IsValid() && !supportsReflection(reflected.Kind()) {
+				return ErrUnsupportedType
+			}
+
+			e.reflected.nonAddressable = false
+			err = e.reflected.encode(reflected, 0)
 		}
-
-		err = e.reflected.encode(reflected, 0)
 	}
 
 	if e.reflected.writer.state.err != nil {
@@ -73,5 +78,6 @@ func (e *Encoder) Close() (err error) {
 	}
 
 	e.reflected.writer.state.writer = nil
+	e.reflected.writer.state.bufferWriter = nil
 	return e.reflected.writer.state.err
 }

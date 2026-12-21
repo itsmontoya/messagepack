@@ -785,6 +785,195 @@ func TestDecoderUninitialized(t *testing.T) {
 	}
 }
 
+func TestDecoderConcreteContainers(t *testing.T) {
+	type record struct {
+		ID   uint64
+		Name string
+	}
+	var (
+		longStrings = make([]string, 80)
+		longInt64s  = make([]int64, 80)
+		longInts    = make([]int, 80)
+		longUint64s = make([]uint64, 80)
+		longFloats  = make([]float64, 80)
+		longBools   = make([]bool, 80)
+		longAnys    = make([]any, 80)
+		longRecords = make([]record, 80)
+		largeMap    = make(map[string]int64, 80)
+	)
+
+	for index := 0; index < 80; index++ {
+		longStrings[index] = fmt.Sprintf("s-%02d", index)
+		longInt64s[index] = int64(index) - 40
+		longInts[index] = index - 40
+		longUint64s[index] = uint64(index) * 3
+		longFloats[index] = float64(index) * 0.5
+		longBools[index] = index%2 == 0
+		longAnys[index] = uint64(index)
+		longRecords[index] = record{ID: uint64(index), Name: fmt.Sprintf("r-%02d", index)}
+		largeMap[fmt.Sprintf("k-%02d", index)] = int64(index) * 7
+	}
+	tests := []struct {
+		name  string
+		value any
+	}{
+		{name: "nil []string", value: []string(nil)},
+		{name: "empty []string", value: []string{}},
+		{name: "long []string", value: longStrings},
+		{name: "nil []int", value: []int(nil)},
+		{name: "empty []int", value: []int{}},
+		{name: "long []int", value: longInts},
+		{name: "nil []int64", value: []int64(nil)},
+		{name: "empty []int64", value: []int64{}},
+		{name: "long []int64", value: longInt64s},
+		{name: "nil []uint64", value: []uint64(nil)},
+		{name: "empty []uint64", value: []uint64{}},
+		{name: "long []uint64", value: longUint64s},
+		{name: "nil []float64", value: []float64(nil)},
+		{name: "empty []float64", value: []float64{}},
+		{name: "long []float64", value: longFloats},
+		{name: "nil []bool", value: []bool(nil)},
+		{name: "empty []bool", value: []bool{}},
+		{name: "long []bool", value: longBools},
+		{name: "nil []any", value: []any(nil)},
+		{name: "empty []any", value: []any{}},
+		{name: "long []any", value: longAnys},
+		{name: "long generic slice", value: longRecords},
+		{name: "nil map[string]string", value: map[string]string(nil)},
+		{name: "empty map[string]string", value: map[string]string{}},
+		{name: "map[string]string", value: map[string]string{"a": "1", "b": "2"}},
+		{name: "map[string]int", value: map[string]int{"a": -1, "b": 2}},
+		{name: "nil map[string]int64", value: map[string]int64(nil)},
+		{name: "empty map[string]int64", value: map[string]int64{}},
+		{name: "large map[string]int64", value: largeMap},
+		{name: "map[string]uint64", value: map[string]uint64{"a": 1, "b": 2}},
+		{name: "map[string]float64", value: map[string]float64{"a": 1.5, "b": -2.5}},
+		{name: "map[string]bool", value: map[string]bool{"a": true, "b": false}},
+		{name: "nil map[string]any", value: map[string]any(nil)},
+		{name: "empty map[string]any", value: map[string]any{}},
+		{name: "map[string]any", value: map[string]any{"s": "ok", "u": uint64(7), "i": int64(-3), "b": true, "n": nil}},
+		{name: "nil map[any]any", value: map[any]any(nil)},
+		{name: "empty map[any]any", value: map[any]any{}},
+		{name: "map[any]any", value: map[any]any{"k": uint64(9), uint64(1): "v"}},
+		{name: "generic map bytes non-aliasing", value: map[string][]byte{"a": {1, 2, 3}, "b": {4, 5, 6}, "c": {7, 8, 9}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				output bytes.Buffer
+				err    = NewEncoder(&output).Encode(tt.value)
+			)
+
+			if err != nil {
+				t.Fatalf("Encode = %v", err)
+			}
+
+			var (
+				input  = bytes.NewReader(output.Bytes())
+				target = reflect.New(reflect.TypeOf(tt.value))
+			)
+
+			if err = NewDecoder(input).Decode(target.Interface()); err != nil {
+				t.Fatalf("Decode = %v", err)
+			}
+
+			if !reflect.DeepEqual(target.Elem().Interface(), tt.value) || input.Len() != 0 {
+				t.Fatalf("Decode = %#v, remaining %d, want %#v", target.Elem().Interface(), input.Len(), tt.value)
+			}
+		})
+	}
+}
+
+func TestDecoderConcreteAdversarialAndErrors(t *testing.T) {
+	t.Run("typed nil pointers", func(t *testing.T) {
+		var targets = []any{
+			(*[]string)(nil),
+			(*[]int64)(nil),
+			(*map[string]int64)(nil),
+			(*map[string]any)(nil),
+			(*any)(nil),
+		}
+
+		for _, target := range targets {
+			var (
+				input = &decoderTestReader{data: []byte{0xc0}}
+				err   = NewDecoder(input).Decode(target)
+			)
+
+			if err != ErrUnsupportedType || input.reads != 0 {
+				t.Fatalf("Decode(%T) = (%v, %d reads), want (ErrUnsupportedType, 0)", target, err, input.reads)
+			}
+		}
+	})
+
+	t.Run("truncated large declared slice count", func(t *testing.T) {
+		var (
+			wire  = []byte{0xdd, 0x00, 0x0f, 0x00, 0x00}
+			items []int64
+			err   = NewDecoder(bytes.NewReader(wire)).Decode(&items)
+		)
+
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("Decode truncated large slice = %v, want io.ErrUnexpectedEOF", err)
+		}
+	})
+
+	t.Run("unhashable map[any]any keys", func(t *testing.T) {
+		var cases = []struct {
+			name string
+			wire []byte
+		}{
+			{name: "binary key", wire: []byte{0x81, 0xc4, 0x01, 0x02, 0xc0}},
+			{name: "array key", wire: []byte{0x81, 0x90, 0xc0}},
+			{name: "map key", wire: []byte{0x81, 0x80, 0xc0}},
+		}
+
+		for _, tt := range cases {
+			t.Run(tt.name, func(t *testing.T) {
+				var (
+					target map[any]any
+					err    = NewDecoder(bytes.NewReader(tt.wire)).Decode(&target)
+				)
+
+				if err != ErrTypeMismatch {
+					t.Fatalf("Decode %s = %v, want ErrTypeMismatch", tt.name, err)
+				}
+			})
+		}
+	})
+	t.Run("invalid and ext tags at depth boundary", func(t *testing.T) {
+		var (
+			prefix = bytes.Repeat([]byte{0x91}, maximumReflectionDepth/2)
+			cases  = []struct {
+				name    string
+				tag     byte
+				wantErr error
+			}{
+				{name: "reserved 0xc1", tag: 0xc1, wantErr: ErrInvalidFormat},
+				{name: "ext8 0xc7", tag: 0xc7, wantErr: ErrUnsupportedType},
+				{name: "ext32 0xc9", tag: 0xc9, wantErr: ErrUnsupportedType},
+				{name: "fixext1 0xd4", tag: 0xd4, wantErr: ErrUnsupportedType},
+				{name: "fixext16 0xd8", tag: 0xd8, wantErr: ErrUnsupportedType},
+			}
+		)
+
+		for _, tt := range cases {
+			t.Run(tt.name, func(t *testing.T) {
+				var (
+					wire   = append(append([]byte(nil), prefix...), tt.tag)
+					target []any
+					err    = NewDecoder(bytes.NewReader(wire)).Decode(&target)
+				)
+
+				if err != tt.wantErr {
+					t.Fatalf("Decode %s at depth boundary = %v, want %v", tt.name, err, tt.wantErr)
+				}
+			})
+		}
+	})
+}
+
 func TestDecoderPublicMethods(t *testing.T) {
 	var (
 		typ  = reflect.TypeOf(&Decoder{})

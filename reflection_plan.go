@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"reflect"
 	"sync"
+	"sync/atomic"
 )
 
 // newReflectionPlan allocates a plan whose initialization is guarded by the cache.
@@ -17,14 +18,17 @@ func newReflectionPlan(typ reflect.Type) (out *reflectionPlan) {
 type reflectionPlan struct {
 	typ               reflect.Type
 	once              sync.Once
+	initialized       atomic.Bool
 	kind              reflect.Kind
+	encodeKind        uint8
+	decodeKind        uint8
 	nullable          bool
 	encodeHook        bool
 	encodeAddressHook bool
 	decodeHook        bool
 	decodeAddressHook bool
-	encode            func(*reflectedEncoder, reflect.Value, int) error
-	decode            func(*reflectedDecoder, reflect.Value, byte, int) error
+	encode            func(*reflectedEncoder, *reflectionPlan, reflect.Value, int) error
+	decode            func(*reflectedDecoder, *reflectionPlan, reflect.Value, byte, int) error
 	fields            []reflectionField
 	fieldsByName      map[string]int
 	prefix            []byte
@@ -41,80 +45,114 @@ func (p *reflectionPlan) initialize() {
 	p.decodeHook = p.typ.Implements(reflect.TypeFor[Decodee]())
 	p.decodeAddressHook = reflect.PointerTo(p.typ).Implements(reflect.TypeFor[Decodee]())
 
+	var (
+		hasEncodeHook = p.encodeHook || p.encodeAddressHook
+		hasDecodeHook = p.decodeHook || p.decodeAddressHook
+	)
+
 	switch p.kind {
 	case reflect.Pointer:
-		p.initializePointer()
+		p.initializePointer(hasEncodeHook, hasDecodeHook)
 	case reflect.Interface:
 		p.encode = (*reflectedEncoder).encodeIndirect
 		p.decode = (*reflectedDecoder).decodeInterface
 	case reflect.Bool:
 		p.encode = (*reflectedEncoder).encodeBool
 		p.decode = (*reflectedDecoder).decodeBool
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		p.setFastKinds(planKindBool, planKindBool, hasEncodeHook, hasDecodeHook)
+	case reflect.Int64:
 		p.encode = (*reflectedEncoder).encodeInt
 		p.decode = (*reflectedDecoder).decodeInt
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		p.setFastKinds(planKindInt, planKindInt64, hasEncodeHook, hasDecodeHook)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32:
+		p.encode = (*reflectedEncoder).encodeInt
+		p.decode = (*reflectedDecoder).decodeInt
+		p.setFastKinds(planKindInt, planKindInt, hasEncodeHook, hasDecodeHook)
+	case reflect.Uint64:
 		p.encode = (*reflectedEncoder).encodeUint
 		p.decode = (*reflectedDecoder).decodeUint
+		p.setFastKinds(planKindUint, planKindUint64, hasEncodeHook, hasDecodeHook)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uintptr:
+		p.encode = (*reflectedEncoder).encodeUint
+		p.decode = (*reflectedDecoder).decodeUint
+		p.setFastKinds(planKindUint, planKindUint, hasEncodeHook, hasDecodeHook)
 	case reflect.Float32:
 		p.encode = (*reflectedEncoder).encodeFloat32
 		p.decode = (*reflectedDecoder).decodeFloat
+		p.setFastKinds(planKindFloat32, planKindFloat32, hasEncodeHook, hasDecodeHook)
 	case reflect.Float64:
 		p.encode = (*reflectedEncoder).encodeFloat64
 		p.decode = (*reflectedDecoder).decodeFloat
+		p.setFastKinds(planKindFloat64, planKindFloat64, hasEncodeHook, hasDecodeHook)
 	case reflect.String:
 		p.encode = (*reflectedEncoder).encodeString
 		p.decode = (*reflectedDecoder).decodeString
+		p.setFastKinds(planKindString, planKindString, hasEncodeHook, hasDecodeHook)
 	case reflect.Array, reflect.Slice:
-		p.initializeArray()
+		p.initializeArray(hasEncodeHook, hasDecodeHook)
 	case reflect.Map:
-		p.initializeMap()
+		p.initializeMap(hasEncodeHook, hasDecodeHook)
 	case reflect.Struct:
-		p.initializeStruct()
+		p.initializeStruct(hasEncodeHook, hasDecodeHook)
 	default:
 		p.encode = (*reflectedEncoder).encodeUnsupported
 		p.decode = (*reflectedDecoder).decodeUnsupported
 	}
+	p.initialized.Store(true)
 }
 
-func (p *reflectionPlan) initializePointer() {
+func (p *reflectionPlan) setFastKinds(encodeKind, decodeKind uint8, hasEncodeHook, hasDecodeHook bool) {
+	if !hasEncodeHook {
+		p.encodeKind = encodeKind
+	}
+
+	if !hasDecodeHook {
+		p.decodeKind = decodeKind
+	}
+}
+
+func (p *reflectionPlan) initializePointer(hasEncodeHook, hasDecodeHook bool) {
 	p.element = lookupReflectionPlan(p.typ.Elem())
-	p.encode = func(e *reflectedEncoder, value reflect.Value, depth int) (err error) {
-		return e.encodePointer(value, p.element, depth)
-	}
-	p.decode = func(d *reflectedDecoder, value reflect.Value, _ byte, depth int) (err error) {
-		return d.decodePointer(value, p.element, depth)
-	}
+	p.encode = (*reflectedEncoder).encodePointer
+	p.decode = (*reflectedDecoder).decodePointer
+	p.setFastKinds(planKindPointer, planKindPointer, hasEncodeHook, hasDecodeHook)
 }
 
-func (p *reflectionPlan) initializeArray() {
+func (p *reflectionPlan) initializeArray(hasEncodeHook, hasDecodeHook bool) {
 	if p.kind == reflect.Slice && p.typ.Elem().Kind() == reflect.Uint8 {
 		p.encode = (*reflectedEncoder).encodeBytes
 		p.decode = (*reflectedDecoder).decodeBytes
+		p.setFastKinds(planKindBytes, planKindBytes, hasEncodeHook, hasDecodeHook)
 		return
 	}
 
 	p.element = lookupReflectionPlan(p.typ.Elem())
-	p.encode = func(e *reflectedEncoder, value reflect.Value, depth int) (err error) {
-		return e.encodeArray(value, p.element, depth)
+	p.encode = (*reflectedEncoder).encodeArray
+	p.decode = (*reflectedDecoder).decodeArray
+	if p.kind == reflect.Array {
+		p.setFastKinds(planKindGeneric, planKindArray, hasEncodeHook, hasDecodeHook)
+		return
 	}
-	p.decode = func(d *reflectedDecoder, value reflect.Value, _ byte, depth int) (err error) {
-		return d.decodeArray(value, p.element, depth)
+
+	var concreteKind = concreteSlicePlanKind(p.typ)
+	if concreteKind != planKindGeneric {
+		p.setFastKinds(concreteKind, concreteKind, hasEncodeHook, hasDecodeHook)
 	}
 }
 
-func (p *reflectionPlan) initializeMap() {
+func (p *reflectionPlan) initializeMap(hasEncodeHook, hasDecodeHook bool) {
 	p.key = lookupReflectionPlan(p.typ.Key())
 	p.element = lookupReflectionPlan(p.typ.Elem())
-	p.encode = func(e *reflectedEncoder, value reflect.Value, depth int) (err error) {
-		return e.encodeMap(value, p.key, p.element, depth)
-	}
-	p.decode = func(d *reflectedDecoder, value reflect.Value, _ byte, depth int) (err error) {
-		return d.decodeMap(value, p.key, p.element, depth)
+	p.encode = (*reflectedEncoder).encodeMap
+	p.decode = (*reflectedDecoder).decodeMap
+
+	var concreteKind = concreteMapPlanKind(p.typ)
+	if concreteKind != planKindGeneric {
+		p.setFastKinds(concreteKind, concreteKind, hasEncodeHook, hasDecodeHook)
 	}
 }
 
-func (p *reflectionPlan) initializeStruct() {
+func (p *reflectionPlan) initializeStruct(hasEncodeHook, hasDecodeHook bool) {
 	p.fieldsByName = make(map[string]int)
 	for index := 0; index < p.typ.NumField(); index++ {
 		var field = p.typ.Field(index)
@@ -122,20 +160,33 @@ func (p *reflectionPlan) initializeStruct() {
 			continue
 		}
 
-		p.fields = append(p.fields, reflectionField{index: index, plan: lookupReflectionPlan(field.Type)})
+		var (
+			childPlan  *reflectionPlan
+			encodeKind uint8
+			decodeKind uint8
+		)
+
+		if isLeafScalarKind(field.Type.Kind()) {
+			childPlan = loadReflectionPlan(field.Type)
+			encodeKind = childPlan.encodeKind
+			decodeKind = childPlan.decodeKind
+		} else {
+			childPlan = lookupReflectionPlan(field.Type)
+		}
+
+		p.fields = append(p.fields, reflectionField{
+			index:      index,
+			name:       field.Name,
+			plan:       childPlan,
+			encodeKind: encodeKind,
+			decodeKind: decodeKind,
+		})
 		p.fieldsByName[field.Name] = len(p.fields) - 1
 	}
 	// Resolve child plans during traversal so recursive types cannot deadlock initialization.
-	p.encode = func(e *reflectedEncoder, value reflect.Value, depth int) (err error) {
-		if p.encodeErr != nil {
-			return e.fail(p.encodeErr)
-		}
-
-		return e.encodeStruct(value, p.fields, p.prefix, depth)
-	}
-	p.decode = func(d *reflectedDecoder, value reflect.Value, _ byte, depth int) (err error) {
-		return d.decodeStruct(value, p.fields, p.fieldsByName, depth)
-	}
+	p.encode = (*reflectedEncoder).encodeStructPlan
+	p.decode = (*reflectedDecoder).decodeStructPlan
+	p.setFastKinds(planKindStruct, planKindStruct, hasEncodeHook, hasDecodeHook)
 	p.initializePrefixes()
 }
 
@@ -155,8 +206,7 @@ func (p *reflectionPlan) initializePrefixes() {
 	}
 
 	for index := range p.fields {
-		var field = p.typ.Field(p.fields[index].index)
-		if p.encodeErr = writer.EncodeString(field.Name); p.encodeErr != nil {
+		if p.encodeErr = writer.EncodeString(p.fields[index].name); p.encodeErr != nil {
 			return
 		}
 

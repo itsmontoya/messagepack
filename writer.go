@@ -1,6 +1,7 @@
 package messagepack
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -23,7 +24,7 @@ func NewWriter(dst io.Writer) (out *Writer) {
 // I/O failures remain terminal until Reset; shared instances must not be used concurrently.
 type Writer struct {
 	state   *writerState
-	scratch [9]byte
+	scratch [16]byte
 }
 
 // Reset attaches dst and clears the shared failure without flushing or closing.
@@ -33,26 +34,30 @@ func (w *Writer) Reset(dst io.Writer) {
 		w.state = newWriterState()
 	}
 
-	w.state.writer = dst
-	w.state.err = nil
+	var s = w.state
+	s.writer = dst
+	s.bufferWriter, _ = dst.(*bytes.Buffer)
+	s.err = nil
+}
+
+func (w *Writer) resetWithState(state *writerState, dst io.Writer) {
+	w.state = state
+	w.Reset(dst)
 }
 
 // EncodeNil writes a nil value, preserving the distinction from empty payloads.
 func (w *Writer) EncodeNil() (err error) {
-	w.scratch[0] = 0xc0
-	_, err = w.write("encode nil", w.scratch[:1])
-	return err
+	return w.writeByte("encode nil", 0xc0)
 }
 
 // EncodeBool writes value without buffering output for later operations.
 func (w *Writer) EncodeBool(value bool) (err error) {
-	w.scratch[0] = 0xc2
+	var tag byte = 0xc2
 	if value {
-		w.scratch[0] = 0xc3
+		tag = 0xc3
 	}
 
-	_, err = w.write("encode bool", w.scratch[:1])
-	return err
+	return w.writeByte("encode bool", tag)
 }
 
 // EncodeInt64 writes the smallest integer representation of value.
@@ -62,29 +67,31 @@ func (w *Writer) EncodeInt64(value int64) (err error) {
 		return w.encodeUint64("encode int64", uint64(value))
 	}
 
-	var size int
+	if value >= -32 {
+		return w.writeByte("encode int64", byte(value))
+	}
+
 	switch {
-	case value >= -32:
-		w.scratch[0] = byte(value)
-		size = 1
 	case value >= math.MinInt8:
 		w.scratch[0], w.scratch[1] = 0xd0, byte(value)
-		size = 2
+		_, err = w.write("encode int64", w.scratch[:2])
+		return err
 	case value >= math.MinInt16:
 		w.scratch[0] = 0xd1
 		binary.BigEndian.PutUint16(w.scratch[1:3], uint16(value))
-		size = 3
+		_, err = w.write("encode int64", w.scratch[:3])
+		return err
 	case value >= math.MinInt32:
 		w.scratch[0] = 0xd2
 		binary.BigEndian.PutUint32(w.scratch[1:5], uint32(value))
-		size = 5
+		_, err = w.write("encode int64", w.scratch[:5])
+		return err
 	default:
 		w.scratch[0] = 0xd3
 		binary.BigEndian.PutUint64(w.scratch[1:9], uint64(value))
-		size = 9
+		_, err = w.write("encode int64", w.scratch[:9])
+		return err
 	}
-	_, err = w.write("encode int64", w.scratch[:size])
-	return err
 }
 
 // EncodeUint64 writes the smallest integer representation of value.
@@ -94,29 +101,31 @@ func (w *Writer) EncodeUint64(value uint64) (err error) {
 
 // encodeUint64 preserves the operation context for both signed and unsigned callers.
 func (w *Writer) encodeUint64(operation string, value uint64) (err error) {
-	var size int
+	if value <= 127 {
+		return w.writeByte(operation, byte(value))
+	}
+
 	switch {
-	case value <= 127:
-		w.scratch[0] = byte(value)
-		size = 1
 	case value <= math.MaxUint8:
 		w.scratch[0], w.scratch[1] = 0xcc, byte(value)
-		size = 2
+		_, err = w.write(operation, w.scratch[:2])
+		return err
 	case value <= math.MaxUint16:
 		w.scratch[0] = 0xcd
 		binary.BigEndian.PutUint16(w.scratch[1:3], uint16(value))
-		size = 3
+		_, err = w.write(operation, w.scratch[:3])
+		return err
 	case value <= math.MaxUint32:
 		w.scratch[0] = 0xce
 		binary.BigEndian.PutUint32(w.scratch[1:5], uint32(value))
-		size = 5
+		_, err = w.write(operation, w.scratch[:5])
+		return err
 	default:
 		w.scratch[0] = 0xcf
 		binary.BigEndian.PutUint64(w.scratch[1:9], value)
-		size = 9
+		_, err = w.write(operation, w.scratch[:9])
+		return err
 	}
-	_, err = w.write(operation, w.scratch[:size])
-	return err
 }
 
 // EncodeFloat32 preserves value's float32 width and bits, including NaN payloads.
@@ -138,66 +147,82 @@ func (w *Writer) EncodeFloat64(value float64) (err error) {
 // EncodeArrayHeader writes only the header for count elements.
 // Callers encode the children explicitly; this method does not validate them.
 func (w *Writer) EncodeArrayHeader(count uint32) (err error) {
-	var size int
-	switch {
-	case count <= 15:
-		w.scratch[0] = 0x90 | byte(count)
-		size = 1
-	case count <= math.MaxUint16:
+	if count <= 15 {
+		return w.writeByte("encode array header", 0x90|byte(count))
+	}
+
+	if count <= math.MaxUint16 {
 		w.scratch[0] = 0xdc
 		binary.BigEndian.PutUint16(w.scratch[1:3], uint16(count))
-		size = 3
-	default:
-		w.scratch[0] = 0xdd
-		binary.BigEndian.PutUint32(w.scratch[1:5], count)
-		size = 5
+		_, err = w.write("encode array header", w.scratch[:3])
+		return err
 	}
-	_, err = w.write("encode array header", w.scratch[:size])
+
+	w.scratch[0] = 0xdd
+	binary.BigEndian.PutUint32(w.scratch[1:5], count)
+	_, err = w.write("encode array header", w.scratch[:5])
 	return err
 }
 
 // EncodeMapHeader writes only the header for count key/value pairs.
 // Callers encode both the keys and values explicitly.
 func (w *Writer) EncodeMapHeader(count uint32) (err error) {
-	var size int
-	switch {
-	case count <= 15:
-		w.scratch[0] = 0x80 | byte(count)
-		size = 1
-	case count <= math.MaxUint16:
+	if count <= 15 {
+		return w.writeByte("encode map header", 0x80|byte(count))
+	}
+
+	if count <= math.MaxUint16 {
 		w.scratch[0] = 0xde
 		binary.BigEndian.PutUint16(w.scratch[1:3], uint16(count))
-		size = 3
-	default:
-		w.scratch[0] = 0xdf
-		binary.BigEndian.PutUint32(w.scratch[1:5], count)
-		size = 5
+		_, err = w.write("encode map header", w.scratch[:3])
+		return err
 	}
-	_, err = w.write("encode map header", w.scratch[:size])
+
+	w.scratch[0] = 0xdf
+	binary.BigEndian.PutUint32(w.scratch[1:5], count)
+	_, err = w.write("encode map header", w.scratch[:5])
 	return err
 }
 
 // EncodeString preserves value's bytes without UTF-8 validation or normalization.
 // It writes bounded chunks and retains no reference to value after returning.
 func (w *Writer) EncodeString(value string) (err error) {
-	if err = w.writePayloadHeader("encode string", uint64(len(value)), true); err != nil {
-		return err
-	}
-
-	if len(value) > 0 && len(value) <= len(w.scratch) {
-		copy(w.scratch[:], value)
-		_, err = w.write("encode string", w.scratch[:len(value)])
-		return err
-	}
-
 	if len(value) == 0 {
+		return w.writeByte("encode string", 0xa0)
+	}
+
+	if err = w.ready(); err != nil {
+		return err
+	}
+
+	if uint64(len(value)) > math.MaxUint32 {
+		return ErrOverflow
+	}
+
+	if w.state.bufferWriter != nil {
+		w.writeBufferPayloadHeader(uint64(len(value)), true)
+		_, _ = w.state.bufferWriter.WriteString(value)
 		return nil
+	}
+
+	if err = w.writePayloadHeaderReady("encode string", uint64(len(value)), true); err != nil {
+		return err
+	}
+
+	if len(value) <= len(w.scratch) {
+		copy(w.scratch[:], value)
+		_, err = w.writeReady("encode string", w.scratch[:len(value)])
+		return err
+	}
+
+	if sw, ok := w.state.writer.(io.StringWriter); ok {
+		return w.writeStringChunks("encode string", sw, value)
 	}
 
 	var buffer = w.payloadBuffer(min(len(value), payloadBufferSize))
 	for len(value) > 0 {
-		n := copy(buffer, value)
-		if _, err = w.write("encode string", buffer[:n]); err != nil {
+		var n = copy(buffer, value)
+		if _, err = w.writeReady("encode string", buffer[:n]); err != nil {
 			return err
 		}
 
@@ -209,7 +234,24 @@ func (w *Writer) EncodeString(value string) (err error) {
 // EncodeBytes writes value as binary in bounded chunks; nil means empty binary.
 // Use EncodeNil for nil. No input storage is retained after returning.
 func (w *Writer) EncodeBytes(value []byte) (err error) {
-	if err = w.writePayloadHeader("encode bytes", uint64(len(value)), false); err != nil {
+	if err = w.ready(); err != nil {
+		return err
+	}
+
+	if uint64(len(value)) > math.MaxUint32 {
+		return ErrOverflow
+	}
+
+	if w.state.bufferWriter != nil {
+		w.writeBufferPayloadHeader(uint64(len(value)), false)
+		if len(value) > 0 {
+			_, _ = w.state.bufferWriter.Write(value)
+		}
+
+		return nil
+	}
+
+	if err = w.writePayloadHeaderReady("encode bytes", uint64(len(value)), false); err != nil {
 		return err
 	}
 
@@ -219,7 +261,7 @@ func (w *Writer) EncodeBytes(value []byte) (err error) {
 			size = payloadBufferSize
 		}
 
-		if _, err = w.write("encode bytes", value[:size]); err != nil {
+		if _, err = w.writeReady("encode bytes", value[:size]); err != nil {
 			return err
 		}
 
@@ -244,6 +286,42 @@ func (w *Writer) EncodeBytesFrom(length uint64, src io.Reader) (n uint64, err er
 	return w.encodeFrom("encode bytes from", length, src, false)
 }
 
+func (w *Writer) writeBufferPayloadHeader(length uint64, isString bool) {
+	var buf = w.state.bufferWriter
+	if isString {
+		switch {
+		case length <= 31:
+			_ = buf.WriteByte(0xa0 | byte(length))
+		case length <= math.MaxUint8:
+			w.scratch[0], w.scratch[1] = 0xd9, byte(length)
+			_, _ = buf.Write(w.scratch[:2])
+		case length <= math.MaxUint16:
+			w.scratch[0] = 0xda
+			binary.BigEndian.PutUint16(w.scratch[1:3], uint16(length))
+			_, _ = buf.Write(w.scratch[:3])
+		default:
+			w.scratch[0] = 0xdb
+			binary.BigEndian.PutUint32(w.scratch[1:5], uint32(length))
+			_, _ = buf.Write(w.scratch[:5])
+		}
+		return
+	}
+
+	switch {
+	case length <= math.MaxUint8:
+		w.scratch[0], w.scratch[1] = 0xc4, byte(length)
+		_, _ = buf.Write(w.scratch[:2])
+	case length <= math.MaxUint16:
+		w.scratch[0] = 0xc5
+		binary.BigEndian.PutUint16(w.scratch[1:3], uint16(length))
+		_, _ = buf.Write(w.scratch[:3])
+	default:
+		w.scratch[0] = 0xc6
+		binary.BigEndian.PutUint32(w.scratch[1:5], uint32(length))
+		_, _ = buf.Write(w.scratch[:5])
+	}
+}
+
 func (w *Writer) writePayloadHeader(operation string, length uint64, isString bool) (err error) {
 	if err = w.ready(); err != nil {
 		return err
@@ -253,42 +331,79 @@ func (w *Writer) writePayloadHeader(operation string, length uint64, isString bo
 		return ErrOverflow
 	}
 
-	var size int
+	if w.state.bufferWriter != nil {
+		w.writeBufferPayloadHeader(length, isString)
+		return nil
+	}
+
+	return w.writePayloadHeaderReady(operation, length, isString)
+}
+
+func (w *Writer) writePayloadHeaderReady(operation string, length uint64, isString bool) (err error) {
 	if isString {
 		switch {
 		case length <= 31:
 			w.scratch[0] = 0xa0 | byte(length)
-			size = 1
+			_, err = w.writeReady(operation, w.scratch[:1])
+			return err
 		case length <= math.MaxUint8:
 			w.scratch[0], w.scratch[1] = 0xd9, byte(length)
-			size = 2
+			_, err = w.writeReady(operation, w.scratch[:2])
+			return err
 		case length <= math.MaxUint16:
 			w.scratch[0] = 0xda
 			binary.BigEndian.PutUint16(w.scratch[1:3], uint16(length))
-			size = 3
+			_, err = w.writeReady(operation, w.scratch[:3])
+			return err
 		default:
 			w.scratch[0] = 0xdb
 			binary.BigEndian.PutUint32(w.scratch[1:5], uint32(length))
-			size = 5
-		}
-	} else {
-		switch {
-		case length <= math.MaxUint8:
-			w.scratch[0], w.scratch[1] = 0xc4, byte(length)
-			size = 2
-		case length <= math.MaxUint16:
-			w.scratch[0] = 0xc5
-			binary.BigEndian.PutUint16(w.scratch[1:3], uint16(length))
-			size = 3
-		default:
-			w.scratch[0] = 0xc6
-			binary.BigEndian.PutUint32(w.scratch[1:5], uint32(length))
-			size = 5
+			_, err = w.writeReady(operation, w.scratch[:5])
+			return err
 		}
 	}
 
-	_, err = w.write(operation, w.scratch[:size])
-	return err
+	switch {
+	case length <= math.MaxUint8:
+		w.scratch[0], w.scratch[1] = 0xc4, byte(length)
+		_, err = w.writeReady(operation, w.scratch[:2])
+		return err
+	case length <= math.MaxUint16:
+		w.scratch[0] = 0xc5
+		binary.BigEndian.PutUint16(w.scratch[1:3], uint16(length))
+		_, err = w.writeReady(operation, w.scratch[:3])
+		return err
+	default:
+		w.scratch[0] = 0xc6
+		binary.BigEndian.PutUint32(w.scratch[1:5], uint32(length))
+		_, err = w.writeReady(operation, w.scratch[:5])
+		return err
+	}
+}
+
+func (w *Writer) writeStringChunks(operation string, dst io.StringWriter, value string) (err error) {
+	for len(value) > 0 {
+		var (
+			size = len(value)
+			n    int
+		)
+
+		if size > payloadBufferSize {
+			size = payloadBufferSize
+		}
+
+		n, err = dst.WriteString(value[:size])
+		if err == nil && n != size {
+			err = io.ErrShortWrite
+		}
+
+		if err != nil {
+			return w.destinationError(operation, err)
+		}
+
+		value = value[size:]
+	}
+	return nil
 }
 
 func (w *Writer) encodeFrom(operation string, length uint64, src io.Reader, isString bool) (n uint64, err error) {
@@ -304,7 +419,9 @@ func (w *Writer) encodeFrom(operation string, length uint64, src io.Reader, isSt
 		return 0, ErrInvalidArgument
 	}
 
-	if err = w.writePayloadHeader(operation, length, isString); err != nil {
+	if w.state.bufferWriter != nil {
+		w.writeBufferPayloadHeader(length, isString)
+	} else if err = w.writePayloadHeaderReady(operation, length, isString); err != nil {
 		return 0, err
 	}
 
@@ -361,15 +478,26 @@ func (w *Writer) copyPayloadFrom(operation string, remaining uint64, src io.Read
 }
 
 func (w *Writer) payloadBuffer(size int) (buffer []byte) {
-	if len(w.state.buffer) < size {
-		w.state.buffer = make([]byte, size)
+	if size <= 0 {
+		return nil
 	}
 
-	return w.state.buffer[:size]
+	var buf = w.state.buffer
+	if len(buf) < size {
+		buf = make([]byte, size)
+		w.state.buffer = buf
+	}
+
+	return buf[:size]
 }
 
 func (w *Writer) sourceError(operation string, err error) (out error) {
 	w.state.err = fmt.Errorf("messagepack: %s source: %w", operation, err)
+	return w.state.err
+}
+
+func (w *Writer) destinationError(operation string, err error) (out error) {
+	w.state.err = fmt.Errorf("messagepack: %s destination: %w", operation, err)
 	return w.state.err
 }
 
@@ -389,33 +517,83 @@ func (w *Writer) ready() (err error) {
 	return nil
 }
 
+func (w *Writer) writeByte(operation string, value byte) (err error) {
+	if err = w.ready(); err != nil {
+		return err
+	}
+
+	if w.state.bufferWriter != nil {
+		_ = w.state.bufferWriter.WriteByte(value)
+		return nil
+	}
+
+	w.scratch[0] = value
+	var n int
+	n, err = w.state.writer.Write(w.scratch[:1])
+	if err == nil && n == 1 {
+		return nil
+	}
+
+	if err == nil {
+		err = io.ErrShortWrite
+	}
+
+	return w.destinationError(operation, err)
+}
+
 func (w *Writer) write(operation string, src []byte) (n int, err error) {
 	if err = w.ready(); err != nil {
 		return 0, err
 	}
 
+	if w.state.bufferWriter != nil {
+		n, _ = w.state.bufferWriter.Write(src)
+		return n, nil
+	}
+
 	n, err = w.state.writer.Write(src)
-	if err == nil && n != len(src) {
+	if err == nil && n == len(src) {
+		return n, nil
+	}
+
+	if err == nil {
 		err = io.ErrShortWrite
 	}
 
-	if err != nil {
-		w.state.err = fmt.Errorf("messagepack: %s destination: %w", operation, err)
-		return n, w.state.err
+	return n, w.destinationError(operation, err)
+}
+
+func (w *Writer) writeReady(operation string, src []byte) (n int, err error) {
+	n, err = w.state.writer.Write(src)
+	if err == nil && n == len(src) {
+		return n, nil
 	}
 
-	return n, nil
+	if err == nil {
+		err = io.ErrShortWrite
+	}
+
+	return n, w.destinationError(operation, err)
 }
 
 // writeEncoded emits cached wire fragments using the same bounded output requests.
 func (w *Writer) writeEncoded(src []byte) (err error) {
+	if err = w.ready(); err != nil {
+		return err
+	}
+
+	if w.state.bufferWriter != nil {
+		_, _ = w.state.bufferWriter.Write(src)
+		return nil
+	}
+
 	for len(src) > 0 {
 		var size = len(src)
 		if size > payloadBufferSize {
 			size = payloadBufferSize
 		}
 
-		if _, err = w.write("encode cached prefix", src[:size]); err != nil {
+		if _, err = w.writeReady("encode cached prefix", src[:size]); err != nil {
 			return err
 		}
 
