@@ -1,6 +1,6 @@
 # MessagePack
 
-A small, typed MessagePack codec for Go 1.27.2 or later, using only the standard
+A small, typed MessagePack codec for Go 1.27.3 or later, using only the standard
 library. `Writer` writes typed values to an `io.Writer`; `Reader` reads typed values
 from an `io.Reader`. `Encoder` and `Decoder` prefer custom `Encodee` and `Decodee`
 hooks and use reflection for ordinary Go values.
@@ -470,6 +470,39 @@ The package-level `Append*` and `Read*` functions, including borrowed
 `ReadStringBytes`, are removed. `ReaderLimits` replaces `DecoderLimits`, and stream
 EOF errors replace the former `ErrTruncated` sentinel. The
 [archived slice contract](docs/poc-contract.md) records the former API.
+
+## Benchmarks
+
+Measured with `go1.27.3` on `darwin/arm64` using:
+
+```sh
+go test -run=^$ -bench=. -benchmem -benchtime=200ms -count=5 ./...
+```
+
+Across the full benchmark suite (`benchstat`, `n=5`), the hot-path sweep reduced
+geometric-mean latency by **27.68%** (`477.7 ns/op` to `345.5 ns/op`) and raised
+geometric-mean throughput by **38.67%** (`631.4 MiB/s` to `875.5 MiB/s`).
+Representative median results:
+
+| Benchmark | `ns/op` | Throughput | `B/op` | `allocs/op` |
+| --- | ---: | ---: | ---: | ---: |
+| `HotPathPrimitives/FixIntPos/Decode` | 5.13 | 185.8 MiB/s | 0 | 0 |
+| `HotPathPrimitives/Bool/Encode` | 3.72 | 256.2 MiB/s | 0 | 0 |
+| `HotPathStringsBytes/FixStr24B/Encode` | 6.49 | 3.59 GiB/s | 0 | 0 |
+| `HotPathStringsBytes/Str8_128B/DecodeReset` | 29.59 | 4.09 GiB/s | 128 | 1 |
+| `AllocationSkip/String10/Unbuffered/New` | 62.35 | 168.3 MiB/s | 120 | 2 |
+| `ReflectionStruct/Scalars/Decode` | 109.5 | 304.8 MiB/s | 0 | 0 |
+| `ReflectionStruct/Mixed/Decode` | 218.7 | 261.7 MiB/s | 3 | 1 |
+| `HotPathComposites/SliceInt64/DecodeReset` | 591.4 | 311.2 MiB/s | 512 | 1 |
+| `HotPathComposites/SliceString/DecodeReset` | 544.3 | 902.3 MiB/s | 1024 | 33 |
+| `HotPathComposites/MapStringAny/EncodeReset` | 300.3 | 435.1 MiB/s | 0 | 0 |
+| `HotPathComposites/MapStringInt64/DecodeReset` | 607.9 | 255.7 MiB/s | 1112 | 20 |
+| `HotPathComposites/StructDomain/DecodeReset` | 361.2 | 612.6 MiB/s | 136 | 8 |
+| `HotPathStreamingIO/StructDomain/Decode` | 446.4 | 495.7 MiB/s | 136 | 8 |
+| `StreamMessage/Decode/Buffered4KiB/Reset` | 252.2 | 215.6 MiB/s | 40 | 8 |
+
+These figures come from synthetic in-memory and streaming endpoints (`200ms`
+sample targets) and will vary by CPU, Go version, and payload shape.
 
 ## Verification and remaining scope
 
