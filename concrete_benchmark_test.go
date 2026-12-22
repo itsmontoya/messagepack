@@ -83,6 +83,22 @@ func newConcreteStringSlice(count int) (out []string) {
 	return out
 }
 
+func newConcreteMapStringInt64(count int) (out map[string]int64) {
+	out = make(map[string]int64, count)
+	for index := 0; index < count; index++ {
+		out[fmt.Sprintf("key-%02d", index)] = int64(index)*4096 - 1024
+	}
+	return out
+}
+
+func newConcreteMapStringString(count int) (out map[string]string) {
+	out = make(map[string]string, count)
+	for index := 0; index < count; index++ {
+		out[fmt.Sprintf("key-%02d", index)] = fmt.Sprintf("item-%03d-payload", index)
+	}
+	return out
+}
+
 func newConcreteMapStringInt(count int) (out map[string]int) {
 	out = make(map[string]int, count)
 	for index := 0; index < count; index++ {
@@ -111,6 +127,30 @@ func newConcreteMapStringBool(count int) (out map[string]bool) {
 	out = make(map[string]bool, count)
 	for index := 0; index < count; index++ {
 		out[fmt.Sprintf("key-%02d", index)] = index%2 == 0
+	}
+	return out
+}
+
+func newConcreteMapStringAny(count int) (out map[string]any) {
+	out = make(map[string]any, count)
+	for index := 0; index < count; index++ {
+		key := fmt.Sprintf("key-%02d", index)
+		switch index % 7 {
+		case 0:
+			out[key] = fmt.Sprintf("item-%03d-payload", index)
+		case 1:
+			out[key] = int64(index)*4096 - 1024
+		case 2:
+			out[key] = index*4096 - 1024
+		case 3:
+			out[key] = uint64(index)*4096 + 17
+		case 4:
+			out[key] = float64(index)*1.25 - 3.5
+		case 5:
+			out[key] = index%2 == 0
+		default:
+			out[key] = nil
+		}
 	}
 	return out
 }
@@ -211,6 +251,60 @@ func BenchmarkEncodeConcreteSlice(b *testing.B) {
 
 	for _, tt := range tests {
 		b.Run(tt.name, tt.run)
+	}
+}
+
+// BenchmarkEncodeConcreteMap measures concrete string-key map encoding
+// throughput and allocations using pointer arguments to avoid caller-side
+// interface boxing.
+func BenchmarkEncodeConcreteMap(b *testing.B) {
+	type testcase struct {
+		name  string
+		value any
+	}
+
+	var (
+		mapStringInt64   = newConcreteMapStringInt64(16)
+		mapStringString  = newConcreteMapStringString(16)
+		mapStringInt     = newConcreteMapStringInt(16)
+		mapStringUint64  = newConcreteMapStringUint64(16)
+		mapStringFloat64 = newConcreteMapStringFloat64(16)
+		mapStringBool    = newConcreteMapStringBool(16)
+		mapStringAny     = newConcreteMapStringAny(16)
+	)
+
+	tests := []testcase{
+		{name: "MapStringInt64", value: &mapStringInt64},
+		{name: "MapStringString", value: &mapStringString},
+		{name: "MapStringInt", value: &mapStringInt},
+		{name: "MapStringUint64", value: &mapStringUint64},
+		{name: "MapStringFloat64", value: &mapStringFloat64},
+		{name: "MapStringBool", value: &mapStringBool},
+		{name: "MapStringAny", value: &mapStringAny},
+	}
+
+	for _, tt := range tests {
+		b.Run(tt.name, func(b *testing.B) {
+			var (
+				wire    = encodeHotPathWire(b, tt.value)
+				output  bytes.Buffer
+				encoder = NewEncoder(&output)
+				err     error
+			)
+
+			output.Grow(len(wire))
+			b.ReportAllocs()
+			b.SetBytes(int64(len(wire)))
+			b.ResetTimer()
+			for index := 0; index < b.N; index++ {
+				output.Reset()
+				if err = encoder.Encode(tt.value); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.StopTimer()
+			benchmarkBytesSink = output.Bytes()
+		})
 	}
 }
 
