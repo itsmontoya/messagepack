@@ -2220,6 +2220,24 @@ func rewindReaderBuf(br *bytes.Reader, pos int, n int) {
 	}
 }
 
+func decodeFixstrFast(raw []byte, maxPayload uint64) (value string, step int, ok bool) {
+	if len(raw) == 0 {
+		return "", 0, false
+	}
+
+	var tag = raw[0]
+	if tag < 0xa0 || tag > 0xbf {
+		return "", 0, false
+	}
+
+	var length = int(tag & 0x1f)
+	if uint64(length) > maxPayload || len(raw)-1 < length {
+		return "", 0, false
+	}
+
+	return string(raw[1 : 1+length]), 1 + length, true
+}
+
 func (r *Reader) decodeMapStringInt(dst map[string]int, count uint32) (handled bool, err error) {
 	var (
 		bb *bytes.Buffer
@@ -2247,16 +2265,81 @@ func (r *Reader) decodeMapStringIntBuffer(bb *bytes.Buffer, dst map[string]int, 
 
 	for index := uint32(0); index < count; index++ {
 		var (
-			key   string
-			value int64
+			key     string
+			value   int64
+			step    int
+			ok      bool
+			valueOK bool
 		)
 
-		if key, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
+		if key, step, ok = decodeFixstrFast(raw[pos:], maxPayload); ok {
+			pos += step
+		} else if key, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
 			return err
 		}
 
-		if value, pos, err = r.decodeInt64FromBuffer(bb, raw, pos); err != nil {
-			return err
+		if pos < len(raw) {
+			var tag = raw[pos]
+			if tag <= 0x7f {
+				value = int64(tag)
+				pos++
+				valueOK = true
+			} else if tag >= 0xe0 {
+				value = int64(int8(tag))
+				pos++
+				valueOK = true
+			} else {
+				switch tag {
+				case 0xcc:
+					if len(raw)-pos >= 2 {
+						value = int64(raw[pos+1])
+						pos += 2
+						valueOK = true
+					}
+				case 0xcd:
+					if len(raw)-pos >= 3 {
+						value = int64(binary.BigEndian.Uint16(raw[pos+1 : pos+3]))
+						pos += 3
+						valueOK = true
+					}
+				case 0xce:
+					if len(raw)-pos >= 5 {
+						value = int64(binary.BigEndian.Uint32(raw[pos+1 : pos+5]))
+						pos += 5
+						valueOK = true
+					}
+				case 0xd0:
+					if len(raw)-pos >= 2 {
+						value = int64(int8(raw[pos+1]))
+						pos += 2
+						valueOK = true
+					}
+				case 0xd1:
+					if len(raw)-pos >= 3 {
+						value = int64(int16(binary.BigEndian.Uint16(raw[pos+1 : pos+3])))
+						pos += 3
+						valueOK = true
+					}
+				case 0xd2:
+					if len(raw)-pos >= 5 {
+						value = int64(int32(binary.BigEndian.Uint32(raw[pos+1 : pos+5])))
+						pos += 5
+						valueOK = true
+					}
+				case 0xd3:
+					if len(raw)-pos >= 9 {
+						value = int64(binary.BigEndian.Uint64(raw[pos+1 : pos+9]))
+						pos += 9
+						valueOK = true
+					}
+				}
+			}
+		}
+
+		if !valueOK {
+			if value, pos, err = r.decodeInt64FromBuffer(bb, raw, pos); err != nil {
+				return err
+			}
 		}
 
 		if int64(int(value)) != value {
@@ -2280,16 +2363,81 @@ func (r *Reader) decodeMapStringIntReader(br *bytes.Reader, dst map[string]int, 
 
 	for index := uint32(0); index < count; index++ {
 		var (
-			key   string
-			value int64
+			key     string
+			value   int64
+			step    int
+			ok      bool
+			valueOK bool
 		)
 
-		if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
+		if key, step, ok = decodeFixstrFast(buf[pos:n], maxPayload); ok {
+			pos += step
+		} else if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
 			return err
 		}
 
-		if value, pos, n, err = r.decodeInt64FromReaderBuf(br, &buf, pos, n); err != nil {
-			return err
+		if pos < n {
+			var tag = buf[pos]
+			if tag <= 0x7f {
+				value = int64(tag)
+				pos++
+				valueOK = true
+			} else if tag >= 0xe0 {
+				value = int64(int8(tag))
+				pos++
+				valueOK = true
+			} else {
+				switch tag {
+				case 0xcc:
+					if n-pos >= 2 {
+						value = int64(buf[pos+1])
+						pos += 2
+						valueOK = true
+					}
+				case 0xcd:
+					if n-pos >= 3 {
+						value = int64(binary.BigEndian.Uint16(buf[pos+1 : pos+3]))
+						pos += 3
+						valueOK = true
+					}
+				case 0xce:
+					if n-pos >= 5 {
+						value = int64(binary.BigEndian.Uint32(buf[pos+1 : pos+5]))
+						pos += 5
+						valueOK = true
+					}
+				case 0xd0:
+					if n-pos >= 2 {
+						value = int64(int8(buf[pos+1]))
+						pos += 2
+						valueOK = true
+					}
+				case 0xd1:
+					if n-pos >= 3 {
+						value = int64(int16(binary.BigEndian.Uint16(buf[pos+1 : pos+3])))
+						pos += 3
+						valueOK = true
+					}
+				case 0xd2:
+					if n-pos >= 5 {
+						value = int64(int32(binary.BigEndian.Uint32(buf[pos+1 : pos+5])))
+						pos += 5
+						valueOK = true
+					}
+				case 0xd3:
+					if n-pos >= 9 {
+						value = int64(binary.BigEndian.Uint64(buf[pos+1 : pos+9]))
+						pos += 9
+						valueOK = true
+					}
+				}
+			}
+		}
+
+		if !valueOK {
+			if value, pos, n, err = r.decodeInt64FromReaderBuf(br, &buf, pos, n); err != nil {
+				return err
+			}
 		}
 
 		if int64(int(value)) != value {
@@ -2330,16 +2478,81 @@ func (r *Reader) decodeMapStringInt64Buffer(bb *bytes.Buffer, dst map[string]int
 
 	for index := uint32(0); index < count; index++ {
 		var (
-			key   string
-			value int64
+			key     string
+			value   int64
+			step    int
+			ok      bool
+			valueOK bool
 		)
 
-		if key, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
+		if key, step, ok = decodeFixstrFast(raw[pos:], maxPayload); ok {
+			pos += step
+		} else if key, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
 			return err
 		}
 
-		if value, pos, err = r.decodeInt64FromBuffer(bb, raw, pos); err != nil {
-			return err
+		if pos < len(raw) {
+			var tag = raw[pos]
+			if tag <= 0x7f {
+				value = int64(tag)
+				pos++
+				valueOK = true
+			} else if tag >= 0xe0 {
+				value = int64(int8(tag))
+				pos++
+				valueOK = true
+			} else {
+				switch tag {
+				case 0xcc:
+					if len(raw)-pos >= 2 {
+						value = int64(raw[pos+1])
+						pos += 2
+						valueOK = true
+					}
+				case 0xcd:
+					if len(raw)-pos >= 3 {
+						value = int64(binary.BigEndian.Uint16(raw[pos+1 : pos+3]))
+						pos += 3
+						valueOK = true
+					}
+				case 0xce:
+					if len(raw)-pos >= 5 {
+						value = int64(binary.BigEndian.Uint32(raw[pos+1 : pos+5]))
+						pos += 5
+						valueOK = true
+					}
+				case 0xd0:
+					if len(raw)-pos >= 2 {
+						value = int64(int8(raw[pos+1]))
+						pos += 2
+						valueOK = true
+					}
+				case 0xd1:
+					if len(raw)-pos >= 3 {
+						value = int64(int16(binary.BigEndian.Uint16(raw[pos+1 : pos+3])))
+						pos += 3
+						valueOK = true
+					}
+				case 0xd2:
+					if len(raw)-pos >= 5 {
+						value = int64(int32(binary.BigEndian.Uint32(raw[pos+1 : pos+5])))
+						pos += 5
+						valueOK = true
+					}
+				case 0xd3:
+					if len(raw)-pos >= 9 {
+						value = int64(binary.BigEndian.Uint64(raw[pos+1 : pos+9]))
+						pos += 9
+						valueOK = true
+					}
+				}
+			}
+		}
+
+		if !valueOK {
+			if value, pos, err = r.decodeInt64FromBuffer(bb, raw, pos); err != nil {
+				return err
+			}
 		}
 
 		dst[key] = value
@@ -2358,16 +2571,81 @@ func (r *Reader) decodeMapStringInt64Reader(br *bytes.Reader, dst map[string]int
 
 	for index := uint32(0); index < count; index++ {
 		var (
-			key   string
-			value int64
+			key     string
+			value   int64
+			step    int
+			ok      bool
+			valueOK bool
 		)
 
-		if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
+		if key, step, ok = decodeFixstrFast(buf[pos:n], maxPayload); ok {
+			pos += step
+		} else if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
 			return err
 		}
 
-		if value, pos, n, err = r.decodeInt64FromReaderBuf(br, &buf, pos, n); err != nil {
-			return err
+		if pos < n {
+			var tag = buf[pos]
+			if tag <= 0x7f {
+				value = int64(tag)
+				pos++
+				valueOK = true
+			} else if tag >= 0xe0 {
+				value = int64(int8(tag))
+				pos++
+				valueOK = true
+			} else {
+				switch tag {
+				case 0xcc:
+					if n-pos >= 2 {
+						value = int64(buf[pos+1])
+						pos += 2
+						valueOK = true
+					}
+				case 0xcd:
+					if n-pos >= 3 {
+						value = int64(binary.BigEndian.Uint16(buf[pos+1 : pos+3]))
+						pos += 3
+						valueOK = true
+					}
+				case 0xce:
+					if n-pos >= 5 {
+						value = int64(binary.BigEndian.Uint32(buf[pos+1 : pos+5]))
+						pos += 5
+						valueOK = true
+					}
+				case 0xd0:
+					if n-pos >= 2 {
+						value = int64(int8(buf[pos+1]))
+						pos += 2
+						valueOK = true
+					}
+				case 0xd1:
+					if n-pos >= 3 {
+						value = int64(int16(binary.BigEndian.Uint16(buf[pos+1 : pos+3])))
+						pos += 3
+						valueOK = true
+					}
+				case 0xd2:
+					if n-pos >= 5 {
+						value = int64(int32(binary.BigEndian.Uint32(buf[pos+1 : pos+5])))
+						pos += 5
+						valueOK = true
+					}
+				case 0xd3:
+					if n-pos >= 9 {
+						value = int64(binary.BigEndian.Uint64(buf[pos+1 : pos+9]))
+						pos += 9
+						valueOK = true
+					}
+				}
+			}
+		}
+
+		if !valueOK {
+			if value, pos, n, err = r.decodeInt64FromReaderBuf(br, &buf, pos, n); err != nil {
+				return err
+			}
 		}
 
 		dst[key] = value
@@ -2403,16 +2681,59 @@ func (r *Reader) decodeMapStringUint64Buffer(bb *bytes.Buffer, dst map[string]ui
 
 	for index := uint32(0); index < count; index++ {
 		var (
-			key   string
-			value uint64
+			key     string
+			value   uint64
+			step    int
+			ok      bool
+			valueOK bool
 		)
 
-		if key, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
+		if key, step, ok = decodeFixstrFast(raw[pos:], maxPayload); ok {
+			pos += step
+		} else if key, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
 			return err
 		}
 
-		if value, pos, err = r.decodeUint64FromBuffer(bb, raw, pos); err != nil {
-			return err
+		if pos < len(raw) {
+			var tag = raw[pos]
+			if tag <= 0x7f {
+				value = uint64(tag)
+				pos++
+				valueOK = true
+			} else {
+				switch tag {
+				case 0xcc:
+					if len(raw)-pos >= 2 {
+						value = uint64(raw[pos+1])
+						pos += 2
+						valueOK = true
+					}
+				case 0xcd:
+					if len(raw)-pos >= 3 {
+						value = uint64(binary.BigEndian.Uint16(raw[pos+1 : pos+3]))
+						pos += 3
+						valueOK = true
+					}
+				case 0xce:
+					if len(raw)-pos >= 5 {
+						value = uint64(binary.BigEndian.Uint32(raw[pos+1 : pos+5]))
+						pos += 5
+						valueOK = true
+					}
+				case 0xcf:
+					if len(raw)-pos >= 9 {
+						value = binary.BigEndian.Uint64(raw[pos+1 : pos+9])
+						pos += 9
+						valueOK = true
+					}
+				}
+			}
+		}
+
+		if !valueOK {
+			if value, pos, err = r.decodeUint64FromBuffer(bb, raw, pos); err != nil {
+				return err
+			}
 		}
 
 		dst[key] = value
@@ -2431,16 +2752,59 @@ func (r *Reader) decodeMapStringUint64Reader(br *bytes.Reader, dst map[string]ui
 
 	for index := uint32(0); index < count; index++ {
 		var (
-			key   string
-			value uint64
+			key     string
+			value   uint64
+			step    int
+			ok      bool
+			valueOK bool
 		)
 
-		if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
+		if key, step, ok = decodeFixstrFast(buf[pos:n], maxPayload); ok {
+			pos += step
+		} else if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
 			return err
 		}
 
-		if value, pos, n, err = r.decodeUint64FromReaderBuf(br, &buf, pos, n); err != nil {
-			return err
+		if pos < n {
+			var tag = buf[pos]
+			if tag <= 0x7f {
+				value = uint64(tag)
+				pos++
+				valueOK = true
+			} else {
+				switch tag {
+				case 0xcc:
+					if n-pos >= 2 {
+						value = uint64(buf[pos+1])
+						pos += 2
+						valueOK = true
+					}
+				case 0xcd:
+					if n-pos >= 3 {
+						value = uint64(binary.BigEndian.Uint16(buf[pos+1 : pos+3]))
+						pos += 3
+						valueOK = true
+					}
+				case 0xce:
+					if n-pos >= 5 {
+						value = uint64(binary.BigEndian.Uint32(buf[pos+1 : pos+5]))
+						pos += 5
+						valueOK = true
+					}
+				case 0xcf:
+					if n-pos >= 9 {
+						value = binary.BigEndian.Uint64(buf[pos+1 : pos+9])
+						pos += 9
+						valueOK = true
+					}
+				}
+			}
+		}
+
+		if !valueOK {
+			if value, pos, n, err = r.decodeUint64FromReaderBuf(br, &buf, pos, n); err != nil {
+				return err
+			}
 		}
 
 		dst[key] = value
@@ -2478,13 +2842,20 @@ func (r *Reader) decodeMapStringFloat64Buffer(bb *bytes.Buffer, dst map[string]f
 		var (
 			key   string
 			value float64
+			step  int
+			ok    bool
 		)
 
-		if key, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
+		if key, step, ok = decodeFixstrFast(raw[pos:], maxPayload); ok {
+			pos += step
+		} else if key, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
 			return err
 		}
 
-		if value, pos, err = r.decodeFloat64FromBuffer(bb, raw, pos); err != nil {
+		if len(raw)-pos >= 9 && raw[pos] == 0xcb {
+			value = math.Float64frombits(binary.BigEndian.Uint64(raw[pos+1 : pos+9]))
+			pos += 9
+		} else if value, pos, err = r.decodeFloat64FromBuffer(bb, raw, pos); err != nil {
 			return err
 		}
 
@@ -2506,13 +2877,20 @@ func (r *Reader) decodeMapStringFloat64Reader(br *bytes.Reader, dst map[string]f
 		var (
 			key   string
 			value float64
+			step  int
+			ok    bool
 		)
 
-		if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
+		if key, step, ok = decodeFixstrFast(buf[pos:n], maxPayload); ok {
+			pos += step
+		} else if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
 			return err
 		}
 
-		if value, pos, n, err = r.decodeFloat64FromReaderBuf(br, &buf, pos, n); err != nil {
+		if n-pos >= 9 && buf[pos] == 0xcb {
+			value = math.Float64frombits(binary.BigEndian.Uint64(buf[pos+1 : pos+9]))
+			pos += 9
+		} else if value, pos, n, err = r.decodeFloat64FromReaderBuf(br, &buf, pos, n); err != nil {
 			return err
 		}
 
@@ -2551,13 +2929,20 @@ func (r *Reader) decodeMapStringBoolBuffer(bb *bytes.Buffer, dst map[string]bool
 		var (
 			key   string
 			value bool
+			step  int
+			ok    bool
 		)
 
-		if key, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
+		if key, step, ok = decodeFixstrFast(raw[pos:], maxPayload); ok {
+			pos += step
+		} else if key, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
 			return err
 		}
 
-		if value, pos, err = r.decodeBoolFromBuffer(bb, raw, pos); err != nil {
+		if pos < len(raw) && (raw[pos] == 0xc2 || raw[pos] == 0xc3) {
+			value = raw[pos] == 0xc3
+			pos++
+		} else if value, pos, err = r.decodeBoolFromBuffer(bb, raw, pos); err != nil {
 			return err
 		}
 
@@ -2579,13 +2964,20 @@ func (r *Reader) decodeMapStringBoolReader(br *bytes.Reader, dst map[string]bool
 		var (
 			key   string
 			value bool
+			step  int
+			ok    bool
 		)
 
-		if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
+		if key, step, ok = decodeFixstrFast(buf[pos:n], maxPayload); ok {
+			pos += step
+		} else if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
 			return err
 		}
 
-		if value, pos, n, err = r.decodeBoolFromReaderBuf(br, &buf, pos, n); err != nil {
+		if pos < n && (buf[pos] == 0xc2 || buf[pos] == 0xc3) {
+			value = buf[pos] == 0xc3
+			pos++
+		} else if value, pos, n, err = r.decodeBoolFromReaderBuf(br, &buf, pos, n); err != nil {
 			return err
 		}
 
@@ -2624,13 +3016,19 @@ func (r *Reader) decodeMapStringStringBuffer(bb *bytes.Buffer, dst map[string]st
 		var (
 			key   string
 			value string
+			step  int
+			ok    bool
 		)
 
-		if key, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
+		if key, step, ok = decodeFixstrFast(raw[pos:], maxPayload); ok {
+			pos += step
+		} else if key, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
 			return err
 		}
 
-		if value, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
+		if value, step, ok = decodeFixstrFast(raw[pos:], maxPayload); ok {
+			pos += step
+		} else if value, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
 			return err
 		}
 
@@ -2652,13 +3050,19 @@ func (r *Reader) decodeMapStringStringReader(br *bytes.Reader, dst map[string]st
 		var (
 			key   string
 			value string
+			step  int
+			ok    bool
 		)
 
-		if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
+		if key, step, ok = decodeFixstrFast(buf[pos:n], maxPayload); ok {
+			pos += step
+		} else if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
 			return err
 		}
 
-		if value, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
+		if value, step, ok = decodeFixstrFast(buf[pos:n], maxPayload); ok {
+			pos += step
+		} else if value, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
 			return err
 		}
 
