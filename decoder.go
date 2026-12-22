@@ -94,14 +94,19 @@ func (d *Decoder) Decode(value any) (err error) {
 	return d.reflected.reader.state.err
 }
 
-// Close releases the input and prevents further decoding without draining or closing it.
-// Repeated calls return the stored decoding failure, if any.
+// Close releases the input and internal scratch without draining or closing the input.
+// It prevents further decoding; repeated calls return the stored decoding failure, if any.
 func (d *Decoder) Close() (err error) {
 	d.closed = true
+	d.reflected.lastType = nil
+	d.reflected.lastPlan = nil
 	if d.reflected.reader.state == nil {
 		return nil
 	}
 
-	d.reflected.reader.state.reader = nil
-	return d.reflected.reader.state.err
+	var s = d.reflected.reader.state
+	s.reader = nil
+	s.kind = readerKindGeneric
+	s.buffer = nil
+	return s.err
 }
