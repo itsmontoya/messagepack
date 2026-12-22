@@ -20,14 +20,15 @@ func newReaderState() (out *readerState) {
 
 // readerState keeps initialized Reader copies on the same input and failure boundary.
 type readerState struct {
-	reader io.Reader
-	err    error
-	eof    bool
-	tag    byte
-	hasTag bool
-	kind   uint8
-	limits ReaderLimits
-	buffer []byte
+	reader  io.Reader
+	err     error
+	eof     bool
+	tag     byte
+	hasTag  bool
+	kind    uint8
+	limits  ReaderLimits
+	buffer  []byte
+	scratch [16]byte
 }
 
 func (s *readerState) resetDefaults() {
