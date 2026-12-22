@@ -1852,6 +1852,7 @@ func (d *reflectedDecoder) decodeMapAnyAnyBody(dst *map[any]any, depth int) (err
 	} else {
 		decoded = make(map[any]any, d.mapPreallocCap(count))
 	}
+
 	for index := uint32(0); index < count; index++ {
 		var (
 			k any
