@@ -3,6 +3,7 @@ package messagepack
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"testing"
 )
 
@@ -33,7 +34,7 @@ func newConcreteInt64Mixed(count int) (out []int64) {
 }
 
 func newConcreteIntMixed(count int) (out []int) {
-	pattern := [...]int{0, 42, -17, -100, -1000, 1000, -100000, 100000, -1 << 40, 1 << 40}
+	pattern := [...]int{0, 42, -17, -100, -1000, 1000, -100000, 100000, math.MinInt / 2, math.MaxInt / 2}
 	out = make([]int, count)
 	for index := range out {
 		out[index] = pattern[index%len(pattern)]
