@@ -35,6 +35,18 @@ func (s *readerState) resetDefaults() {
 	s.limits = defaultReaderLimits
 }
 
+func (s *readerState) remainingBytes() (remaining uint64, known bool) {
+	if s.kind == readerKindBytesReader {
+		if br, ok := s.reader.(*bytes.Reader); ok {
+			return uint64(br.Len()), true
+		}
+	} else if bb, ok := s.reader.(*bytes.Buffer); ok {
+		return uint64(bb.Len()), true
+	}
+
+	return 0, false
+}
+
 func readerKind(src io.Reader) (kind uint8) {
 	switch value := src.(type) {
 	case *bytes.Reader:
