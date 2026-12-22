@@ -1508,6 +1508,16 @@ func (d *reflectedDecoder) decodeMapStringInt(dst *map[string]int, depth int) (e
 		decoded = make(map[string]int, d.mapPreallocCap(count))
 	}
 
+	var handled bool
+	if handled, err = d.reader.decodeMapStringInt(decoded, count); handled {
+		if err != nil {
+			return err
+		}
+
+		*dst = decoded
+		return nil
+	}
+
 	for index := uint32(0); index < count; index++ {
 		var (
 			k string
@@ -1626,6 +1636,16 @@ func (d *reflectedDecoder) decodeMapStringUint64(dst *map[string]uint64, depth i
 		decoded = make(map[string]uint64, d.mapPreallocCap(count))
 	}
 
+	var handled bool
+	if handled, err = d.reader.decodeMapStringUint64(decoded, count); handled {
+		if err != nil {
+			return err
+		}
+
+		*dst = decoded
+		return nil
+	}
+
 	for index := uint32(0); index < count; index++ {
 		var (
 			k string
@@ -1678,6 +1698,16 @@ func (d *reflectedDecoder) decodeMapStringFloat64(dst *map[string]float64, depth
 		decoded = make(map[string]float64, d.mapPreallocCap(count))
 	}
 
+	var handled bool
+	if handled, err = d.reader.decodeMapStringFloat64(decoded, count); handled {
+		if err != nil {
+			return err
+		}
+
+		*dst = decoded
+		return nil
+	}
+
 	for index := uint32(0); index < count; index++ {
 		var (
 			k string
@@ -1728,6 +1758,16 @@ func (d *reflectedDecoder) decodeMapStringBool(dst *map[string]bool, depth int) 
 		decoded = *dst
 	} else {
 		decoded = make(map[string]bool, d.mapPreallocCap(count))
+	}
+
+	var handled bool
+	if handled, err = d.reader.decodeMapStringBool(decoded, count); handled {
+		if err != nil {
+			return err
+		}
+
+		*dst = decoded
+		return nil
 	}
 
 	for index := uint32(0); index < count; index++ {

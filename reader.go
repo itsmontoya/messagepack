@@ -2180,32 +2180,142 @@ func decodeStringHeaderBytes(tag byte, raw []byte) (length uint64, step int, err
 	}
 }
 
-func (r *Reader) decodeMapStringInt64(dst map[string]int64, count uint32) (handled bool, err error) {
+func (r *Reader) batchSource() (bb *bytes.Buffer, br *bytes.Reader, ok bool) {
 	var s = r.state
 	if s == nil || s.err != nil || s.eof || s.hasTag || s.kind == readerKindGeneric {
-		return false, nil
+		return nil, nil, false
 	}
 
 	if s.kind == readerKindBytesBuffer {
-		var (
-			bb *bytes.Buffer
-			ok bool
-		)
-
 		if bb, ok = s.reader.(*bytes.Buffer); !ok {
-			return false, nil
+			return nil, nil, false
 		}
 
-		return true, r.decodeMapStringInt64Buffer(bb, dst, count)
+		return bb, nil, true
 	}
 
+	if br, ok = s.reader.(*bytes.Reader); !ok {
+		return nil, nil, false
+	}
+
+	return nil, br, true
+}
+
+func refillReaderBuf(br *bytes.Reader, buf *[256]byte, pos int, n int) (nextPos int, nextN int) {
+	if pos < n {
+		copy(buf[:], buf[pos:n])
+		n -= pos
+	} else {
+		n = 0
+	}
+
+	var read int
+	read, _ = br.Read(buf[n:])
+	return 0, n + read
+}
+
+func rewindReaderBuf(br *bytes.Reader, pos int, n int) {
+	if pos < n {
+		_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+	}
+}
+
+func (r *Reader) decodeMapStringInt(dst map[string]int, count uint32) (handled bool, err error) {
 	var (
+		bb *bytes.Buffer
 		br *bytes.Reader
 		ok bool
 	)
 
-	if br, ok = s.reader.(*bytes.Reader); !ok {
+	if bb, br, ok = r.batchSource(); !ok {
 		return false, nil
+	}
+
+	if bb != nil {
+		return true, r.decodeMapStringIntBuffer(bb, dst, count)
+	}
+
+	return true, r.decodeMapStringIntReader(br, dst, count)
+}
+
+func (r *Reader) decodeMapStringIntBuffer(bb *bytes.Buffer, dst map[string]int, count uint32) (err error) {
+	var (
+		raw        = bb.Bytes()
+		pos        int
+		maxPayload = r.state.limits.MaxPayloadBytes
+	)
+
+	for index := uint32(0); index < count; index++ {
+		var (
+			key   string
+			value int64
+		)
+
+		if key, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
+			return err
+		}
+
+		if value, pos, err = r.decodeInt64FromBuffer(bb, raw, pos); err != nil {
+			return err
+		}
+
+		if int64(int(value)) != value {
+			_ = bb.Next(pos)
+			return r.fail(ErrOverflow)
+		}
+
+		dst[key] = int(value)
+	}
+	_ = bb.Next(pos)
+	return nil
+}
+
+func (r *Reader) decodeMapStringIntReader(br *bytes.Reader, dst map[string]int, count uint32) (err error) {
+	var (
+		buf        [256]byte
+		pos        int
+		n          int
+		maxPayload = r.state.limits.MaxPayloadBytes
+	)
+
+	for index := uint32(0); index < count; index++ {
+		var (
+			key   string
+			value int64
+		)
+
+		if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
+			return err
+		}
+
+		if value, pos, n, err = r.decodeInt64FromReaderBuf(br, &buf, pos, n); err != nil {
+			return err
+		}
+
+		if int64(int(value)) != value {
+			rewindReaderBuf(br, pos, n)
+			return r.fail(ErrOverflow)
+		}
+
+		dst[key] = int(value)
+	}
+	rewindReaderBuf(br, pos, n)
+	return nil
+}
+
+func (r *Reader) decodeMapStringInt64(dst map[string]int64, count uint32) (handled bool, err error) {
+	var (
+		bb *bytes.Buffer
+		br *bytes.Reader
+		ok bool
+	)
+
+	if bb, br, ok = r.batchSource(); !ok {
+		return false, nil
+	}
+
+	if bb != nil {
+		return true, r.decodeMapStringInt64Buffer(bb, dst, count)
 	}
 
 	return true, r.decodeMapStringInt64Reader(br, dst, count)
@@ -2219,90 +2329,19 @@ func (r *Reader) decodeMapStringInt64Buffer(bb *bytes.Buffer, dst map[string]int
 	)
 
 	for index := uint32(0); index < count; index++ {
-		if pos >= len(raw) {
-			_ = bb.Next(pos)
-			r.state.eof = true
-			return r.fail(r.sourceError("decode string", io.EOF))
-		}
-
 		var (
-			tag    = raw[pos]
-			length uint64
-			step   int
-			key    string
+			key   string
+			value int64
 		)
 
-		pos++
-		if tag >= 0xa0 && tag <= 0xbf {
-			length = uint64(tag & 0x1f)
-		} else {
-			if length, step, err = decodeStringHeaderBytes(tag, raw[pos:]); err != nil {
-				if errors.Is(err, io.ErrUnexpectedEOF) {
-					_ = bb.Next(len(raw))
-					r.state.eof = true
-					return r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
-				}
-
-				_ = bb.Next(pos)
-				return r.fail(err)
-			}
-
-			pos += step
+		if key, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
+			return err
 		}
 
-		if length > maxPayload {
-			_ = bb.Next(pos)
-			return r.fail(ErrLimitExceeded)
+		if value, pos, err = r.decodeInt64FromBuffer(bb, raw, pos); err != nil {
+			return err
 		}
 
-		if length > uint64(^uint(0)>>1) {
-			_ = bb.Next(pos)
-			return r.fail(ErrOverflow)
-		}
-
-		if length > 0 {
-			if uint64(len(raw)-pos) < length {
-				_ = bb.Next(len(raw))
-				r.state.eof = true
-				return r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
-			}
-
-			var size = int(length)
-			key = string(raw[pos : pos+size])
-			pos += size
-		}
-
-		if pos >= len(raw) {
-			_ = bb.Next(pos)
-			r.state.eof = true
-			return r.fail(r.sourceError("decode int64", io.EOF))
-		}
-
-		tag = raw[pos]
-		pos++
-		if tag <= 0x7f {
-			dst[key] = int64(tag)
-			continue
-		}
-
-		if tag >= 0xe0 {
-			dst[key] = int64(int8(tag))
-			continue
-		}
-
-		var value int64
-		if value, step, err = decodeTaggedInt64Bytes(tag, raw[pos:]); err != nil {
-			if errors.Is(err, io.ErrUnexpectedEOF) {
-				_ = bb.Next(len(raw))
-				r.state.eof = true
-				return r.fail(r.sourceError("decode int64", io.ErrUnexpectedEOF))
-			}
-
-			_ = bb.Next(pos + step)
-			return r.fail(err)
-		}
-
-		pos += step
 		dst[key] = value
 	}
 	_ = bb.Next(pos)
@@ -2318,180 +2357,257 @@ func (r *Reader) decodeMapStringInt64Reader(br *bytes.Reader, dst map[string]int
 	)
 
 	for index := uint32(0); index < count; index++ {
-		if n-pos < 5 && br.Len() > 0 {
-			if pos < n {
-				copy(buf[:], buf[pos:n])
-				n -= pos
-			} else {
-				n = 0
-			}
-
-			pos = 0
-			var read int
-			read, _ = br.Read(buf[n:])
-			n += read
-		}
-
-		if pos >= n {
-			r.state.eof = true
-			return r.fail(r.sourceError("decode string", io.EOF))
-		}
-
 		var (
-			tag    = buf[pos]
-			length uint64
-			step   int
-			key    string
+			key   string
+			value int64
 		)
 
-		pos++
-		if tag >= 0xa0 && tag <= 0xbf {
-			length = uint64(tag & 0x1f)
-		} else {
-			if length, step, err = decodeStringHeaderBytes(tag, buf[pos:n]); err != nil {
-				if errors.Is(err, io.ErrUnexpectedEOF) {
-					r.state.eof = true
-					return r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
-				}
-
-				if pos < n {
-					_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
-				}
-
-				return r.fail(err)
-			}
-
-			pos += step
+		if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
+			return err
 		}
 
-		if length > maxPayload {
-			if pos < n {
-				_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
-			}
-
-			return r.fail(ErrLimitExceeded)
+		if value, pos, n, err = r.decodeInt64FromReaderBuf(br, &buf, pos, n); err != nil {
+			return err
 		}
 
-		if length > uint64(^uint(0)>>1) {
-			if pos < n {
-				_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
-			}
-
-			return r.fail(ErrOverflow)
-		}
-
-		if length > 0 {
-			if uint64(n-pos) >= length {
-				var size = int(length)
-				key = string(buf[pos : pos+size])
-				pos += size
-			} else {
-				if pos < n {
-					_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
-				}
-
-				pos = 0
-				n = 0
-				if uint64(br.Len()) < length {
-					_, _ = br.Seek(0, io.SeekEnd)
-					r.state.eof = true
-					return r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
-				}
-
-				var tmp []byte
-				if length <= payloadBufferSize {
-					tmp = r.payloadBuffer(int(length))
-				} else {
-					tmp = make([]byte, int(length))
-				}
-
-				_, _ = br.Read(tmp)
-				key = string(tmp)
-			}
-		}
-
-		if n-pos < 9 && br.Len() > 0 {
-			if pos < n {
-				copy(buf[:], buf[pos:n])
-				n -= pos
-			} else {
-				n = 0
-			}
-
-			pos = 0
-			var read int
-			read, _ = br.Read(buf[n:])
-			n += read
-		}
-
-		if pos >= n {
-			r.state.eof = true
-			return r.fail(r.sourceError("decode int64", io.EOF))
-		}
-
-		tag = buf[pos]
-		pos++
-		if tag <= 0x7f {
-			dst[key] = int64(tag)
-			continue
-		}
-
-		if tag >= 0xe0 {
-			dst[key] = int64(int8(tag))
-			continue
-		}
-
-		var value int64
-		if value, step, err = decodeTaggedInt64Bytes(tag, buf[pos:n]); err != nil {
-			if errors.Is(err, io.ErrUnexpectedEOF) {
-				r.state.eof = true
-				return r.fail(r.sourceError("decode int64", io.ErrUnexpectedEOF))
-			}
-
-			pos += step
-			if pos < n {
-				_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
-			}
-
-			return r.fail(err)
-		}
-
-		pos += step
 		dst[key] = value
 	}
-	if pos < n {
-		_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
-	}
-
+	rewindReaderBuf(br, pos, n)
 	return nil
 }
 
-func (r *Reader) decodeMapStringString(dst map[string]string, count uint32) (handled bool, err error) {
-	var s = r.state
-	if s == nil || s.err != nil || s.eof || s.hasTag || s.kind == readerKindGeneric {
-		return false, nil
-	}
-
-	if s.kind == readerKindBytesBuffer {
-		var (
-			bb *bytes.Buffer
-			ok bool
-		)
-
-		if bb, ok = s.reader.(*bytes.Buffer); !ok {
-			return false, nil
-		}
-
-		return true, r.decodeMapStringStringBuffer(bb, dst, count)
-	}
-
+func (r *Reader) decodeMapStringUint64(dst map[string]uint64, count uint32) (handled bool, err error) {
 	var (
+		bb *bytes.Buffer
 		br *bytes.Reader
 		ok bool
 	)
 
-	if br, ok = s.reader.(*bytes.Reader); !ok {
+	if bb, br, ok = r.batchSource(); !ok {
 		return false, nil
+	}
+
+	if bb != nil {
+		return true, r.decodeMapStringUint64Buffer(bb, dst, count)
+	}
+
+	return true, r.decodeMapStringUint64Reader(br, dst, count)
+}
+
+func (r *Reader) decodeMapStringUint64Buffer(bb *bytes.Buffer, dst map[string]uint64, count uint32) (err error) {
+	var (
+		raw        = bb.Bytes()
+		pos        int
+		maxPayload = r.state.limits.MaxPayloadBytes
+	)
+
+	for index := uint32(0); index < count; index++ {
+		var (
+			key   string
+			value uint64
+		)
+
+		if key, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
+			return err
+		}
+
+		if value, pos, err = r.decodeUint64FromBuffer(bb, raw, pos); err != nil {
+			return err
+		}
+
+		dst[key] = value
+	}
+	_ = bb.Next(pos)
+	return nil
+}
+
+func (r *Reader) decodeMapStringUint64Reader(br *bytes.Reader, dst map[string]uint64, count uint32) (err error) {
+	var (
+		buf        [256]byte
+		pos        int
+		n          int
+		maxPayload = r.state.limits.MaxPayloadBytes
+	)
+
+	for index := uint32(0); index < count; index++ {
+		var (
+			key   string
+			value uint64
+		)
+
+		if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
+			return err
+		}
+
+		if value, pos, n, err = r.decodeUint64FromReaderBuf(br, &buf, pos, n); err != nil {
+			return err
+		}
+
+		dst[key] = value
+	}
+	rewindReaderBuf(br, pos, n)
+	return nil
+}
+
+func (r *Reader) decodeMapStringFloat64(dst map[string]float64, count uint32) (handled bool, err error) {
+	var (
+		bb *bytes.Buffer
+		br *bytes.Reader
+		ok bool
+	)
+
+	if bb, br, ok = r.batchSource(); !ok {
+		return false, nil
+	}
+
+	if bb != nil {
+		return true, r.decodeMapStringFloat64Buffer(bb, dst, count)
+	}
+
+	return true, r.decodeMapStringFloat64Reader(br, dst, count)
+}
+
+func (r *Reader) decodeMapStringFloat64Buffer(bb *bytes.Buffer, dst map[string]float64, count uint32) (err error) {
+	var (
+		raw        = bb.Bytes()
+		pos        int
+		maxPayload = r.state.limits.MaxPayloadBytes
+	)
+
+	for index := uint32(0); index < count; index++ {
+		var (
+			key   string
+			value float64
+		)
+
+		if key, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
+			return err
+		}
+
+		if value, pos, err = r.decodeFloat64FromBuffer(bb, raw, pos); err != nil {
+			return err
+		}
+
+		dst[key] = value
+	}
+	_ = bb.Next(pos)
+	return nil
+}
+
+func (r *Reader) decodeMapStringFloat64Reader(br *bytes.Reader, dst map[string]float64, count uint32) (err error) {
+	var (
+		buf        [256]byte
+		pos        int
+		n          int
+		maxPayload = r.state.limits.MaxPayloadBytes
+	)
+
+	for index := uint32(0); index < count; index++ {
+		var (
+			key   string
+			value float64
+		)
+
+		if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
+			return err
+		}
+
+		if value, pos, n, err = r.decodeFloat64FromReaderBuf(br, &buf, pos, n); err != nil {
+			return err
+		}
+
+		dst[key] = value
+	}
+	rewindReaderBuf(br, pos, n)
+	return nil
+}
+
+func (r *Reader) decodeMapStringBool(dst map[string]bool, count uint32) (handled bool, err error) {
+	var (
+		bb *bytes.Buffer
+		br *bytes.Reader
+		ok bool
+	)
+
+	if bb, br, ok = r.batchSource(); !ok {
+		return false, nil
+	}
+
+	if bb != nil {
+		return true, r.decodeMapStringBoolBuffer(bb, dst, count)
+	}
+
+	return true, r.decodeMapStringBoolReader(br, dst, count)
+}
+
+func (r *Reader) decodeMapStringBoolBuffer(bb *bytes.Buffer, dst map[string]bool, count uint32) (err error) {
+	var (
+		raw        = bb.Bytes()
+		pos        int
+		maxPayload = r.state.limits.MaxPayloadBytes
+	)
+
+	for index := uint32(0); index < count; index++ {
+		var (
+			key   string
+			value bool
+		)
+
+		if key, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
+			return err
+		}
+
+		if value, pos, err = r.decodeBoolFromBuffer(bb, raw, pos); err != nil {
+			return err
+		}
+
+		dst[key] = value
+	}
+	_ = bb.Next(pos)
+	return nil
+}
+
+func (r *Reader) decodeMapStringBoolReader(br *bytes.Reader, dst map[string]bool, count uint32) (err error) {
+	var (
+		buf        [256]byte
+		pos        int
+		n          int
+		maxPayload = r.state.limits.MaxPayloadBytes
+	)
+
+	for index := uint32(0); index < count; index++ {
+		var (
+			key   string
+			value bool
+		)
+
+		if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
+			return err
+		}
+
+		if value, pos, n, err = r.decodeBoolFromReaderBuf(br, &buf, pos, n); err != nil {
+			return err
+		}
+
+		dst[key] = value
+	}
+	rewindReaderBuf(br, pos, n)
+	return nil
+}
+
+func (r *Reader) decodeMapStringString(dst map[string]string, count uint32) (handled bool, err error) {
+	var (
+		bb *bytes.Buffer
+		br *bytes.Reader
+		ok bool
+	)
+
+	if bb, br, ok = r.batchSource(); !ok {
+		return false, nil
+	}
+
+	if bb != nil {
+		return true, r.decodeMapStringStringBuffer(bb, dst, count)
 	}
 
 	return true, r.decodeMapStringStringReader(br, dst, count)
@@ -2524,7 +2640,298 @@ func (r *Reader) decodeMapStringStringBuffer(bb *bytes.Buffer, dst map[string]st
 	return nil
 }
 
+func (r *Reader) decodeMapStringStringReader(br *bytes.Reader, dst map[string]string, count uint32) (err error) {
+	var (
+		buf        [256]byte
+		pos        int
+		n          int
+		maxPayload = r.state.limits.MaxPayloadBytes
+	)
+
+	for index := uint32(0); index < count; index++ {
+		var (
+			key   string
+			value string
+		)
+
+		if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
+			return err
+		}
+
+		if value, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
+			return err
+		}
+
+		dst[key] = value
+	}
+	rewindReaderBuf(br, pos, n)
+	return nil
+}
+
+func (r *Reader) decodeInt64FromBuffer(bb *bytes.Buffer, raw []byte, pos int) (value int64, nextPos int, err error) {
+	if pos >= len(raw) {
+		_ = bb.Next(pos)
+		r.state.eof = true
+		return 0, pos, r.fail(r.sourceError("decode int64", io.EOF))
+	}
+
+	var tag = raw[pos]
+	pos++
+	if tag <= 0x7f {
+		return int64(tag), pos, nil
+	}
+
+	if tag >= 0xe0 {
+		return int64(int8(tag)), pos, nil
+	}
+
+	var step int
+	if value, step, err = decodeTaggedInt64Bytes(tag, raw[pos:]); err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			_ = bb.Next(len(raw))
+			r.state.eof = true
+			return 0, len(raw), r.fail(r.sourceError("decode int64", io.ErrUnexpectedEOF))
+		}
+
+		_ = bb.Next(pos + step)
+		return 0, pos + step, r.fail(err)
+	}
+
+	return value, pos + step, nil
+}
+
+func (r *Reader) decodeInt64FromReaderBuf(br *bytes.Reader, buf *[256]byte, pos int, n int) (value int64, nextPos int, nextN int, err error) {
+	if n-pos < 9 && br.Len() > 0 {
+		pos, n = refillReaderBuf(br, buf, pos, n)
+	}
+
+	if pos >= n {
+		r.state.eof = true
+		return 0, pos, n, r.fail(r.sourceError("decode int64", io.EOF))
+	}
+
+	var tag = buf[pos]
+	pos++
+	if tag <= 0x7f {
+		return int64(tag), pos, n, nil
+	}
+
+	if tag >= 0xe0 {
+		return int64(int8(tag)), pos, n, nil
+	}
+
+	var step int
+	if value, step, err = decodeTaggedInt64Bytes(tag, buf[pos:n]); err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			r.state.eof = true
+			return 0, pos, n, r.fail(r.sourceError("decode int64", io.ErrUnexpectedEOF))
+		}
+
+		pos += step
+		rewindReaderBuf(br, pos, n)
+		return 0, pos, n, r.fail(err)
+	}
+
+	return value, pos + step, n, nil
+}
+
+func (r *Reader) decodeUint64FromBuffer(bb *bytes.Buffer, raw []byte, pos int) (value uint64, nextPos int, err error) {
+	if pos >= len(raw) {
+		_ = bb.Next(pos)
+		r.state.eof = true
+		return 0, pos, r.fail(r.sourceError("decode uint64", io.EOF))
+	}
+
+	var tag = raw[pos]
+	pos++
+	if tag <= 0x7f {
+		return uint64(tag), pos, nil
+	}
+
+	if tag >= 0xe0 {
+		_ = bb.Next(pos)
+		return 0, pos, r.fail(ErrOverflow)
+	}
+
+	var step int
+	if value, step, err = decodeTaggedUint64Bytes(tag, raw[pos:]); err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			_ = bb.Next(len(raw))
+			r.state.eof = true
+			return 0, len(raw), r.fail(r.sourceError("decode uint64", io.ErrUnexpectedEOF))
+		}
+
+		_ = bb.Next(pos + step)
+		return 0, pos + step, r.fail(err)
+	}
+
+	return value, pos + step, nil
+}
+
+func (r *Reader) decodeUint64FromReaderBuf(br *bytes.Reader, buf *[256]byte, pos int, n int) (value uint64, nextPos int, nextN int, err error) {
+	if n-pos < 9 && br.Len() > 0 {
+		pos, n = refillReaderBuf(br, buf, pos, n)
+	}
+
+	if pos >= n {
+		r.state.eof = true
+		return 0, pos, n, r.fail(r.sourceError("decode uint64", io.EOF))
+	}
+
+	var tag = buf[pos]
+	pos++
+	if tag <= 0x7f {
+		return uint64(tag), pos, n, nil
+	}
+
+	if tag >= 0xe0 {
+		rewindReaderBuf(br, pos, n)
+		return 0, pos, n, r.fail(ErrOverflow)
+	}
+
+	var step int
+	if value, step, err = decodeTaggedUint64Bytes(tag, buf[pos:n]); err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			r.state.eof = true
+			return 0, pos, n, r.fail(r.sourceError("decode uint64", io.ErrUnexpectedEOF))
+		}
+
+		pos += step
+		rewindReaderBuf(br, pos, n)
+		return 0, pos, n, r.fail(err)
+	}
+
+	return value, pos + step, n, nil
+}
+
+func (r *Reader) decodeFloat64FromBuffer(bb *bytes.Buffer, raw []byte, pos int) (value float64, nextPos int, err error) {
+	if len(raw)-pos >= 9 && raw[pos] == 0xcb {
+		return math.Float64frombits(binary.BigEndian.Uint64(raw[pos+1 : pos+9])), pos + 9, nil
+	}
+
+	if pos >= len(raw) {
+		_ = bb.Next(pos)
+		r.state.eof = true
+		return 0, pos, r.fail(r.sourceError("decode float64", io.EOF))
+	}
+
+	var tag = raw[pos]
+	pos++
+	switch tag {
+	case 0xcb:
+		if len(raw)-pos < 8 {
+			_ = bb.Next(len(raw))
+			r.state.eof = true
+			return 0, len(raw), r.fail(r.sourceError("decode float64", io.ErrUnexpectedEOF))
+		}
+
+		return math.Float64frombits(binary.BigEndian.Uint64(raw[pos : pos+8])), pos + 8, nil
+	case 0xca:
+		if len(raw)-pos < 4 {
+			_ = bb.Next(len(raw))
+			r.state.eof = true
+			return 0, len(raw), r.fail(r.sourceError("decode float64", io.ErrUnexpectedEOF))
+		}
+
+		return float64(math.Float32frombits(binary.BigEndian.Uint32(raw[pos : pos+4]))), pos + 4, nil
+	default:
+		_ = bb.Next(pos)
+		return 0, pos, r.fail(readTypeError(tag))
+	}
+}
+
+func (r *Reader) decodeFloat64FromReaderBuf(br *bytes.Reader, buf *[256]byte, pos int, n int) (value float64, nextPos int, nextN int, err error) {
+	if n-pos >= 9 && buf[pos] == 0xcb {
+		return math.Float64frombits(binary.BigEndian.Uint64(buf[pos+1 : pos+9])), pos + 9, n, nil
+	}
+
+	if n-pos < 9 && br.Len() > 0 {
+		pos, n = refillReaderBuf(br, buf, pos, n)
+	}
+
+	if pos >= n {
+		r.state.eof = true
+		return 0, pos, n, r.fail(r.sourceError("decode float64", io.EOF))
+	}
+
+	var tag = buf[pos]
+	pos++
+	switch tag {
+	case 0xcb:
+		if n-pos < 8 {
+			r.state.eof = true
+			return 0, pos, n, r.fail(r.sourceError("decode float64", io.ErrUnexpectedEOF))
+		}
+
+		return math.Float64frombits(binary.BigEndian.Uint64(buf[pos : pos+8])), pos + 8, n, nil
+	case 0xca:
+		if n-pos < 4 {
+			r.state.eof = true
+			return 0, pos, n, r.fail(r.sourceError("decode float64", io.ErrUnexpectedEOF))
+		}
+
+		return float64(math.Float32frombits(binary.BigEndian.Uint32(buf[pos : pos+4]))), pos + 4, n, nil
+	default:
+		rewindReaderBuf(br, pos, n)
+		return 0, pos, n, r.fail(readTypeError(tag))
+	}
+}
+
+func (r *Reader) decodeBoolFromBuffer(bb *bytes.Buffer, raw []byte, pos int) (value bool, nextPos int, err error) {
+	if pos >= len(raw) {
+		_ = bb.Next(pos)
+		r.state.eof = true
+		return false, pos, r.fail(r.sourceError("decode bool", io.EOF))
+	}
+
+	var tag = raw[pos]
+	pos++
+	switch tag {
+	case 0xc2:
+		return false, pos, nil
+	case 0xc3:
+		return true, pos, nil
+	default:
+		_ = bb.Next(pos)
+		return false, pos, r.fail(readTypeError(tag))
+	}
+}
+
+func (r *Reader) decodeBoolFromReaderBuf(br *bytes.Reader, buf *[256]byte, pos int, n int) (value bool, nextPos int, nextN int, err error) {
+	if pos >= n && br.Len() > 0 {
+		pos, n = refillReaderBuf(br, buf, pos, n)
+	}
+
+	if pos >= n {
+		r.state.eof = true
+		return false, pos, n, r.fail(r.sourceError("decode bool", io.EOF))
+	}
+
+	var tag = buf[pos]
+	pos++
+	switch tag {
+	case 0xc2:
+		return false, pos, n, nil
+	case 0xc3:
+		return true, pos, n, nil
+	default:
+		rewindReaderBuf(br, pos, n)
+		return false, pos, n, r.fail(readTypeError(tag))
+	}
+}
+
 func (r *Reader) decodeStringFromBuffer(bb *bytes.Buffer, raw []byte, pos int, maxPayload uint64) (value string, nextPos int, err error) {
+	if pos < len(raw) {
+		var tag = raw[pos]
+		if tag >= 0xa0 && tag <= 0xbf {
+			var length = int(tag & 0x1f)
+			if uint64(length) <= maxPayload && len(raw)-pos-1 >= length {
+				var start = pos + 1
+				return string(raw[start : start+length]), start + length, nil
+			}
+		}
+	}
+
 	if pos >= len(raw) {
 		_ = bb.Next(pos)
 		r.state.eof = true
@@ -2580,50 +2987,20 @@ func (r *Reader) decodeStringFromBuffer(bb *bytes.Buffer, raw []byte, pos int, m
 	return value, pos + size, nil
 }
 
-func (r *Reader) decodeMapStringStringReader(br *bytes.Reader, dst map[string]string, count uint32) (err error) {
-	var (
-		buf        [256]byte
-		pos        int
-		n          int
-		maxPayload = r.state.limits.MaxPayloadBytes
-	)
-
-	for index := uint32(0); index < count; index++ {
-		var (
-			key   string
-			value string
-		)
-
-		if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
-			return err
-		}
-
-		if value, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
-			return err
-		}
-
-		dst[key] = value
-	}
-	if pos < n {
-		_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
-	}
-
-	return nil
-}
-
 func (r *Reader) decodeStringFromReaderBuf(br *bytes.Reader, buf *[256]byte, pos int, n int, maxPayload uint64) (value string, nextPos int, nextN int, err error) {
-	if n-pos < 5 && br.Len() > 0 {
-		if pos < n {
-			copy(buf[:], buf[pos:n])
-			n -= pos
-		} else {
-			n = 0
+	if pos < n {
+		var tag = buf[pos]
+		if tag >= 0xa0 && tag <= 0xbf {
+			var length = int(tag & 0x1f)
+			if uint64(length) <= maxPayload && n-pos-1 >= length {
+				var start = pos + 1
+				return string(buf[start : start+length]), start + length, n, nil
+			}
 		}
+	}
 
-		pos = 0
-		var read int
-		read, _ = br.Read(buf[n:])
-		n += read
+	if n-pos < 5 && br.Len() > 0 {
+		pos, n = refillReaderBuf(br, buf, pos, n)
 	}
 
 	if pos >= n {
@@ -2647,10 +3024,7 @@ func (r *Reader) decodeStringFromReaderBuf(br *bytes.Reader, buf *[256]byte, pos
 				return "", pos, n, r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
 			}
 
-			if pos < n {
-				_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
-			}
-
+			rewindReaderBuf(br, pos, n)
 			return "", pos, n, r.fail(err)
 		}
 
@@ -2658,18 +3032,12 @@ func (r *Reader) decodeStringFromReaderBuf(br *bytes.Reader, buf *[256]byte, pos
 	}
 
 	if length > maxPayload {
-		if pos < n {
-			_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
-		}
-
+		rewindReaderBuf(br, pos, n)
 		return "", pos, n, r.fail(ErrLimitExceeded)
 	}
 
 	if length > uint64(^uint(0)>>1) {
-		if pos < n {
-			_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
-		}
-
+		rewindReaderBuf(br, pos, n)
 		return "", pos, n, r.fail(ErrOverflow)
 	}
 
@@ -2683,10 +3051,7 @@ func (r *Reader) decodeStringFromReaderBuf(br *bytes.Reader, buf *[256]byte, pos
 		return value, pos + size, n, nil
 	}
 
-	if pos < n {
-		_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
-	}
-
+	rewindReaderBuf(br, pos, n)
 	if uint64(br.Len()) < length {
 		_, _ = br.Seek(0, io.SeekEnd)
 		r.state.eof = true
