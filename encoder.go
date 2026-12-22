@@ -69,15 +69,19 @@ func (e *Encoder) Encode(value any) (err error) {
 	return nil
 }
 
-// Close releases the output and prevents further encoding without flushing or closing it.
-// Repeated calls return the stored encoding failure, if any.
+// Close releases the output and internal scratch without flushing or closing the output.
+// It prevents further encoding; repeated calls return the stored encoding failure, if any.
 func (e *Encoder) Close() (err error) {
 	e.closed = true
+	e.reflected.lastType = nil
+	e.reflected.lastPlan = nil
 	if e.reflected.writer.state == nil {
 		return nil
 	}
 
-	e.reflected.writer.state.writer = nil
-	e.reflected.writer.state.bufferWriter = nil
-	return e.reflected.writer.state.err
+	var s = e.reflected.writer.state
+	s.writer = nil
+	s.bufferWriter = nil
+	s.buffer = nil
+	return s.err
 }

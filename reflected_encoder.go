@@ -62,16 +62,52 @@ func (e *reflectedEncoder) encodeConcrete(value any) (handled bool, err error) {
 		return true, e.writer.EncodeBytes(v)
 	case []string:
 		return true, e.encodeStringSlice(v, 0)
+	case *[]string:
+		if v == nil {
+			return true, e.writer.EncodeNil()
+		}
+
+		return true, e.encodeStringSlice(*v, 1)
 	case []int:
 		return true, e.encodeIntSlice(v, 0)
+	case *[]int:
+		if v == nil {
+			return true, e.writer.EncodeNil()
+		}
+
+		return true, e.encodeIntSlice(*v, 1)
 	case []int64:
 		return true, e.encodeInt64Slice(v, 0)
+	case *[]int64:
+		if v == nil {
+			return true, e.writer.EncodeNil()
+		}
+
+		return true, e.encodeInt64Slice(*v, 1)
 	case []uint64:
 		return true, e.encodeUint64Slice(v, 0)
+	case *[]uint64:
+		if v == nil {
+			return true, e.writer.EncodeNil()
+		}
+
+		return true, e.encodeUint64Slice(*v, 1)
 	case []float64:
 		return true, e.encodeFloat64Slice(v, 0)
+	case *[]float64:
+		if v == nil {
+			return true, e.writer.EncodeNil()
+		}
+
+		return true, e.encodeFloat64Slice(*v, 1)
 	case []bool:
 		return true, e.encodeBoolSlice(v, 0)
+	case *[]bool:
+		if v == nil {
+			return true, e.writer.EncodeNil()
+		}
+
+		return true, e.encodeBoolSlice(*v, 1)
 	case []any:
 		return true, e.encodeAnySlice(v, 0)
 	case map[string]string:
@@ -148,16 +184,76 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		return e.writer.EncodeUint64(uint64(v))
 	case []string:
 		return e.encodeStringSlice(v, depth)
+	case *[]string:
+		if v == nil {
+			return e.writer.EncodeNil()
+		}
+
+		if depth+1 == maximumReflectionDepth {
+			return e.fail(ErrLimitExceeded)
+		}
+
+		return e.encodeStringSlice(*v, depth+1)
 	case []int:
 		return e.encodeIntSlice(v, depth)
+	case *[]int:
+		if v == nil {
+			return e.writer.EncodeNil()
+		}
+
+		if depth+1 == maximumReflectionDepth {
+			return e.fail(ErrLimitExceeded)
+		}
+
+		return e.encodeIntSlice(*v, depth+1)
 	case []int64:
 		return e.encodeInt64Slice(v, depth)
+	case *[]int64:
+		if v == nil {
+			return e.writer.EncodeNil()
+		}
+
+		if depth+1 == maximumReflectionDepth {
+			return e.fail(ErrLimitExceeded)
+		}
+
+		return e.encodeInt64Slice(*v, depth+1)
 	case []uint64:
 		return e.encodeUint64Slice(v, depth)
+	case *[]uint64:
+		if v == nil {
+			return e.writer.EncodeNil()
+		}
+
+		if depth+1 == maximumReflectionDepth {
+			return e.fail(ErrLimitExceeded)
+		}
+
+		return e.encodeUint64Slice(*v, depth+1)
 	case []float64:
 		return e.encodeFloat64Slice(v, depth)
+	case *[]float64:
+		if v == nil {
+			return e.writer.EncodeNil()
+		}
+
+		if depth+1 == maximumReflectionDepth {
+			return e.fail(ErrLimitExceeded)
+		}
+
+		return e.encodeFloat64Slice(*v, depth+1)
 	case []bool:
 		return e.encodeBoolSlice(v, depth)
+	case *[]bool:
+		if v == nil {
+			return e.writer.EncodeNil()
+		}
+
+		if depth+1 == maximumReflectionDepth {
+			return e.fail(ErrLimitExceeded)
+		}
+
+		return e.encodeBoolSlice(*v, depth+1)
 	case []any:
 		return e.encodeAnySlice(v, depth)
 	case map[string]string:
@@ -401,6 +497,10 @@ func (e *reflectedEncoder) encodeStringSlice(value []string, depth int) (err err
 		return e.writer.EncodeNil()
 	}
 
+	if e.canBatchLeafSlice(len(value), depth) && e.writer.encodeBufferStringSlice(value) {
+		return nil
+	}
+
 	if err = e.encodeSliceHeader(len(value), depth, true); err != nil {
 		return err
 	}
@@ -416,6 +516,11 @@ func (e *reflectedEncoder) encodeStringSlice(value []string, depth int) (err err
 func (e *reflectedEncoder) encodeIntSlice(value []int, depth int) (err error) {
 	if value == nil {
 		return e.writer.EncodeNil()
+	}
+
+	if e.canBatchLeafSlice(len(value), depth) {
+		e.writer.encodeBufferIntSlice(value)
+		return nil
 	}
 
 	if err = e.encodeSliceHeader(len(value), depth, true); err != nil {
@@ -435,6 +540,11 @@ func (e *reflectedEncoder) encodeInt64Slice(value []int64, depth int) (err error
 		return e.writer.EncodeNil()
 	}
 
+	if e.canBatchLeafSlice(len(value), depth) {
+		e.writer.encodeBufferInt64Slice(value)
+		return nil
+	}
+
 	if err = e.encodeSliceHeader(len(value), depth, true); err != nil {
 		return err
 	}
@@ -450,6 +560,11 @@ func (e *reflectedEncoder) encodeInt64Slice(value []int64, depth int) (err error
 func (e *reflectedEncoder) encodeUint64Slice(value []uint64, depth int) (err error) {
 	if value == nil {
 		return e.writer.EncodeNil()
+	}
+
+	if e.canBatchLeafSlice(len(value), depth) {
+		e.writer.encodeBufferUint64Slice(value)
+		return nil
 	}
 
 	if err = e.encodeSliceHeader(len(value), depth, true); err != nil {
@@ -469,6 +584,11 @@ func (e *reflectedEncoder) encodeFloat64Slice(value []float64, depth int) (err e
 		return e.writer.EncodeNil()
 	}
 
+	if e.canBatchLeafSlice(len(value), depth) {
+		e.writer.encodeBufferFloat64Slice(value)
+		return nil
+	}
+
 	if err = e.encodeSliceHeader(len(value), depth, true); err != nil {
 		return err
 	}
@@ -486,6 +606,11 @@ func (e *reflectedEncoder) encodeBoolSlice(value []bool, depth int) (err error) 
 		return e.writer.EncodeNil()
 	}
 
+	if e.canBatchLeafSlice(len(value), depth) {
+		e.writer.encodeBufferBoolSlice(value)
+		return nil
+	}
+
 	if err = e.encodeSliceHeader(len(value), depth, true); err != nil {
 		return err
 	}
@@ -496,6 +621,13 @@ func (e *reflectedEncoder) encodeBoolSlice(value []bool, depth int) (err error) 
 		}
 	}
 	return nil
+}
+
+func (e *reflectedEncoder) canBatchLeafSlice(length int, depth int) (ok bool) {
+	return e.writer.state.bufferWriter != nil &&
+		e.writer.state.err == nil &&
+		uint64(length) <= math.MaxUint32 &&
+		(length == 0 || depth+1 < maximumReflectionDepth)
 }
 
 func (e *reflectedEncoder) encodeAnySlice(value []any, depth int) (err error) {

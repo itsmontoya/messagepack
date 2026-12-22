@@ -50,10 +50,11 @@ func (r Record) EncodeMessagePack(w messagepack.Writer) (err error) {
 
 Pass the record to `messagepack.NewEncoder(dst).Encode(record)`.
 The [executable example](encoder_example_test.go) keeps the Encoder and calls
-`Close` after encoding. `Close` is idempotent, prevents further encoding with
-`ErrClosed`, and returns any stored encoding failure. It neither flushes nor closes
-the supplied output. A zero-value Encoder or `NewEncoder(nil)` is unattached;
-construct a new Encoder to attach an output.
+`Close` after encoding. `Close` is terminal and idempotent, releases the output
+reference, retained `state.buffer`, and cached reflection plan pointers,
+prevents further encoding with `ErrClosed`, and returns any stored encoding
+failure. It neither flushes nor closes the supplied output. A zero-value Encoder
+or `NewEncoder(nil)` is unattached; construct a new Encoder to attach an output.
 
 The by-value `Writer` passed to `EncodeMessagePack` shares its output, payload
 buffer, and failure state with the Encoder. Hook failures are terminal, including
@@ -85,10 +86,12 @@ and failure state with the Decoder. Call `Reader.SetLimits` in the hook when a
 schema requires custom limits. Hook errors preserve schema context and become
 terminal. If a hook ignores a Reader failure, Decode still returns that failure.
 
-`Close` is idempotent, prevents further decoding with `ErrClosed`, and returns any
-stored failure. It neither drains nor closes the supplied reader. A zero-value
-Decoder or `NewDecoder(nil)` is unattached; construct a new Decoder to attach input.
-Typed nil pointers implementing Decodee receive the normal Go method call.
+`Close` is terminal and idempotent, releases the input reference, retained
+`state.buffer`, and cached reflection plan pointers, prevents further decoding
+with `ErrClosed`, and returns any stored failure. It neither drains nor closes
+the supplied reader. A zero-value Decoder or `NewDecoder(nil)` is unattached;
+construct a new Decoder to attach input. Typed nil pointers implementing Decodee
+receive the normal Go method call.
 
 ## Reflect ordinary Go values
 
@@ -145,6 +148,14 @@ capacity; wire nil clears the slice. Decoding into the same target can overwrite
 earlier slice aliases, including a partial prefix on failure. Copy bytes to retain
 an earlier value, and keep input storage separate from destination buffers.
 The typed `Reader.DecodeBytes` method always returns fresh owned storage.
+
+Reflected concrete slice targets (such as `[]string` and `[]any`) similarly
+reuse existing backing capacity when `cap(*dst)` is large enough for the decoded
+count, and clear stale tail elements on shrink (including `clear(*dst)` for
+empty arrays) so references can be collected by the GC. Reflected concrete map
+targets call `clear(*dst)` when `*dst != nil` before populating decoded entries,
+reusing the existing map allocation. Wire nil clears slice and map targets to
+`nil`.
 
 An empty interface receives bool, uint64 for unsigned wire integers (including
 positive fixints), int64 for signed wire integers, float32/float64, string, []byte,
@@ -427,8 +438,10 @@ failure and attachment checks precede argument checks. `SetLimits` cannot clear
 a terminal failure.
 
 `Writer.Reset` and `Reader.Reset` clear failure/pending EOF and attach a new stream,
-preserving Reader limits and possibly reusing scratch. They cannot rewind, drain,
-or repair a partial message: the caller supplies a known boundary. Zero-value
+preserving Reader limits and internal `state.buffer` capacity for hot reuse. By
+contrast, `Encoder.Close` and `Decoder.Close` are terminal and release retained
+`state.buffer` storage and cached reflection plan pointers. `Reset` cannot rewind,
+drain, or repair a partial message: the caller supplies a known boundary. Zero-value
 Writers and Readers and their constructors given nil interfaces are unattached
 until reset. Typed nil pointers inside interfaces retain ordinary Go behavior;
 nil codec receivers are unsupported.
@@ -473,33 +486,33 @@ EOF errors replace the former `ErrTruncated` sentinel. The
 
 ## Benchmarks
 
-Measured with `go1.27.3` on `darwin/arm64` using:
+Measured with `go1.27.3` on `darwin/arm64` (Apple M3) using:
 
 ```sh
 go test -run=^$ -bench=. -benchmem -benchtime=200ms -count=5 ./...
 ```
 
-Across the full benchmark suite (`benchstat`, `n=5`), the hot-path sweep reduced
-geometric-mean latency by **27.68%** (`477.7 ns/op` to `345.5 ns/op`) and raised
-geometric-mean throughput by **38.67%** (`631.4 MiB/s` to `875.5 MiB/s`).
-Representative median results:
+Across the targeted Pass 3 benchmarks (`benchstat`, `n=5`, `p=0.008`), batch
+concrete slice encoding for `bytes.Buffer` cut latency by **43.21% to 88.06%**,
+and batch cursor decoding for concrete string maps cut latency by **25.85% to
+36.08%**. Representative median results from the full Pass 3 suite:
 
 | Benchmark | `ns/op` | Throughput | `B/op` | `allocs/op` |
 | --- | ---: | ---: | ---: | ---: |
-| `HotPathPrimitives/FixIntPos/Decode` | 5.17 | 184.6 MiB/s | 0 | 0 |
-| `HotPathPrimitives/Bool/Encode` | 3.74 | 254.8 MiB/s | 0 | 0 |
-| `HotPathStringsBytes/FixStr24B/Encode` | 5.79 | 4.02 GiB/s | 0 | 0 |
-| `HotPathStringsBytes/Str8_128B/DecodeReset` | 30.00 | 4.04 GiB/s | 128 | 1 |
-| `AllocationSkip/String10/Unbuffered/New` | 63.45 | 165.3 MiB/s | 120 | 2 |
-| `ReflectionStruct/Scalars/Decode` | 110.4 | 302.3 MiB/s | 0 | 0 |
-| `ReflectionStruct/Mixed/Decode` | 218.2 | 262.2 MiB/s | 3 | 1 |
-| `HotPathComposites/SliceInt64/DecodeReset` | 219.3 | 839.4 MiB/s | 0 | 0 |
-| `HotPathComposites/SliceString/DecodeReset` | 369.7 | 1.30 GiB/s | 512 | 32 |
-| `HotPathComposites/MapStringAny/EncodeReset` | 302.4 | 432.1 MiB/s | 0 | 0 |
-| `HotPathComposites/MapStringInt64/DecodeReset` | 358.6 | 433.5 MiB/s | 128 | 16 |
-| `HotPathComposites/StructDomain/DecodeReset` | 336.1 | 658.3 MiB/s | 72 | 7 |
-| `HotPathStreamingIO/StructDomain/Decode` | 433.5 | 510.4 MiB/s | 72 | 7 |
-| `StreamMessage/Decode/Buffered4KiB/Reset` | 253.1 | 214.7 MiB/s | 40 | 8 |
+| `HotPathPrimitives/FixIntPos/Decode` | 5.35 | 178.3 MiB/s | 0 | 0 |
+| `HotPathPrimitives/Bool/Encode` | 3.74 | 255.1 MiB/s | 0 | 0 |
+| `HotPathStringsBytes/FixStr24B/Encode` | 5.88 | 3.96 GiB/s | 0 | 0 |
+| `HotPathStringsBytes/Str8_128B/DecodeReset` | 30.15 | 4.02 GiB/s | 128 | 1 |
+| `AllocationSkip/String10/Unbuffered/New` | 62.43 | 168.0 MiB/s | 120 | 2 |
+| `ReflectionStruct/Scalars/Decode` | 110.2 | 302.8 MiB/s | 0 | 0 |
+| `ReflectionStruct/Mixed/Decode` | 217.6 | 263.0 MiB/s | 3 | 1 |
+| `HotPathComposites/SliceInt64/DecodeReset` | 199.7 | 921.8 MiB/s | 0 | 0 |
+| `HotPathComposites/SliceString/DecodeReset` | 370.1 | 1.30 GiB/s | 512 | 32 |
+| `HotPathComposites/MapStringAny/EncodeReset` | 288.4 | 453.0 MiB/s | 0 | 0 |
+| `HotPathComposites/MapStringInt64/DecodeReset` | 358.3 | 433.9 MiB/s | 128 | 16 |
+| `HotPathComposites/StructDomain/DecodeReset` | 339.0 | 652.7 MiB/s | 72 | 7 |
+| `HotPathStreamingIO/StructDomain/Decode` | 434.5 | 509.2 MiB/s | 72 | 7 |
+| `StreamMessage/Decode/Buffered4KiB/Reset` | 262.8 | 206.9 MiB/s | 40 | 8 |
 
 These figures come from synthetic in-memory and streaming endpoints (`200ms`
 sample targets) and will vary by CPU, Go version, and payload shape.
@@ -510,24 +523,24 @@ Measured with `go1.27.3` on `darwin/arm64` (Apple M3, `-benchtime=250ms`) using
 the companion `messagepack-shootout` harness against `vmihailenco/msgpack/v5`
 (`v5.4.1`), `shamaton/msgpack/v2` (`v2.4.6`), `ugorji/go/codec` (`v1.3.2`), and
 `tinylib/msgp` (`v1.6.5`, codegen/manual-schema baseline using `unsafe`).
-Each cell shows `ns/op (allocs/op)`:
+Each cell shows median `ns/op (allocs/op)`:
 
 | Workload | `itsmontoya` (Reflect) | `itsmontoya` (Typed) | `vmihailenco/v5` | `shamaton/v2` | `ugorji/codec` | `tinylib/msgp` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `SmallStruct` Encode | 86.8 (0) | 61.2 (0) | 135.7 (0) | 138.7 (2) | 90.9 (0) | 31.5 (0) |
-| `SmallStruct` Decode | 159.3 (2) | 137.3 (2) | 264.7 (2) | 125.7 (3) | 176.3 (2) | 46.2 (2) |
-| `DomainStruct` Encode | 170.1 (0) | 119.8 (0) | 283.0 (1) | 279.8 (4) | 166.7 (0) | 66.1 (0) |
-| `DomainStruct` Decode | 305.2 (7) | 283.1 (7) | 515.5 (7) | 292.2 (10) | 356.2 (7) | 116.4 (7) |
-| `Stream DomainStruct` Encode | 184.1 (0) | 150.0 (0) | 801.3 (23) | — | 251.0 (0) | 108.0 (0) |
-| `Stream DomainStruct` Decode | 437.6 (7) | 393.3 (7) | 555.2 (7) | — | 639.3 (7) | 223.1 (8) |
-| `[]int64` (128) Encode | 797.7 (1) | — | 1904 (1) | 627.7 (3) | 603.3 (1) | 274.1 (0) |
-| `[]int64` (128) Decode | 412.9 (0) | — | 2852 (1) | 572.4 (3) | 502.6 (0) | 257.6 (0) |
-| `[]string` (64) Encode | 321.7 (1) | — | 401.9 (1) | 302.2 (3) | 375.4 (1) | 173.5 (0) |
-| `[]string` (64) Decode | 710.5 (64) | — | 1176 (64) | 858.8 (67) | 879.2 (64) | 565.8 (64) |
-| `map[string]int64` (32) Encode | 609.4 (0) | — | 1979 (64) | 655.6 (2) | 677.7 (1) | 370.1 (0) |
-| `map[string]int64` (32) Decode | 788.1 (32) | — | 3157 (96) | 889.1 (37) | 1369 (32) | 702.5 (32) |
-| `map[string]any` (16) Encode | 297.6 (0) | — | 346.4 (0) | 1343 (40) | 283.2 (0) | — |
-| `map[string]any` (16) Decode | 797.2 (29) | — | 804.5 (33) | 1535 (62) | 1613 (36) | — |
+| `SmallStruct` Encode | 85.8 (0) | 62.3 (0) | 135.9 (0) | 143.3 (2) | 91.9 (0) | 31.9 (0) |
+| `SmallStruct` Decode | 155.1 (2) | 132.4 (2) | 259.8 (2) | 133.0 (3) | 177.9 (2) | 48.1 (2) |
+| `DomainStruct` Encode | 156.2 (0) | 122.8 (0) | 278.9 (1) | 292.2 (4) | 168.2 (0) | 66.2 (0) |
+| `DomainStruct` Decode | 303.9 (7) | 277.9 (7) | 515.1 (7) | 301.6 (10) | 360.2 (7) | 122.6 (7) |
+| `Stream DomainStruct` Encode | 185.2 (0) | 152.3 (0) | 825.4 (23) | — | 251.3 (0) | 108.0 (0) |
+| `Stream DomainStruct` Decode | 425.3 (7) | 380.5 (7) | 543.1 (7) | — | 647.3 (7) | 227.1 (8) |
+| `[]int64` (128) Encode | 206.7 (1) | — | 1948 (1) | 670.8 (3) | 617.3 (1) | 277.5 (0) |
+| `[]int64` (128) Decode | 403.5 (0) | — | 2850 (1) | 573.3 (3) | 489.7 (0) | 274.3 (0) |
+| `[]string` (64) Encode | 199.4 (1) | — | 383.5 (1) | 316.4 (3) | 374.2 (1) | 173.6 (0) |
+| `[]string` (64) Decode | 701.5 (64) | — | 1130 (64) | 822.8 (67) | 907.5 (64) | 595.1 (64) |
+| `map[string]int64` (32) Encode | 577.5 (0) | — | 1947 (64) | 678.6 (2) | 657.4 (1) | 356.3 (0) |
+| `map[string]int64` (32) Decode | 749.0 (32) | — | 3186 (96) | 930.0 (37) | 1366 (32) | 720.2 (32) |
+| `map[string]any` (16) Encode | 291.7 (0) | — | 347.8 (0) | 1377 (40) | 261.7 (0) | — |
+| `map[string]any` (16) Decode | 753.1 (29) | — | 824.3 (33) | 1579 (62) | 1629 (36) | — |
 
 `shamaton/msgpack/v2` exposes byte-slice `Marshal`/`Unmarshal` APIs only and is
 omitted from opaque `io.Writer`/`io.Reader` streaming rows. `itsmontoya/messagepack`

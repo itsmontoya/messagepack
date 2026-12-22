@@ -14,14 +14,19 @@
 // Encoder owns reusable scratch. Field access remains reflective.
 // Byte slices use binary; other slices and arrays use arrays. Nil byte slices
 // encode empty binary, while other nil slices, maps, and pointers encode nil.
-// Reflected byte-slice targets reuse sufficient capacity, so decoding can overwrite
-// retained aliases even on failure. Typed Reader.DecodeBytes results stay independent.
+// Reflected byte-slice and concrete slice targets reuse existing backing
+// capacity when large enough, clearing stale tail elements on shrink (and
+// clearing the slice on empty arrays) for GC safety. Reusing targets can
+// overwrite retained aliases even on failure. Typed Reader.DecodeBytes results
+// stay independent. Reflected concrete map targets reuse non-nil maps via
+// clear(*dst) before populating decoded entries.
 // Empty interfaces decode into scalar types, []any, or map[any]any. Reflection is
 // capped at 256 recursive calls and 1048576 visits per decode, with payload limits
 // inherited from Reader. Invalid targets and unsupported root kinds return
 // ErrUnsupportedType before I/O; failures during traversal are terminal.
 // Encoder and Decoder expose only their value operation and Close. Close releases
-// the codec without flushing, draining, or closing the supplied stream, returns
+// the stream reference, retained internal buffer, and cached reflection plan
+// pointers without flushing, draining, or closing the supplied stream, returns
 // any stored failure, and makes later value operations return ErrClosed.
 //
 // # HTTP bodies and files
@@ -82,7 +87,9 @@
 // attached Reader or Writer usable.
 //
 // Writer.Reset and Reader.Reset clear failure and pending EOF, preserve Reader
-// limits, and attach a new stream; they cannot repair alignment. Zero values and
+// limits and internal buffer capacity for hot reuse, and attach a new stream;
+// they cannot repair alignment. In contrast, Encoder.Close and Decoder.Close are
+// terminal and release retained buffers and cached reflection plans. Zero values and
 // nil constructor arguments leave codecs unattached. Interfaces containing typed
 // nil pointers retain ordinary Go method behavior; nil codec receivers are outside
 // the contract.
