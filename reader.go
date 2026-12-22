@@ -1116,15 +1116,7 @@ func (r *Reader) knownRemainingBytes() (remaining uint64, known bool) {
 		return 0, false
 	}
 
-	if s.kind == readerKindBytesReader {
-		if br, ok := s.reader.(*bytes.Reader); ok {
-			return uint64(br.Len()), true
-		}
-	} else if bb, ok := s.reader.(*bytes.Buffer); ok {
-		return uint64(bb.Len()), true
-	}
-
-	return 0, false
+	return s.remainingBytes()
 }
 
 func (r *Reader) decodeInt64Slice(dst []int64) (handled bool, err error) {
