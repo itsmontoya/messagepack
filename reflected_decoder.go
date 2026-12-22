@@ -880,6 +880,27 @@ func (d *reflectedDecoder) decodeMapHeader(depth int, leaf bool) (count uint32, 
 	return count, false, nil
 }
 
+func (d *reflectedDecoder) canPreallocateSlice(count uint32) (ok bool) {
+	if count <= maxInitialSliceCap {
+		return true
+	}
+
+	if uint64(count) > uint64(^uint(0)>>1) {
+		return false
+	}
+
+	var (
+		remaining uint64
+		known     bool
+	)
+
+	if remaining, known = d.reader.knownRemainingBytes(); !known {
+		return false
+	}
+
+	return uint64(count) <= remaining
+}
+
 func (d *reflectedDecoder) decodeStringSlice(dst *[]string, depth int) (err error) {
 	var (
 		count uint32
@@ -895,22 +916,52 @@ func (d *reflectedDecoder) decodeStringSlice(dst *[]string, depth int) (err erro
 	}
 
 	if count == 0 {
+		if *dst != nil {
+			clear(*dst)
+			*dst = (*dst)[:0]
+			return nil
+		}
+
 		*dst = make([]string, 0)
 		return nil
 	}
 
-	if count <= maxInitialSliceCap {
-		var decoded = make([]string, int(count))
-		for index := range decoded {
-			if decoded[index], err = d.reader.DecodeString(); err != nil {
+	var (
+		existing = *dst
+		oldLen   = len(existing)
+		reused   = uint64(cap(existing)) >= uint64(count)
+		decoded  []string
+	)
+
+	if reused {
+		decoded = existing[:int(count)]
+	} else if d.canPreallocateSlice(count) {
+		decoded = make([]string, int(count))
+	}
+
+	if decoded != nil {
+		var handled bool
+		if handled, err = d.reader.decodeStringSlice(decoded); handled {
+			if err != nil {
 				return err
 			}
+		} else {
+			for index := range decoded {
+				if decoded[index], err = d.reader.DecodeString(); err != nil {
+					return err
+				}
+			}
 		}
+
+		if reused && int(count) < oldLen {
+			clear(existing[int(count):oldLen])
+		}
+
 		*dst = decoded
 		return nil
 	}
 
-	var decoded = make([]string, 0, maxInitialSliceCap)
+	decoded = make([]string, 0, maxInitialSliceCap)
 	for index := uint32(0); index < count; index++ {
 		var item string
 		if item, err = d.reader.DecodeString(); err != nil {
@@ -938,29 +989,52 @@ func (d *reflectedDecoder) decodeIntSlice(dst *[]int, depth int) (err error) {
 	}
 
 	if count == 0 {
+		if *dst != nil {
+			*dst = (*dst)[:0]
+			return nil
+		}
+
 		*dst = make([]int, 0)
 		return nil
 	}
 
-	if count <= maxInitialSliceCap {
-		var decoded = make([]int, int(count))
-		for index := range decoded {
-			var item int64
-			if item, err = d.reader.DecodeInt64(); err != nil {
+	var (
+		existing = *dst
+		decoded  []int
+	)
+
+	if uint64(cap(existing)) >= uint64(count) {
+		decoded = existing[:int(count)]
+	} else if d.canPreallocateSlice(count) {
+		decoded = make([]int, int(count))
+	}
+
+	if decoded != nil {
+		var handled bool
+		if handled, err = d.reader.decodeIntSlice(decoded); handled {
+			if err != nil {
 				return err
 			}
+		} else {
+			for index := range decoded {
+				var item int64
+				if item, err = d.reader.DecodeInt64(); err != nil {
+					return err
+				}
 
-			if int64(int(item)) != item {
-				return d.reader.fail(ErrOverflow)
+				if int64(int(item)) != item {
+					return d.reader.fail(ErrOverflow)
+				}
+
+				decoded[index] = int(item)
 			}
-
-			decoded[index] = int(item)
 		}
+
 		*dst = decoded
 		return nil
 	}
 
-	var decoded = make([]int, 0, maxInitialSliceCap)
+	decoded = make([]int, 0, maxInitialSliceCap)
 	for index := uint32(0); index < count; index++ {
 		var item int64
 		if item, err = d.reader.DecodeInt64(); err != nil {
@@ -992,22 +1066,45 @@ func (d *reflectedDecoder) decodeInt64Slice(dst *[]int64, depth int) (err error)
 	}
 
 	if count == 0 {
+		if *dst != nil {
+			*dst = (*dst)[:0]
+			return nil
+		}
+
 		*dst = make([]int64, 0)
 		return nil
 	}
 
-	if count <= maxInitialSliceCap {
-		var decoded = make([]int64, int(count))
-		for index := range decoded {
-			if decoded[index], err = d.reader.DecodeInt64(); err != nil {
+	var (
+		existing = *dst
+		decoded  []int64
+	)
+
+	if uint64(cap(existing)) >= uint64(count) {
+		decoded = existing[:int(count)]
+	} else if d.canPreallocateSlice(count) {
+		decoded = make([]int64, int(count))
+	}
+
+	if decoded != nil {
+		var handled bool
+		if handled, err = d.reader.decodeInt64Slice(decoded); handled {
+			if err != nil {
 				return err
 			}
+		} else {
+			for index := range decoded {
+				if decoded[index], err = d.reader.DecodeInt64(); err != nil {
+					return err
+				}
+			}
 		}
+
 		*dst = decoded
 		return nil
 	}
 
-	var decoded = make([]int64, 0, maxInitialSliceCap)
+	decoded = make([]int64, 0, maxInitialSliceCap)
 	for index := uint32(0); index < count; index++ {
 		var item int64
 		if item, err = d.reader.DecodeInt64(); err != nil {
@@ -1035,22 +1132,45 @@ func (d *reflectedDecoder) decodeUint64Slice(dst *[]uint64, depth int) (err erro
 	}
 
 	if count == 0 {
+		if *dst != nil {
+			*dst = (*dst)[:0]
+			return nil
+		}
+
 		*dst = make([]uint64, 0)
 		return nil
 	}
 
-	if count <= maxInitialSliceCap {
-		var decoded = make([]uint64, int(count))
-		for index := range decoded {
-			if decoded[index], err = d.reader.DecodeUint64(); err != nil {
+	var (
+		existing = *dst
+		decoded  []uint64
+	)
+
+	if uint64(cap(existing)) >= uint64(count) {
+		decoded = existing[:int(count)]
+	} else if d.canPreallocateSlice(count) {
+		decoded = make([]uint64, int(count))
+	}
+
+	if decoded != nil {
+		var handled bool
+		if handled, err = d.reader.decodeUint64Slice(decoded); handled {
+			if err != nil {
 				return err
 			}
+		} else {
+			for index := range decoded {
+				if decoded[index], err = d.reader.DecodeUint64(); err != nil {
+					return err
+				}
+			}
 		}
+
 		*dst = decoded
 		return nil
 	}
 
-	var decoded = make([]uint64, 0, maxInitialSliceCap)
+	decoded = make([]uint64, 0, maxInitialSliceCap)
 	for index := uint32(0); index < count; index++ {
 		var item uint64
 		if item, err = d.reader.DecodeUint64(); err != nil {
@@ -1078,22 +1198,45 @@ func (d *reflectedDecoder) decodeFloat64Slice(dst *[]float64, depth int) (err er
 	}
 
 	if count == 0 {
+		if *dst != nil {
+			*dst = (*dst)[:0]
+			return nil
+		}
+
 		*dst = make([]float64, 0)
 		return nil
 	}
 
-	if count <= maxInitialSliceCap {
-		var decoded = make([]float64, int(count))
-		for index := range decoded {
-			if decoded[index], err = d.reader.DecodeFloat64(); err != nil {
+	var (
+		existing = *dst
+		decoded  []float64
+	)
+
+	if uint64(cap(existing)) >= uint64(count) {
+		decoded = existing[:int(count)]
+	} else if d.canPreallocateSlice(count) {
+		decoded = make([]float64, int(count))
+	}
+
+	if decoded != nil {
+		var handled bool
+		if handled, err = d.reader.decodeFloat64Slice(decoded); handled {
+			if err != nil {
 				return err
 			}
+		} else {
+			for index := range decoded {
+				if decoded[index], err = d.reader.DecodeFloat64(); err != nil {
+					return err
+				}
+			}
 		}
+
 		*dst = decoded
 		return nil
 	}
 
-	var decoded = make([]float64, 0, maxInitialSliceCap)
+	decoded = make([]float64, 0, maxInitialSliceCap)
 	for index := uint32(0); index < count; index++ {
 		var item float64
 		if item, err = d.reader.DecodeFloat64(); err != nil {
@@ -1121,22 +1264,45 @@ func (d *reflectedDecoder) decodeBoolSlice(dst *[]bool, depth int) (err error) {
 	}
 
 	if count == 0 {
+		if *dst != nil {
+			*dst = (*dst)[:0]
+			return nil
+		}
+
 		*dst = make([]bool, 0)
 		return nil
 	}
 
-	if count <= maxInitialSliceCap {
-		var decoded = make([]bool, int(count))
-		for index := range decoded {
-			if decoded[index], err = d.reader.DecodeBool(); err != nil {
+	var (
+		existing = *dst
+		decoded  []bool
+	)
+
+	if uint64(cap(existing)) >= uint64(count) {
+		decoded = existing[:int(count)]
+	} else if d.canPreallocateSlice(count) {
+		decoded = make([]bool, int(count))
+	}
+
+	if decoded != nil {
+		var handled bool
+		if handled, err = d.reader.decodeBoolSlice(decoded); handled {
+			if err != nil {
 				return err
 			}
+		} else {
+			for index := range decoded {
+				if decoded[index], err = d.reader.DecodeBool(); err != nil {
+					return err
+				}
+			}
 		}
+
 		*dst = decoded
 		return nil
 	}
 
-	var decoded = make([]bool, 0, maxInitialSliceCap)
+	decoded = make([]bool, 0, maxInitialSliceCap)
 	for index := uint32(0); index < count; index++ {
 		var item bool
 		if item, err = d.reader.DecodeBool(); err != nil {
@@ -1179,22 +1345,44 @@ func (d *reflectedDecoder) decodeAnySliceBody(dst *[]any, depth int) (err error)
 	}
 
 	if count == 0 {
+		if *dst != nil {
+			clear(*dst)
+			*dst = (*dst)[:0]
+			return nil
+		}
+
 		*dst = make([]any, 0)
 		return nil
 	}
 
-	if count <= maxInitialSliceCap {
-		var decoded = make([]any, int(count))
+	var (
+		existing = *dst
+		oldLen   = len(existing)
+		reused   = uint64(cap(existing)) >= uint64(count)
+		decoded  []any
+	)
+
+	if reused {
+		decoded = existing[:int(count)]
+	} else if d.canPreallocateSlice(count) {
+		decoded = make([]any, int(count))
+	}
+
+	if decoded != nil {
 		for index := range decoded {
 			if decoded[index], err = d.decodeAny(depth + 1); err != nil {
 				return err
 			}
 		}
+		if reused && int(count) < oldLen {
+			clear(existing[int(count):oldLen])
+		}
+
 		*dst = decoded
 		return nil
 	}
 
-	var decoded = make([]any, 0, maxInitialSliceCap)
+	decoded = make([]any, 0, maxInitialSliceCap)
 	for index := uint32(0); index < count; index++ {
 		var item any
 		if item, err = d.decodeAny(depth + 1); err != nil {
@@ -1205,6 +1393,25 @@ func (d *reflectedDecoder) decodeAnySliceBody(dst *[]any, depth int) (err error)
 	}
 	*dst = decoded
 	return nil
+}
+
+func (d *reflectedDecoder) mapPreallocCap(count uint32) (capacity int) {
+	if count <= maxInitialMapCap {
+		return int(count)
+	}
+
+	var (
+		remaining uint64
+		known     bool
+	)
+
+	if remaining, known = d.reader.knownRemainingBytes(); known && uint64(count) <= remaining/2 {
+		if uint64(count) <= uint64(^uint(0)>>1) {
+			return int(count)
+		}
+	}
+
+	return maxInitialMapCap
 }
 
 func (d *reflectedDecoder) decodeMapStringString(dst *map[string]string, depth int) (err error) {
@@ -1222,11 +1429,33 @@ func (d *reflectedDecoder) decodeMapStringString(dst *map[string]string, depth i
 	}
 
 	if count == 0 {
+		if *dst != nil {
+			clear(*dst)
+			return nil
+		}
+
 		*dst = make(map[string]string)
 		return nil
 	}
 
-	var decoded = make(map[string]string, cappedMapCap(count))
+	var decoded map[string]string
+	if *dst != nil {
+		clear(*dst)
+		decoded = *dst
+	} else {
+		decoded = make(map[string]string, d.mapPreallocCap(count))
+	}
+
+	var handled bool
+	if handled, err = d.reader.decodeMapStringString(decoded, count); handled {
+		if err != nil {
+			return err
+		}
+
+		*dst = decoded
+		return nil
+	}
+
 	for index := uint32(0); index < count; index++ {
 		var (
 			k string
@@ -1262,11 +1491,23 @@ func (d *reflectedDecoder) decodeMapStringInt(dst *map[string]int, depth int) (e
 	}
 
 	if count == 0 {
+		if *dst != nil {
+			clear(*dst)
+			return nil
+		}
+
 		*dst = make(map[string]int)
 		return nil
 	}
 
-	var decoded = make(map[string]int, cappedMapCap(count))
+	var decoded map[string]int
+	if *dst != nil {
+		clear(*dst)
+		decoded = *dst
+	} else {
+		decoded = make(map[string]int, d.mapPreallocCap(count))
+	}
+
 	for index := uint32(0); index < count; index++ {
 		var (
 			k string
@@ -1306,11 +1547,33 @@ func (d *reflectedDecoder) decodeMapStringInt64(dst *map[string]int64, depth int
 	}
 
 	if count == 0 {
+		if *dst != nil {
+			clear(*dst)
+			return nil
+		}
+
 		*dst = make(map[string]int64)
 		return nil
 	}
 
-	var decoded = make(map[string]int64, cappedMapCap(count))
+	var decoded map[string]int64
+	if *dst != nil {
+		clear(*dst)
+		decoded = *dst
+	} else {
+		decoded = make(map[string]int64, d.mapPreallocCap(count))
+	}
+
+	var handled bool
+	if handled, err = d.reader.decodeMapStringInt64(decoded, count); handled {
+		if err != nil {
+			return err
+		}
+
+		*dst = decoded
+		return nil
+	}
+
 	for index := uint32(0); index < count; index++ {
 		var (
 			k string
@@ -1346,11 +1609,23 @@ func (d *reflectedDecoder) decodeMapStringUint64(dst *map[string]uint64, depth i
 	}
 
 	if count == 0 {
+		if *dst != nil {
+			clear(*dst)
+			return nil
+		}
+
 		*dst = make(map[string]uint64)
 		return nil
 	}
 
-	var decoded = make(map[string]uint64, cappedMapCap(count))
+	var decoded map[string]uint64
+	if *dst != nil {
+		clear(*dst)
+		decoded = *dst
+	} else {
+		decoded = make(map[string]uint64, d.mapPreallocCap(count))
+	}
+
 	for index := uint32(0); index < count; index++ {
 		var (
 			k string
@@ -1386,11 +1661,23 @@ func (d *reflectedDecoder) decodeMapStringFloat64(dst *map[string]float64, depth
 	}
 
 	if count == 0 {
+		if *dst != nil {
+			clear(*dst)
+			return nil
+		}
+
 		*dst = make(map[string]float64)
 		return nil
 	}
 
-	var decoded = make(map[string]float64, cappedMapCap(count))
+	var decoded map[string]float64
+	if *dst != nil {
+		clear(*dst)
+		decoded = *dst
+	} else {
+		decoded = make(map[string]float64, d.mapPreallocCap(count))
+	}
+
 	for index := uint32(0); index < count; index++ {
 		var (
 			k string
@@ -1426,11 +1713,23 @@ func (d *reflectedDecoder) decodeMapStringBool(dst *map[string]bool, depth int) 
 	}
 
 	if count == 0 {
+		if *dst != nil {
+			clear(*dst)
+			return nil
+		}
+
 		*dst = make(map[string]bool)
 		return nil
 	}
 
-	var decoded = make(map[string]bool, cappedMapCap(count))
+	var decoded map[string]bool
+	if *dst != nil {
+		clear(*dst)
+		decoded = *dst
+	} else {
+		decoded = make(map[string]bool, d.mapPreallocCap(count))
+	}
+
 	for index := uint32(0); index < count; index++ {
 		var (
 			k string
@@ -1466,11 +1765,23 @@ func (d *reflectedDecoder) decodeMapStringAny(dst *map[string]any, depth int) (e
 	}
 
 	if count == 0 {
+		if *dst != nil {
+			clear(*dst)
+			return nil
+		}
+
 		*dst = make(map[string]any)
 		return nil
 	}
 
-	var decoded = make(map[string]any, cappedMapCap(count))
+	var decoded map[string]any
+	if *dst != nil {
+		clear(*dst)
+		decoded = *dst
+	} else {
+		decoded = make(map[string]any, d.mapPreallocCap(count))
+	}
+
 	for index := uint32(0); index < count; index++ {
 		if err = d.visit(depth + 1); err != nil {
 			return err
@@ -1525,11 +1836,23 @@ func (d *reflectedDecoder) decodeMapAnyAnyBody(dst *map[any]any, depth int) (err
 	}
 
 	if count == 0 {
+		if *dst != nil {
+			clear(*dst)
+			return nil
+		}
+
 		*dst = make(map[any]any)
 		return nil
 	}
 
-	var decoded = make(map[any]any, cappedMapCap(count))
+	var decoded map[any]any
+	if *dst != nil {
+		clear(*dst)
+		decoded = *dst
+	} else {
+		decoded = make(map[any]any, d.mapPreallocCap(count))
+	}
+
 	for index := uint32(0); index < count; index++ {
 		var (
 			k any

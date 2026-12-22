@@ -23,8 +23,7 @@ func NewReader(src io.Reader) (out *Reader) {
 // Its zero value is unattached. Initialized copies share input, limits, and failure state.
 // Failures after I/O are terminal until Reset; shared instances require synchronization.
 type Reader struct {
-	state   *readerState
-	scratch [16]byte
+	state *readerState
 }
 
 // Reset attaches src and clears shared failure and EOF state while preserving limits.
@@ -121,25 +120,25 @@ func (r *Reader) decodeTaggedInt64(tag byte) (value int64, err error) {
 			return 0, err
 		}
 
-		return int64(r.scratch[1]), nil
+		return int64(r.state.scratch[1]), nil
 	case 0xcd:
 		if err = r.readScalarBody("decode int64", 3); err != nil {
 			return 0, err
 		}
 
-		return int64(binary.BigEndian.Uint16(r.scratch[1:3])), nil
+		return int64(binary.BigEndian.Uint16(r.state.scratch[1:3])), nil
 	case 0xce:
 		if err = r.readScalarBody("decode int64", 5); err != nil {
 			return 0, err
 		}
 
-		return int64(binary.BigEndian.Uint32(r.scratch[1:5])), nil
+		return int64(binary.BigEndian.Uint32(r.state.scratch[1:5])), nil
 	case 0xcf:
 		if err = r.readScalarBody("decode int64", 9); err != nil {
 			return 0, err
 		}
 
-		var unsigned = binary.BigEndian.Uint64(r.scratch[1:9])
+		var unsigned = binary.BigEndian.Uint64(r.state.scratch[1:9])
 		if unsigned > math.MaxInt64 {
 			return 0, r.fail(ErrOverflow)
 		}
@@ -150,25 +149,25 @@ func (r *Reader) decodeTaggedInt64(tag byte) (value int64, err error) {
 			return 0, err
 		}
 
-		return int64(int8(r.scratch[1])), nil
+		return int64(int8(r.state.scratch[1])), nil
 	case 0xd1:
 		if err = r.readScalarBody("decode int64", 3); err != nil {
 			return 0, err
 		}
 
-		return int64(int16(binary.BigEndian.Uint16(r.scratch[1:3]))), nil
+		return int64(int16(binary.BigEndian.Uint16(r.state.scratch[1:3]))), nil
 	case 0xd2:
 		if err = r.readScalarBody("decode int64", 5); err != nil {
 			return 0, err
 		}
 
-		return int64(int32(binary.BigEndian.Uint32(r.scratch[1:5]))), nil
+		return int64(int32(binary.BigEndian.Uint32(r.state.scratch[1:5]))), nil
 	case 0xd3:
 		if err = r.readScalarBody("decode int64", 9); err != nil {
 			return 0, err
 		}
 
-		return int64(binary.BigEndian.Uint64(r.scratch[1:9])), nil
+		return int64(binary.BigEndian.Uint64(r.state.scratch[1:9])), nil
 	default:
 		return 0, r.fail(readTypeError(tag))
 	}
@@ -200,31 +199,31 @@ func (r *Reader) decodeTaggedUint64(tag byte) (value uint64, err error) {
 			return 0, err
 		}
 
-		return uint64(r.scratch[1]), nil
+		return uint64(r.state.scratch[1]), nil
 	case 0xcd:
 		if err = r.readScalarBody("decode uint64", 3); err != nil {
 			return 0, err
 		}
 
-		return uint64(binary.BigEndian.Uint16(r.scratch[1:3])), nil
+		return uint64(binary.BigEndian.Uint16(r.state.scratch[1:3])), nil
 	case 0xce:
 		if err = r.readScalarBody("decode uint64", 5); err != nil {
 			return 0, err
 		}
 
-		return uint64(binary.BigEndian.Uint32(r.scratch[1:5])), nil
+		return uint64(binary.BigEndian.Uint32(r.state.scratch[1:5])), nil
 	case 0xcf:
 		if err = r.readScalarBody("decode uint64", 9); err != nil {
 			return 0, err
 		}
 
-		return binary.BigEndian.Uint64(r.scratch[1:9]), nil
+		return binary.BigEndian.Uint64(r.state.scratch[1:9]), nil
 	case 0xd0:
 		if err = r.readScalarBody("decode uint64", 2); err != nil {
 			return 0, err
 		}
 
-		var signed = int8(r.scratch[1])
+		var signed = int8(r.state.scratch[1])
 		if signed < 0 {
 			return 0, r.fail(ErrOverflow)
 		}
@@ -235,7 +234,7 @@ func (r *Reader) decodeTaggedUint64(tag byte) (value uint64, err error) {
 			return 0, err
 		}
 
-		var signed = int16(binary.BigEndian.Uint16(r.scratch[1:3]))
+		var signed = int16(binary.BigEndian.Uint16(r.state.scratch[1:3]))
 		if signed < 0 {
 			return 0, r.fail(ErrOverflow)
 		}
@@ -246,7 +245,7 @@ func (r *Reader) decodeTaggedUint64(tag byte) (value uint64, err error) {
 			return 0, err
 		}
 
-		var signed = int32(binary.BigEndian.Uint32(r.scratch[1:5]))
+		var signed = int32(binary.BigEndian.Uint32(r.state.scratch[1:5]))
 		if signed < 0 {
 			return 0, r.fail(ErrOverflow)
 		}
@@ -257,7 +256,7 @@ func (r *Reader) decodeTaggedUint64(tag byte) (value uint64, err error) {
 			return 0, err
 		}
 
-		var signed = int64(binary.BigEndian.Uint64(r.scratch[1:9]))
+		var signed = int64(binary.BigEndian.Uint64(r.state.scratch[1:9]))
 		if signed < 0 {
 			return 0, r.fail(ErrOverflow)
 		}
@@ -284,7 +283,7 @@ func (r *Reader) DecodeFloat32() (value float32, err error) {
 		return 0, err
 	}
 
-	return math.Float32frombits(binary.BigEndian.Uint32(r.scratch[1:5])), nil
+	return math.Float32frombits(binary.BigEndian.Uint32(r.state.scratch[1:5])), nil
 }
 
 // DecodeFloat64 preserves float64 bits or widens float32 with Go's conversion.
@@ -301,13 +300,13 @@ func (r *Reader) DecodeFloat64() (value float64, err error) {
 			return 0, err
 		}
 
-		return math.Float64frombits(binary.BigEndian.Uint64(r.scratch[1:9])), nil
+		return math.Float64frombits(binary.BigEndian.Uint64(r.state.scratch[1:9])), nil
 	case 0xca:
 		if err = r.readScalarBody("decode float64", 5); err != nil {
 			return 0, err
 		}
 
-		return float64(math.Float32frombits(binary.BigEndian.Uint32(r.scratch[1:5]))), nil
+		return float64(math.Float32frombits(binary.BigEndian.Uint32(r.state.scratch[1:5]))), nil
 	default:
 		return 0, r.fail(readTypeError(tag))
 	}
@@ -341,13 +340,13 @@ func (r *Reader) readContainerHeader(operation string, isMap bool) (count uint32
 			return 0, err
 		}
 
-		return uint32(binary.BigEndian.Uint16(r.scratch[1:3])), nil
+		return uint32(binary.BigEndian.Uint16(r.state.scratch[1:3])), nil
 	case !isMap && tag == 0xdd || isMap && tag == 0xdf:
 		if err = r.readScalarBody(operation, 5); err != nil {
 			return 0, err
 		}
 
-		return binary.BigEndian.Uint32(r.scratch[1:5]), nil
+		return binary.BigEndian.Uint32(r.state.scratch[1:5]), nil
 	default:
 		return 0, r.fail(readTypeError(tag))
 	}
@@ -405,8 +404,8 @@ func (r *Reader) readStringPayload() (value []byte, err error) {
 				return nil, r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
 			}
 
-			if length <= uint64(len(r.scratch)) {
-				value = r.scratch[:int(length)]
+			if length <= uint64(len(r.state.scratch)) {
+				value = r.state.scratch[:int(length)]
 			} else if length <= payloadBufferSize {
 				value = r.payloadBuffer(int(length))
 			} else {
@@ -418,8 +417,8 @@ func (r *Reader) readStringPayload() (value []byte, err error) {
 		}
 	}
 
-	if length <= uint64(len(r.scratch)) {
-		value = r.scratch[:int(length)]
+	if length <= uint64(len(r.state.scratch)) {
+		value = r.state.scratch[:int(length)]
 		if _, err = r.readFull("decode string", value, true); err != nil {
 			return nil, r.fail(err)
 		}
@@ -499,11 +498,11 @@ func (r *Reader) Skip() (err error) {
 }
 
 func (r *Reader) skipValue(state *skipState) (children uint64, container bool, err error) {
-	if err = r.readSkip(state, r.scratch[:1]); err != nil {
+	if err = r.readSkip(state, r.state.scratch[:1]); err != nil {
 		return 0, false, err
 	}
 
-	var tag = r.scratch[0]
+	var tag = r.state.scratch[0]
 	switch {
 	case tag <= 0x7f || tag >= 0xe0 || tag == 0xc0 || tag == 0xc2 || tag == 0xc3:
 		return 0, false, nil
@@ -521,13 +520,13 @@ func (r *Reader) skipValue(state *skipState) (children uint64, container bool, e
 func (r *Reader) skipTaggedValue(state *skipState, tag byte) (children uint64, container bool, err error) {
 	switch tag {
 	case 0xcc, 0xd0:
-		return 0, false, r.readSkip(state, r.scratch[1:2])
+		return 0, false, r.readSkip(state, r.state.scratch[1:2])
 	case 0xcd, 0xd1:
-		return 0, false, r.readSkip(state, r.scratch[1:3])
+		return 0, false, r.readSkip(state, r.state.scratch[1:3])
 	case 0xce, 0xd2, 0xca:
-		return 0, false, r.readSkip(state, r.scratch[1:5])
+		return 0, false, r.readSkip(state, r.state.scratch[1:5])
 	case 0xcf, 0xd3, 0xcb:
-		return 0, false, r.readSkip(state, r.scratch[1:9])
+		return 0, false, r.readSkip(state, r.state.scratch[1:9])
 	case 0xc4, 0xd9:
 		return 0, false, r.skipPayloadValue(state, 1)
 	case 0xc5, 0xda:
@@ -567,23 +566,23 @@ func (r *Reader) skipContainerValue(state *skipState, width int, isMap bool) (ch
 func (r *Reader) readSkipLength(state *skipState, width int) (length uint64, err error) {
 	switch width {
 	case 1:
-		if err = r.readSkip(state, r.scratch[1:2]); err != nil {
+		if err = r.readSkip(state, r.state.scratch[1:2]); err != nil {
 			return 0, err
 		}
 
-		return uint64(r.scratch[1]), nil
+		return uint64(r.state.scratch[1]), nil
 	case 2:
-		if err = r.readSkip(state, r.scratch[1:3]); err != nil {
+		if err = r.readSkip(state, r.state.scratch[1:3]); err != nil {
 			return 0, err
 		}
 
-		return uint64(binary.BigEndian.Uint16(r.scratch[1:3])), nil
+		return uint64(binary.BigEndian.Uint16(r.state.scratch[1:3])), nil
 	default:
-		if err = r.readSkip(state, r.scratch[1:5]); err != nil {
+		if err = r.readSkip(state, r.state.scratch[1:5]); err != nil {
 			return 0, err
 		}
 
-		return uint64(binary.BigEndian.Uint32(r.scratch[1:5])), nil
+		return uint64(binary.BigEndian.Uint32(r.state.scratch[1:5])), nil
 	}
 }
 
@@ -636,7 +635,7 @@ func (r *Reader) skipPayload(state *skipState, length uint64) (err error) {
 	}
 
 	if length <= shortSkipScratchSize {
-		return r.readSkip(state, r.scratch[:int(length)])
+		return r.readSkip(state, r.state.scratch[:int(length)])
 	}
 
 	for length > 0 {
@@ -685,19 +684,19 @@ func (r *Reader) readPayloadHeader(operation string, isString bool) (length uint
 			return 0, err
 		}
 
-		return uint64(r.scratch[1]), nil
+		return uint64(r.state.scratch[1]), nil
 	case isString && tag == 0xda || !isString && tag == 0xc5:
 		if err = r.readScalarBody(operation, 3); err != nil {
 			return 0, err
 		}
 
-		return uint64(binary.BigEndian.Uint16(r.scratch[1:3])), nil
+		return uint64(binary.BigEndian.Uint16(r.state.scratch[1:3])), nil
 	case isString && tag == 0xdb || !isString && tag == 0xc6:
 		if err = r.readScalarBody(operation, 5); err != nil {
 			return 0, err
 		}
 
-		return uint64(binary.BigEndian.Uint32(r.scratch[1:5])), nil
+		return uint64(binary.BigEndian.Uint32(r.state.scratch[1:5])), nil
 	default:
 		return 0, r.fail(readTypeError(tag))
 	}
@@ -720,7 +719,7 @@ func (r *Reader) readPayload(operation string, isString bool, dst []byte) (value
 
 	if length == 0 {
 		if isString {
-			return r.scratch[:0], nil
+			return r.state.scratch[:0], nil
 		}
 
 		if dst != nil {
@@ -761,9 +760,9 @@ func (r *Reader) readPayload(operation string, isString bool, dst []byte) (value
 		}
 	}
 
-	if isString && length <= uint64(len(r.scratch)) {
+	if isString && length <= uint64(len(r.state.scratch)) {
 		// DecodeString copies these bytes before scratch can be reused.
-		value = r.scratch[:int(length)]
+		value = r.state.scratch[:int(length)]
 	} else if isString && length <= payloadBufferSize {
 		value = r.payloadBuffer(int(length))
 	} else if dst != nil && length <= uint64(cap(dst)) {
@@ -790,8 +789,8 @@ func (r *Reader) readPayload(operation string, isString bool, dst []byte) (value
 }
 
 func (r *Reader) payloadTarget(isString bool, length int, dst []byte) (value []byte) {
-	if isString && length <= len(r.scratch) {
-		return r.scratch[:length]
+	if isString && length <= len(r.state.scratch) {
+		return r.state.scratch[:length]
 	}
 
 	if isString && length <= payloadBufferSize {
@@ -960,16 +959,16 @@ func (r *Reader) readTag(operation string) (tag byte, err error) {
 		}
 
 		var n int
-		n, err = s.reader.Read(r.scratch[:1])
+		n, err = s.reader.Read(r.state.scratch[:1])
 		if n == 1 && err == nil {
-			return r.scratch[0], nil
+			return r.state.scratch[0], nil
 		}
 
-		if _, err = r.readFullContinue(operation, r.scratch[:1], false, n, err); err != nil {
+		if _, err = r.readFullContinue(operation, r.state.scratch[:1], false, n, err); err != nil {
 			return 0, r.fail(err)
 		}
 
-		return r.scratch[0], nil
+		return r.state.scratch[0], nil
 	}
 
 	return 0, r.fail(r.sourceError(operation, io.EOF))
@@ -999,7 +998,7 @@ func (r *Reader) readScalarBody(operation string, size int) (err error) {
 		return nil
 	}
 
-	if _, err = r.readFull(operation, r.scratch[1:size], true); err != nil {
+	if _, err = r.readFull(operation, r.state.scratch[1:size], true); err != nil {
 		return r.fail(err)
 	}
 
@@ -1109,4 +1108,1606 @@ func (r *Reader) readFullLoop(operation string, dst []byte, started bool, n int,
 		}
 	}
 	return n, nil
+}
+
+func (r *Reader) knownRemainingBytes() (remaining uint64, known bool) {
+	var s = r.state
+	if s == nil || s.eof || s.hasTag || s.kind == readerKindGeneric {
+		return 0, false
+	}
+
+	if s.kind == readerKindBytesReader {
+		if br, ok := s.reader.(*bytes.Reader); ok {
+			return uint64(br.Len()), true
+		}
+	} else if bb, ok := s.reader.(*bytes.Buffer); ok {
+		return uint64(bb.Len()), true
+	}
+
+	return 0, false
+}
+
+func (r *Reader) decodeInt64Slice(dst []int64) (handled bool, err error) {
+	var s = r.state
+	if s == nil || s.err != nil || s.eof || s.hasTag || s.kind == readerKindGeneric {
+		return false, nil
+	}
+
+	if s.kind == readerKindBytesBuffer {
+		var (
+			bb *bytes.Buffer
+			ok bool
+		)
+
+		if bb, ok = s.reader.(*bytes.Buffer); !ok {
+			return false, nil
+		}
+
+		return true, r.decodeInt64SliceBuffer(bb, dst)
+	}
+
+	var (
+		br *bytes.Reader
+		ok bool
+	)
+
+	if br, ok = s.reader.(*bytes.Reader); !ok {
+		return false, nil
+	}
+
+	return true, r.decodeInt64SliceReader(br, dst)
+}
+
+func (r *Reader) decodeInt64SliceBuffer(bb *bytes.Buffer, dst []int64) (err error) {
+	var (
+		raw = bb.Bytes()
+		pos int
+	)
+
+	for index := range dst {
+		if pos >= len(raw) {
+			_ = bb.Next(pos)
+			r.state.eof = true
+			return r.fail(r.sourceError("decode int64", io.EOF))
+		}
+
+		var tag = raw[pos]
+		pos++
+		if tag <= 0x7f {
+			dst[index] = int64(tag)
+			continue
+		}
+
+		if tag >= 0xe0 {
+			dst[index] = int64(int8(tag))
+			continue
+		}
+
+		var (
+			value int64
+			step  int
+		)
+
+		if value, step, err = decodeTaggedInt64Bytes(tag, raw[pos:]); err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				_ = bb.Next(len(raw))
+				r.state.eof = true
+				return r.fail(r.sourceError("decode int64", io.ErrUnexpectedEOF))
+			}
+
+			_ = bb.Next(pos + step)
+			return r.fail(err)
+		}
+
+		pos += step
+		dst[index] = value
+	}
+	_ = bb.Next(pos)
+	return nil
+}
+
+func (r *Reader) decodeInt64SliceReader(br *bytes.Reader, dst []int64) (err error) {
+	var (
+		buf [256]byte
+		pos int
+		n   int
+	)
+
+	for index := range dst {
+		if n-pos < 9 && br.Len() > 0 {
+			if pos < n {
+				copy(buf[:], buf[pos:n])
+				n -= pos
+			} else {
+				n = 0
+			}
+
+			pos = 0
+			var read int
+			read, _ = br.Read(buf[n:])
+			n += read
+		}
+
+		if pos >= n {
+			r.state.eof = true
+			return r.fail(r.sourceError("decode int64", io.EOF))
+		}
+
+		var tag = buf[pos]
+		pos++
+		if tag <= 0x7f {
+			dst[index] = int64(tag)
+			continue
+		}
+
+		if tag >= 0xe0 {
+			dst[index] = int64(int8(tag))
+			continue
+		}
+
+		var (
+			value int64
+			step  int
+		)
+
+		if value, step, err = decodeTaggedInt64Bytes(tag, buf[pos:n]); err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				r.state.eof = true
+				return r.fail(r.sourceError("decode int64", io.ErrUnexpectedEOF))
+			}
+
+			pos += step
+			if pos < n {
+				_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+			}
+
+			return r.fail(err)
+		}
+
+		pos += step
+		dst[index] = value
+	}
+	if pos < n {
+		_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+	}
+
+	return nil
+}
+
+func (r *Reader) decodeIntSlice(dst []int) (handled bool, err error) {
+	var s = r.state
+	if s == nil || s.err != nil || s.eof || s.hasTag || s.kind == readerKindGeneric {
+		return false, nil
+	}
+
+	if s.kind == readerKindBytesBuffer {
+		var (
+			bb *bytes.Buffer
+			ok bool
+		)
+
+		if bb, ok = s.reader.(*bytes.Buffer); !ok {
+			return false, nil
+		}
+
+		return true, r.decodeIntSliceBuffer(bb, dst)
+	}
+
+	var (
+		br *bytes.Reader
+		ok bool
+	)
+
+	if br, ok = s.reader.(*bytes.Reader); !ok {
+		return false, nil
+	}
+
+	return true, r.decodeIntSliceReader(br, dst)
+}
+
+func (r *Reader) decodeIntSliceBuffer(bb *bytes.Buffer, dst []int) (err error) {
+	var (
+		raw = bb.Bytes()
+		pos int
+	)
+
+	for index := range dst {
+		if pos >= len(raw) {
+			_ = bb.Next(pos)
+			r.state.eof = true
+			return r.fail(r.sourceError("decode int64", io.EOF))
+		}
+
+		var tag = raw[pos]
+		pos++
+		if tag <= 0x7f {
+			dst[index] = int(tag)
+			continue
+		}
+
+		if tag >= 0xe0 {
+			dst[index] = int(int8(tag))
+			continue
+		}
+
+		var (
+			value int64
+			step  int
+		)
+
+		if value, step, err = decodeTaggedInt64Bytes(tag, raw[pos:]); err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				_ = bb.Next(len(raw))
+				r.state.eof = true
+				return r.fail(r.sourceError("decode int64", io.ErrUnexpectedEOF))
+			}
+
+			_ = bb.Next(pos + step)
+			return r.fail(err)
+		}
+
+		pos += step
+		if int64(int(value)) != value {
+			_ = bb.Next(pos)
+			return r.fail(ErrOverflow)
+		}
+
+		dst[index] = int(value)
+	}
+	_ = bb.Next(pos)
+	return nil
+}
+
+func (r *Reader) decodeIntSliceReader(br *bytes.Reader, dst []int) (err error) {
+	var (
+		buf [256]byte
+		pos int
+		n   int
+	)
+
+	for index := range dst {
+		if n-pos < 9 && br.Len() > 0 {
+			if pos < n {
+				copy(buf[:], buf[pos:n])
+				n -= pos
+			} else {
+				n = 0
+			}
+
+			pos = 0
+			var read int
+			read, _ = br.Read(buf[n:])
+			n += read
+		}
+
+		if pos >= n {
+			r.state.eof = true
+			return r.fail(r.sourceError("decode int64", io.EOF))
+		}
+
+		var tag = buf[pos]
+		pos++
+		if tag <= 0x7f {
+			dst[index] = int(tag)
+			continue
+		}
+
+		if tag >= 0xe0 {
+			dst[index] = int(int8(tag))
+			continue
+		}
+
+		var (
+			value int64
+			step  int
+		)
+
+		if value, step, err = decodeTaggedInt64Bytes(tag, buf[pos:n]); err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				r.state.eof = true
+				return r.fail(r.sourceError("decode int64", io.ErrUnexpectedEOF))
+			}
+
+			pos += step
+			if pos < n {
+				_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+			}
+
+			return r.fail(err)
+		}
+
+		pos += step
+		if int64(int(value)) != value {
+			if pos < n {
+				_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+			}
+
+			return r.fail(ErrOverflow)
+		}
+
+		dst[index] = int(value)
+	}
+	if pos < n {
+		_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+	}
+
+	return nil
+}
+
+func (r *Reader) decodeUint64Slice(dst []uint64) (handled bool, err error) {
+	var s = r.state
+	if s == nil || s.err != nil || s.eof || s.hasTag || s.kind == readerKindGeneric {
+		return false, nil
+	}
+
+	if s.kind == readerKindBytesBuffer {
+		var (
+			bb *bytes.Buffer
+			ok bool
+		)
+
+		if bb, ok = s.reader.(*bytes.Buffer); !ok {
+			return false, nil
+		}
+
+		return true, r.decodeUint64SliceBuffer(bb, dst)
+	}
+
+	var (
+		br *bytes.Reader
+		ok bool
+	)
+
+	if br, ok = s.reader.(*bytes.Reader); !ok {
+		return false, nil
+	}
+
+	return true, r.decodeUint64SliceReader(br, dst)
+}
+
+func (r *Reader) decodeUint64SliceBuffer(bb *bytes.Buffer, dst []uint64) (err error) {
+	var (
+		raw = bb.Bytes()
+		pos int
+	)
+
+	for index := range dst {
+		if pos >= len(raw) {
+			_ = bb.Next(pos)
+			r.state.eof = true
+			return r.fail(r.sourceError("decode uint64", io.EOF))
+		}
+
+		var tag = raw[pos]
+		pos++
+		if tag <= 0x7f {
+			dst[index] = uint64(tag)
+			continue
+		}
+
+		if tag >= 0xe0 {
+			_ = bb.Next(pos)
+			return r.fail(ErrOverflow)
+		}
+
+		var (
+			value uint64
+			step  int
+		)
+
+		if value, step, err = decodeTaggedUint64Bytes(tag, raw[pos:]); err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				_ = bb.Next(len(raw))
+				r.state.eof = true
+				return r.fail(r.sourceError("decode uint64", io.ErrUnexpectedEOF))
+			}
+
+			_ = bb.Next(pos + step)
+			return r.fail(err)
+		}
+
+		pos += step
+		dst[index] = value
+	}
+	_ = bb.Next(pos)
+	return nil
+}
+
+func (r *Reader) decodeUint64SliceReader(br *bytes.Reader, dst []uint64) (err error) {
+	var (
+		buf [256]byte
+		pos int
+		n   int
+	)
+
+	for index := range dst {
+		if n-pos < 9 && br.Len() > 0 {
+			if pos < n {
+				copy(buf[:], buf[pos:n])
+				n -= pos
+			} else {
+				n = 0
+			}
+
+			pos = 0
+			var read int
+			read, _ = br.Read(buf[n:])
+			n += read
+		}
+
+		if pos >= n {
+			r.state.eof = true
+			return r.fail(r.sourceError("decode uint64", io.EOF))
+		}
+
+		var tag = buf[pos]
+		pos++
+		if tag <= 0x7f {
+			dst[index] = uint64(tag)
+			continue
+		}
+
+		if tag >= 0xe0 {
+			if pos < n {
+				_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+			}
+
+			return r.fail(ErrOverflow)
+		}
+
+		var (
+			value uint64
+			step  int
+		)
+
+		if value, step, err = decodeTaggedUint64Bytes(tag, buf[pos:n]); err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				r.state.eof = true
+				return r.fail(r.sourceError("decode uint64", io.ErrUnexpectedEOF))
+			}
+
+			pos += step
+			if pos < n {
+				_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+			}
+
+			return r.fail(err)
+		}
+
+		pos += step
+		dst[index] = value
+	}
+	if pos < n {
+		_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+	}
+
+	return nil
+}
+
+func (r *Reader) decodeFloat64Slice(dst []float64) (handled bool, err error) {
+	var s = r.state
+	if s == nil || s.err != nil || s.eof || s.hasTag || s.kind == readerKindGeneric {
+		return false, nil
+	}
+
+	if s.kind == readerKindBytesBuffer {
+		var (
+			bb *bytes.Buffer
+			ok bool
+		)
+
+		if bb, ok = s.reader.(*bytes.Buffer); !ok {
+			return false, nil
+		}
+
+		return true, r.decodeFloat64SliceBuffer(bb, dst)
+	}
+
+	var (
+		br *bytes.Reader
+		ok bool
+	)
+
+	if br, ok = s.reader.(*bytes.Reader); !ok {
+		return false, nil
+	}
+
+	return true, r.decodeFloat64SliceReader(br, dst)
+}
+
+func (r *Reader) decodeFloat64SliceBuffer(bb *bytes.Buffer, dst []float64) (err error) {
+	var (
+		raw = bb.Bytes()
+		pos int
+	)
+
+	for index := range dst {
+		if pos >= len(raw) {
+			_ = bb.Next(pos)
+			r.state.eof = true
+			return r.fail(r.sourceError("decode float64", io.EOF))
+		}
+
+		var tag = raw[pos]
+		pos++
+		switch tag {
+		case 0xcb:
+			if len(raw)-pos < 8 {
+				_ = bb.Next(len(raw))
+				r.state.eof = true
+				return r.fail(r.sourceError("decode float64", io.ErrUnexpectedEOF))
+			}
+
+			dst[index] = math.Float64frombits(binary.BigEndian.Uint64(raw[pos : pos+8]))
+			pos += 8
+		case 0xca:
+			if len(raw)-pos < 4 {
+				_ = bb.Next(len(raw))
+				r.state.eof = true
+				return r.fail(r.sourceError("decode float64", io.ErrUnexpectedEOF))
+			}
+
+			dst[index] = float64(math.Float32frombits(binary.BigEndian.Uint32(raw[pos : pos+4])))
+			pos += 4
+		default:
+			_ = bb.Next(pos)
+			return r.fail(readTypeError(tag))
+		}
+	}
+	_ = bb.Next(pos)
+	return nil
+}
+
+func (r *Reader) decodeFloat64SliceReader(br *bytes.Reader, dst []float64) (err error) {
+	var (
+		buf [256]byte
+		pos int
+		n   int
+	)
+
+	for index := range dst {
+		if n-pos < 9 && br.Len() > 0 {
+			if pos < n {
+				copy(buf[:], buf[pos:n])
+				n -= pos
+			} else {
+				n = 0
+			}
+
+			pos = 0
+			var read int
+			read, _ = br.Read(buf[n:])
+			n += read
+		}
+
+		if pos >= n {
+			r.state.eof = true
+			return r.fail(r.sourceError("decode float64", io.EOF))
+		}
+
+		var tag = buf[pos]
+		pos++
+		switch tag {
+		case 0xcb:
+			if n-pos < 8 {
+				r.state.eof = true
+				return r.fail(r.sourceError("decode float64", io.ErrUnexpectedEOF))
+			}
+
+			dst[index] = math.Float64frombits(binary.BigEndian.Uint64(buf[pos : pos+8]))
+			pos += 8
+		case 0xca:
+			if n-pos < 4 {
+				r.state.eof = true
+				return r.fail(r.sourceError("decode float64", io.ErrUnexpectedEOF))
+			}
+
+			dst[index] = float64(math.Float32frombits(binary.BigEndian.Uint32(buf[pos : pos+4])))
+			pos += 4
+		default:
+			if pos < n {
+				_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+			}
+
+			return r.fail(readTypeError(tag))
+		}
+	}
+	if pos < n {
+		_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+	}
+
+	return nil
+}
+
+func (r *Reader) decodeBoolSlice(dst []bool) (handled bool, err error) {
+	var s = r.state
+	if s == nil || s.err != nil || s.eof || s.hasTag || s.kind == readerKindGeneric {
+		return false, nil
+	}
+
+	if s.kind == readerKindBytesBuffer {
+		var (
+			bb *bytes.Buffer
+			ok bool
+		)
+
+		if bb, ok = s.reader.(*bytes.Buffer); !ok {
+			return false, nil
+		}
+
+		return true, r.decodeBoolSliceBuffer(bb, dst)
+	}
+
+	var (
+		br *bytes.Reader
+		ok bool
+	)
+
+	if br, ok = s.reader.(*bytes.Reader); !ok {
+		return false, nil
+	}
+
+	return true, r.decodeBoolSliceReader(br, dst)
+}
+
+func (r *Reader) decodeBoolSliceBuffer(bb *bytes.Buffer, dst []bool) (err error) {
+	var (
+		raw = bb.Bytes()
+		pos int
+	)
+
+	for index := range dst {
+		if pos >= len(raw) {
+			_ = bb.Next(pos)
+			r.state.eof = true
+			return r.fail(r.sourceError("decode bool", io.EOF))
+		}
+
+		var tag = raw[pos]
+		pos++
+		switch tag {
+		case 0xc2:
+			dst[index] = false
+		case 0xc3:
+			dst[index] = true
+		default:
+			_ = bb.Next(pos)
+			return r.fail(readTypeError(tag))
+		}
+	}
+	_ = bb.Next(pos)
+	return nil
+}
+
+func (r *Reader) decodeBoolSliceReader(br *bytes.Reader, dst []bool) (err error) {
+	var (
+		buf [256]byte
+		pos int
+		n   int
+	)
+
+	for index := range dst {
+		if pos >= n && br.Len() > 0 {
+			pos = 0
+			n, _ = br.Read(buf[:])
+		}
+
+		if pos >= n {
+			r.state.eof = true
+			return r.fail(r.sourceError("decode bool", io.EOF))
+		}
+
+		var tag = buf[pos]
+		pos++
+		switch tag {
+		case 0xc2:
+			dst[index] = false
+		case 0xc3:
+			dst[index] = true
+		default:
+			if pos < n {
+				_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+			}
+
+			return r.fail(readTypeError(tag))
+		}
+	}
+	if pos < n {
+		_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+	}
+
+	return nil
+}
+
+func (r *Reader) decodeStringSlice(dst []string) (handled bool, err error) {
+	var s = r.state
+	if s == nil || s.err != nil || s.eof || s.hasTag || s.kind == readerKindGeneric {
+		return false, nil
+	}
+
+	if s.kind == readerKindBytesBuffer {
+		var (
+			bb *bytes.Buffer
+			ok bool
+		)
+
+		if bb, ok = s.reader.(*bytes.Buffer); !ok {
+			return false, nil
+		}
+
+		return true, r.decodeStringSliceBuffer(bb, dst)
+	}
+
+	var (
+		br *bytes.Reader
+		ok bool
+	)
+
+	if br, ok = s.reader.(*bytes.Reader); !ok {
+		return false, nil
+	}
+
+	return true, r.decodeStringSliceReader(br, dst)
+}
+
+func (r *Reader) decodeStringSliceBuffer(bb *bytes.Buffer, dst []string) (err error) {
+	var (
+		raw        = bb.Bytes()
+		pos        int
+		maxPayload = r.state.limits.MaxPayloadBytes
+	)
+
+	for index := range dst {
+		if pos >= len(raw) {
+			_ = bb.Next(pos)
+			r.state.eof = true
+			return r.fail(r.sourceError("decode string", io.EOF))
+		}
+
+		var (
+			tag    = raw[pos]
+			length uint64
+			step   int
+		)
+
+		pos++
+		if tag >= 0xa0 && tag <= 0xbf {
+			length = uint64(tag & 0x1f)
+		} else {
+			if length, step, err = decodeStringHeaderBytes(tag, raw[pos:]); err != nil {
+				if errors.Is(err, io.ErrUnexpectedEOF) {
+					_ = bb.Next(len(raw))
+					r.state.eof = true
+					return r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
+				}
+
+				_ = bb.Next(pos)
+				return r.fail(err)
+			}
+
+			pos += step
+		}
+
+		if length > maxPayload {
+			_ = bb.Next(pos)
+			return r.fail(ErrLimitExceeded)
+		}
+
+		if length > uint64(^uint(0)>>1) {
+			_ = bb.Next(pos)
+			return r.fail(ErrOverflow)
+		}
+
+		if length == 0 {
+			dst[index] = ""
+			continue
+		}
+
+		if uint64(len(raw)-pos) < length {
+			_ = bb.Next(len(raw))
+			r.state.eof = true
+			return r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
+		}
+
+		var size = int(length)
+		dst[index] = string(raw[pos : pos+size])
+		pos += size
+	}
+	_ = bb.Next(pos)
+	return nil
+}
+
+func (r *Reader) decodeStringSliceReader(br *bytes.Reader, dst []string) (err error) {
+	var (
+		buf        [256]byte
+		pos        int
+		n          int
+		maxPayload = r.state.limits.MaxPayloadBytes
+	)
+
+	for index := range dst {
+		if n-pos < 5 && br.Len() > 0 {
+			if pos < n {
+				copy(buf[:], buf[pos:n])
+				n -= pos
+			} else {
+				n = 0
+			}
+
+			pos = 0
+			var read int
+			read, _ = br.Read(buf[n:])
+			n += read
+		}
+
+		if pos >= n {
+			r.state.eof = true
+			return r.fail(r.sourceError("decode string", io.EOF))
+		}
+
+		var (
+			tag    = buf[pos]
+			length uint64
+			step   int
+		)
+
+		pos++
+		if tag >= 0xa0 && tag <= 0xbf {
+			length = uint64(tag & 0x1f)
+		} else {
+			if length, step, err = decodeStringHeaderBytes(tag, buf[pos:n]); err != nil {
+				if errors.Is(err, io.ErrUnexpectedEOF) {
+					r.state.eof = true
+					return r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
+				}
+
+				if pos < n {
+					_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+				}
+
+				return r.fail(err)
+			}
+
+			pos += step
+		}
+
+		if length > maxPayload {
+			if pos < n {
+				_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+			}
+
+			return r.fail(ErrLimitExceeded)
+		}
+
+		if length > uint64(^uint(0)>>1) {
+			if pos < n {
+				_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+			}
+
+			return r.fail(ErrOverflow)
+		}
+
+		if length == 0 {
+			dst[index] = ""
+			continue
+		}
+
+		if uint64(n-pos) >= length {
+			var size = int(length)
+			dst[index] = string(buf[pos : pos+size])
+			pos += size
+			continue
+		}
+
+		if pos < n {
+			_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+		}
+
+		pos = 0
+		n = 0
+		if uint64(br.Len()) < length {
+			_, _ = br.Seek(0, io.SeekEnd)
+			r.state.eof = true
+			return r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
+		}
+
+		var tmp []byte
+		if length <= payloadBufferSize {
+			tmp = r.payloadBuffer(int(length))
+		} else {
+			tmp = make([]byte, int(length))
+		}
+
+		_, _ = br.Read(tmp)
+		dst[index] = string(tmp)
+	}
+	if pos < n {
+		_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+	}
+
+	return nil
+}
+
+func decodeTaggedInt64Bytes(tag byte, raw []byte) (value int64, step int, err error) {
+	switch tag {
+	case 0xcc:
+		if len(raw) < 1 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		return int64(raw[0]), 1, nil
+	case 0xcd:
+		if len(raw) < 2 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		return int64(binary.BigEndian.Uint16(raw[:2])), 2, nil
+	case 0xce:
+		if len(raw) < 4 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		return int64(binary.BigEndian.Uint32(raw[:4])), 4, nil
+	case 0xcf:
+		if len(raw) < 8 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		var unsigned = binary.BigEndian.Uint64(raw[:8])
+		if unsigned > math.MaxInt64 {
+			return 0, 8, ErrOverflow
+		}
+
+		return int64(unsigned), 8, nil
+	case 0xd0:
+		if len(raw) < 1 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		return int64(int8(raw[0])), 1, nil
+	case 0xd1:
+		if len(raw) < 2 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		return int64(int16(binary.BigEndian.Uint16(raw[:2]))), 2, nil
+	case 0xd2:
+		if len(raw) < 4 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		return int64(int32(binary.BigEndian.Uint32(raw[:4]))), 4, nil
+	case 0xd3:
+		if len(raw) < 8 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		return int64(binary.BigEndian.Uint64(raw[:8])), 8, nil
+	default:
+		return 0, 0, readTypeError(tag)
+	}
+}
+
+func decodeTaggedUint64Bytes(tag byte, raw []byte) (value uint64, step int, err error) {
+	switch tag {
+	case 0xcc:
+		if len(raw) < 1 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		return uint64(raw[0]), 1, nil
+	case 0xcd:
+		if len(raw) < 2 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		return uint64(binary.BigEndian.Uint16(raw[:2])), 2, nil
+	case 0xce:
+		if len(raw) < 4 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		return uint64(binary.BigEndian.Uint32(raw[:4])), 4, nil
+	case 0xcf:
+		if len(raw) < 8 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		return binary.BigEndian.Uint64(raw[:8]), 8, nil
+	case 0xd0:
+		if len(raw) < 1 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		var signed = int8(raw[0])
+		if signed < 0 {
+			return 0, 1, ErrOverflow
+		}
+
+		return uint64(signed), 1, nil
+	case 0xd1:
+		if len(raw) < 2 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		var signed = int16(binary.BigEndian.Uint16(raw[:2]))
+		if signed < 0 {
+			return 0, 2, ErrOverflow
+		}
+
+		return uint64(signed), 2, nil
+	case 0xd2:
+		if len(raw) < 4 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		var signed = int32(binary.BigEndian.Uint32(raw[:4]))
+		if signed < 0 {
+			return 0, 4, ErrOverflow
+		}
+
+		return uint64(signed), 4, nil
+	case 0xd3:
+		if len(raw) < 8 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		var signed = int64(binary.BigEndian.Uint64(raw[:8]))
+		if signed < 0 {
+			return 0, 8, ErrOverflow
+		}
+
+		return uint64(signed), 8, nil
+	default:
+		return 0, 0, readTypeError(tag)
+	}
+}
+
+func decodeStringHeaderBytes(tag byte, raw []byte) (length uint64, step int, err error) {
+	switch tag {
+	case 0xd9:
+		if len(raw) < 1 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		return uint64(raw[0]), 1, nil
+	case 0xda:
+		if len(raw) < 2 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		return uint64(binary.BigEndian.Uint16(raw[:2])), 2, nil
+	case 0xdb:
+		if len(raw) < 4 {
+			return 0, 0, io.ErrUnexpectedEOF
+		}
+
+		return uint64(binary.BigEndian.Uint32(raw[:4])), 4, nil
+	default:
+		return 0, 0, readTypeError(tag)
+	}
+}
+
+func (r *Reader) decodeMapStringInt64(dst map[string]int64, count uint32) (handled bool, err error) {
+	var s = r.state
+	if s == nil || s.err != nil || s.eof || s.hasTag || s.kind == readerKindGeneric {
+		return false, nil
+	}
+
+	if s.kind == readerKindBytesBuffer {
+		var (
+			bb *bytes.Buffer
+			ok bool
+		)
+
+		if bb, ok = s.reader.(*bytes.Buffer); !ok {
+			return false, nil
+		}
+
+		return true, r.decodeMapStringInt64Buffer(bb, dst, count)
+	}
+
+	var (
+		br *bytes.Reader
+		ok bool
+	)
+
+	if br, ok = s.reader.(*bytes.Reader); !ok {
+		return false, nil
+	}
+
+	return true, r.decodeMapStringInt64Reader(br, dst, count)
+}
+
+func (r *Reader) decodeMapStringInt64Buffer(bb *bytes.Buffer, dst map[string]int64, count uint32) (err error) {
+	var (
+		raw        = bb.Bytes()
+		pos        int
+		maxPayload = r.state.limits.MaxPayloadBytes
+	)
+
+	for index := uint32(0); index < count; index++ {
+		if pos >= len(raw) {
+			_ = bb.Next(pos)
+			r.state.eof = true
+			return r.fail(r.sourceError("decode string", io.EOF))
+		}
+
+		var (
+			tag    = raw[pos]
+			length uint64
+			step   int
+			key    string
+		)
+
+		pos++
+		if tag >= 0xa0 && tag <= 0xbf {
+			length = uint64(tag & 0x1f)
+		} else {
+			if length, step, err = decodeStringHeaderBytes(tag, raw[pos:]); err != nil {
+				if errors.Is(err, io.ErrUnexpectedEOF) {
+					_ = bb.Next(len(raw))
+					r.state.eof = true
+					return r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
+				}
+
+				_ = bb.Next(pos)
+				return r.fail(err)
+			}
+
+			pos += step
+		}
+
+		if length > maxPayload {
+			_ = bb.Next(pos)
+			return r.fail(ErrLimitExceeded)
+		}
+
+		if length > uint64(^uint(0)>>1) {
+			_ = bb.Next(pos)
+			return r.fail(ErrOverflow)
+		}
+
+		if length > 0 {
+			if uint64(len(raw)-pos) < length {
+				_ = bb.Next(len(raw))
+				r.state.eof = true
+				return r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
+			}
+
+			var size = int(length)
+			key = string(raw[pos : pos+size])
+			pos += size
+		}
+
+		if pos >= len(raw) {
+			_ = bb.Next(pos)
+			r.state.eof = true
+			return r.fail(r.sourceError("decode int64", io.EOF))
+		}
+
+		tag = raw[pos]
+		pos++
+		if tag <= 0x7f {
+			dst[key] = int64(tag)
+			continue
+		}
+
+		if tag >= 0xe0 {
+			dst[key] = int64(int8(tag))
+			continue
+		}
+
+		var value int64
+		if value, step, err = decodeTaggedInt64Bytes(tag, raw[pos:]); err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				_ = bb.Next(len(raw))
+				r.state.eof = true
+				return r.fail(r.sourceError("decode int64", io.ErrUnexpectedEOF))
+			}
+
+			_ = bb.Next(pos + step)
+			return r.fail(err)
+		}
+
+		pos += step
+		dst[key] = value
+	}
+	_ = bb.Next(pos)
+	return nil
+}
+
+func (r *Reader) decodeMapStringInt64Reader(br *bytes.Reader, dst map[string]int64, count uint32) (err error) {
+	var (
+		buf        [256]byte
+		pos        int
+		n          int
+		maxPayload = r.state.limits.MaxPayloadBytes
+	)
+
+	for index := uint32(0); index < count; index++ {
+		if n-pos < 5 && br.Len() > 0 {
+			if pos < n {
+				copy(buf[:], buf[pos:n])
+				n -= pos
+			} else {
+				n = 0
+			}
+
+			pos = 0
+			var read int
+			read, _ = br.Read(buf[n:])
+			n += read
+		}
+
+		if pos >= n {
+			r.state.eof = true
+			return r.fail(r.sourceError("decode string", io.EOF))
+		}
+
+		var (
+			tag    = buf[pos]
+			length uint64
+			step   int
+			key    string
+		)
+
+		pos++
+		if tag >= 0xa0 && tag <= 0xbf {
+			length = uint64(tag & 0x1f)
+		} else {
+			if length, step, err = decodeStringHeaderBytes(tag, buf[pos:n]); err != nil {
+				if errors.Is(err, io.ErrUnexpectedEOF) {
+					r.state.eof = true
+					return r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
+				}
+
+				if pos < n {
+					_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+				}
+
+				return r.fail(err)
+			}
+
+			pos += step
+		}
+
+		if length > maxPayload {
+			if pos < n {
+				_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+			}
+
+			return r.fail(ErrLimitExceeded)
+		}
+
+		if length > uint64(^uint(0)>>1) {
+			if pos < n {
+				_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+			}
+
+			return r.fail(ErrOverflow)
+		}
+
+		if length > 0 {
+			if uint64(n-pos) >= length {
+				var size = int(length)
+				key = string(buf[pos : pos+size])
+				pos += size
+			} else {
+				if pos < n {
+					_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+				}
+
+				pos = 0
+				n = 0
+				if uint64(br.Len()) < length {
+					_, _ = br.Seek(0, io.SeekEnd)
+					r.state.eof = true
+					return r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
+				}
+
+				var tmp []byte
+				if length <= payloadBufferSize {
+					tmp = r.payloadBuffer(int(length))
+				} else {
+					tmp = make([]byte, int(length))
+				}
+
+				_, _ = br.Read(tmp)
+				key = string(tmp)
+			}
+		}
+
+		if n-pos < 9 && br.Len() > 0 {
+			if pos < n {
+				copy(buf[:], buf[pos:n])
+				n -= pos
+			} else {
+				n = 0
+			}
+
+			pos = 0
+			var read int
+			read, _ = br.Read(buf[n:])
+			n += read
+		}
+
+		if pos >= n {
+			r.state.eof = true
+			return r.fail(r.sourceError("decode int64", io.EOF))
+		}
+
+		tag = buf[pos]
+		pos++
+		if tag <= 0x7f {
+			dst[key] = int64(tag)
+			continue
+		}
+
+		if tag >= 0xe0 {
+			dst[key] = int64(int8(tag))
+			continue
+		}
+
+		var value int64
+		if value, step, err = decodeTaggedInt64Bytes(tag, buf[pos:n]); err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				r.state.eof = true
+				return r.fail(r.sourceError("decode int64", io.ErrUnexpectedEOF))
+			}
+
+			pos += step
+			if pos < n {
+				_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+			}
+
+			return r.fail(err)
+		}
+
+		pos += step
+		dst[key] = value
+	}
+	if pos < n {
+		_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+	}
+
+	return nil
+}
+
+func (r *Reader) decodeMapStringString(dst map[string]string, count uint32) (handled bool, err error) {
+	var s = r.state
+	if s == nil || s.err != nil || s.eof || s.hasTag || s.kind == readerKindGeneric {
+		return false, nil
+	}
+
+	if s.kind == readerKindBytesBuffer {
+		var (
+			bb *bytes.Buffer
+			ok bool
+		)
+
+		if bb, ok = s.reader.(*bytes.Buffer); !ok {
+			return false, nil
+		}
+
+		return true, r.decodeMapStringStringBuffer(bb, dst, count)
+	}
+
+	var (
+		br *bytes.Reader
+		ok bool
+	)
+
+	if br, ok = s.reader.(*bytes.Reader); !ok {
+		return false, nil
+	}
+
+	return true, r.decodeMapStringStringReader(br, dst, count)
+}
+
+func (r *Reader) decodeMapStringStringBuffer(bb *bytes.Buffer, dst map[string]string, count uint32) (err error) {
+	var (
+		raw        = bb.Bytes()
+		pos        int
+		maxPayload = r.state.limits.MaxPayloadBytes
+	)
+
+	for index := uint32(0); index < count; index++ {
+		var (
+			key   string
+			value string
+		)
+
+		if key, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
+			return err
+		}
+
+		if value, pos, err = r.decodeStringFromBuffer(bb, raw, pos, maxPayload); err != nil {
+			return err
+		}
+
+		dst[key] = value
+	}
+	_ = bb.Next(pos)
+	return nil
+}
+
+func (r *Reader) decodeStringFromBuffer(bb *bytes.Buffer, raw []byte, pos int, maxPayload uint64) (value string, nextPos int, err error) {
+	if pos >= len(raw) {
+		_ = bb.Next(pos)
+		r.state.eof = true
+		return "", pos, r.fail(r.sourceError("decode string", io.EOF))
+	}
+
+	var (
+		tag    = raw[pos]
+		length uint64
+		step   int
+	)
+
+	pos++
+	if tag >= 0xa0 && tag <= 0xbf {
+		length = uint64(tag & 0x1f)
+	} else {
+		if length, step, err = decodeStringHeaderBytes(tag, raw[pos:]); err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				_ = bb.Next(len(raw))
+				r.state.eof = true
+				return "", len(raw), r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
+			}
+
+			_ = bb.Next(pos)
+			return "", pos, r.fail(err)
+		}
+
+		pos += step
+	}
+
+	if length > maxPayload {
+		_ = bb.Next(pos)
+		return "", pos, r.fail(ErrLimitExceeded)
+	}
+
+	if length > uint64(^uint(0)>>1) {
+		_ = bb.Next(pos)
+		return "", pos, r.fail(ErrOverflow)
+	}
+
+	if length == 0 {
+		return "", pos, nil
+	}
+
+	if uint64(len(raw)-pos) < length {
+		_ = bb.Next(len(raw))
+		r.state.eof = true
+		return "", len(raw), r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
+	}
+
+	var size = int(length)
+	value = string(raw[pos : pos+size])
+	return value, pos + size, nil
+}
+
+func (r *Reader) decodeMapStringStringReader(br *bytes.Reader, dst map[string]string, count uint32) (err error) {
+	var (
+		buf        [256]byte
+		pos        int
+		n          int
+		maxPayload = r.state.limits.MaxPayloadBytes
+	)
+
+	for index := uint32(0); index < count; index++ {
+		var (
+			key   string
+			value string
+		)
+
+		if key, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
+			return err
+		}
+
+		if value, pos, n, err = r.decodeStringFromReaderBuf(br, &buf, pos, n, maxPayload); err != nil {
+			return err
+		}
+
+		dst[key] = value
+	}
+	if pos < n {
+		_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+	}
+
+	return nil
+}
+
+func (r *Reader) decodeStringFromReaderBuf(br *bytes.Reader, buf *[256]byte, pos int, n int, maxPayload uint64) (value string, nextPos int, nextN int, err error) {
+	if n-pos < 5 && br.Len() > 0 {
+		if pos < n {
+			copy(buf[:], buf[pos:n])
+			n -= pos
+		} else {
+			n = 0
+		}
+
+		pos = 0
+		var read int
+		read, _ = br.Read(buf[n:])
+		n += read
+	}
+
+	if pos >= n {
+		r.state.eof = true
+		return "", pos, n, r.fail(r.sourceError("decode string", io.EOF))
+	}
+
+	var (
+		tag    = buf[pos]
+		length uint64
+		step   int
+	)
+
+	pos++
+	if tag >= 0xa0 && tag <= 0xbf {
+		length = uint64(tag & 0x1f)
+	} else {
+		if length, step, err = decodeStringHeaderBytes(tag, buf[pos:n]); err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				r.state.eof = true
+				return "", pos, n, r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
+			}
+
+			if pos < n {
+				_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+			}
+
+			return "", pos, n, r.fail(err)
+		}
+
+		pos += step
+	}
+
+	if length > maxPayload {
+		if pos < n {
+			_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+		}
+
+		return "", pos, n, r.fail(ErrLimitExceeded)
+	}
+
+	if length > uint64(^uint(0)>>1) {
+		if pos < n {
+			_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+		}
+
+		return "", pos, n, r.fail(ErrOverflow)
+	}
+
+	if length == 0 {
+		return "", pos, n, nil
+	}
+
+	if uint64(n-pos) >= length {
+		var size = int(length)
+		value = string(buf[pos : pos+size])
+		return value, pos + size, n, nil
+	}
+
+	if pos < n {
+		_, _ = br.Seek(-int64(n-pos), io.SeekCurrent)
+	}
+
+	if uint64(br.Len()) < length {
+		_, _ = br.Seek(0, io.SeekEnd)
+		r.state.eof = true
+		return "", 0, 0, r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
+	}
+
+	var tmp []byte
+	if length <= payloadBufferSize {
+		tmp = r.payloadBuffer(int(length))
+	} else {
+		tmp = make([]byte, int(length))
+	}
+
+	_, _ = br.Read(tmp)
+	return string(tmp), 0, 0, nil
 }

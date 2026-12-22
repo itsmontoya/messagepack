@@ -110,7 +110,7 @@ func checkStreamFuzzTyped(t *testing.T, d, baseline *Reader, kind uint8) (want, 
 		var value, expected float64
 		expected, want = baseline.DecodeFloat64()
 		value, got = d.DecodeFloat64()
-		if got == nil && math.IsNaN(value) && math.IsNaN(expected) && baseline.scratch[0] == 0xca {
+		if got == nil && math.IsNaN(value) && math.IsNaN(expected) && baseline.state.scratch[0] == 0xca {
 			break // The contract leaves widened float32 NaN payload bits unspecified.
 		}
 

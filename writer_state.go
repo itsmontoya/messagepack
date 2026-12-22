@@ -17,4 +17,5 @@ type writerState struct {
 	bufferWriter *bytes.Buffer
 	err          error
 	buffer       []byte
+	scratch      [16]byte
 }
