@@ -9,7 +9,10 @@ import (
 	"math"
 )
 
-const payloadBufferSize = 32768
+const (
+	payloadBufferSize  = 32768
+	batchIntChunkElems = 64
+)
 
 // NewWriter attaches a Writer to dst without taking ownership or buffering output.
 // A nil interface leaves the Writer unattached until Reset supplies a destination.
@@ -691,4 +694,483 @@ func (w *Writer) writeEncoded(src []byte) (err error) {
 		src = src[size:]
 	}
 	return nil
+}
+
+func arrayHeaderLen(count uint32) (n int) {
+	if count <= 15 {
+		return 1
+	}
+
+	if count <= math.MaxUint16 {
+		return 3
+	}
+
+	return 5
+}
+
+func putArrayHeader(dst []byte, count uint32) (n int) {
+	if count <= 15 {
+		dst[0] = 0x90 | byte(count)
+		return 1
+	}
+
+	if count <= math.MaxUint16 {
+		dst[0] = 0xdc
+		binary.BigEndian.PutUint16(dst[1:3], uint16(count))
+		return 3
+	}
+
+	dst[0] = 0xdd
+	binary.BigEndian.PutUint32(dst[1:5], count)
+	return 5
+}
+
+func (w *Writer) writeBufferArrayHeader(count uint32) {
+	var buf = w.state.bufferWriter
+	if count <= 15 {
+		_ = buf.WriteByte(0x90 | byte(count))
+		return
+	}
+
+	if count <= math.MaxUint16 {
+		w.state.scratch[0] = 0xdc
+		binary.BigEndian.PutUint16(w.state.scratch[1:3], uint16(count))
+		_, _ = buf.Write(w.state.scratch[:3])
+		return
+	}
+
+	w.state.scratch[0] = 0xdd
+	binary.BigEndian.PutUint32(w.state.scratch[1:5], count)
+	_, _ = buf.Write(w.state.scratch[:5])
+}
+
+func (w *Writer) encodeBufferBoolSlice(value []bool) {
+	var buf = w.state.bufferWriter
+	if len(value) == 0 {
+		_ = buf.WriteByte(0x90)
+		return
+	}
+
+	var (
+		count     = uint32(len(value))
+		headerLen = arrayHeaderLen(count)
+	)
+
+	if len(value) > math.MaxInt-headerLen {
+		w.writeBufferArrayHeader(count)
+		for _, item := range value {
+			var tag byte = 0xc2
+			if item {
+				tag = 0xc3
+			}
+
+			_ = buf.WriteByte(tag)
+		}
+		return
+	}
+
+	var total = headerLen + len(value)
+	buf.Grow(total)
+	var (
+		dst = buf.AvailableBuffer()[:total]
+		pos = putArrayHeader(dst, count)
+		out = dst[pos:]
+	)
+
+	if len(out) >= len(value) {
+		for index, item := range value {
+			var tag byte = 0xc2
+			if item {
+				tag = 0xc3
+			}
+
+			out[index] = tag
+		}
+	}
+
+	_, _ = buf.Write(dst)
+}
+
+func (w *Writer) encodeBufferFloat64Slice(value []float64) {
+	var buf = w.state.bufferWriter
+	if len(value) == 0 {
+		_ = buf.WriteByte(0x90)
+		return
+	}
+
+	var (
+		count     = uint32(len(value))
+		headerLen = arrayHeaderLen(count)
+	)
+
+	if len(value) > (math.MaxInt-headerLen)/9 {
+		w.writeBufferArrayHeader(count)
+		for _, item := range value {
+			w.state.scratch[0] = 0xcb
+			binary.BigEndian.PutUint64(w.state.scratch[1:9], math.Float64bits(item))
+			_, _ = buf.Write(w.state.scratch[:9])
+		}
+		return
+	}
+
+	var total = headerLen + len(value)*9
+	buf.Grow(total)
+	var (
+		dst = buf.AvailableBuffer()[:total]
+		pos = putArrayHeader(dst, count)
+		out = dst[pos:]
+	)
+
+	for _, item := range value {
+		if len(out) < 9 {
+			break
+		}
+
+		out[0] = 0xcb
+		binary.BigEndian.PutUint64(out[1:9], math.Float64bits(item))
+		out = out[9:]
+	}
+	_, _ = buf.Write(dst)
+}
+
+func (w *Writer) encodeBufferInt64Slice(value []int64) {
+	var buf = w.state.bufferWriter
+	if len(value) == 0 {
+		_ = buf.WriteByte(0x90)
+		return
+	}
+
+	var (
+		count     = uint32(len(value))
+		headerLen = arrayHeaderLen(count)
+		first     = len(value)
+	)
+
+	if first > batchIntChunkElems {
+		first = batchIntChunkElems
+	}
+
+	buf.Grow(headerLen + first*9)
+	var (
+		dst = buf.AvailableBuffer()
+		pos = putArrayHeader(dst[:headerLen], count)
+	)
+
+	dst = dst[:cap(dst)]
+	for index := 0; index < len(value); {
+		var chunk = (len(dst) - pos) / 9
+		if chunk == 0 {
+			_, _ = buf.Write(dst[:pos])
+			var remaining = len(value) - index
+			if remaining > batchIntChunkElems {
+				remaining = batchIntChunkElems
+			}
+
+			buf.Grow(remaining * 9)
+			dst = buf.AvailableBuffer()
+			dst = dst[:cap(dst)]
+			pos = 0
+			chunk = len(dst) / 9
+		}
+
+		var end = index + chunk
+		if end > len(value) {
+			end = len(value)
+		}
+
+		for _, item := range value[index:end] {
+			if item >= -32 && item <= 127 {
+				dst[pos] = byte(item)
+				pos++
+				continue
+			}
+
+			if item >= 0 {
+				switch {
+				case item <= math.MaxUint8:
+					dst[pos] = 0xcc
+					dst[pos+1] = byte(item)
+					pos += 2
+				case item <= math.MaxUint16:
+					dst[pos] = 0xcd
+					binary.BigEndian.PutUint16(dst[pos+1:pos+3], uint16(item))
+					pos += 3
+				case item <= math.MaxUint32:
+					dst[pos] = 0xce
+					binary.BigEndian.PutUint32(dst[pos+1:pos+5], uint32(item))
+					pos += 5
+				default:
+					dst[pos] = 0xcf
+					binary.BigEndian.PutUint64(dst[pos+1:pos+9], uint64(item))
+					pos += 9
+				}
+				continue
+			}
+
+			switch {
+			case item >= math.MinInt8:
+				dst[pos] = 0xd0
+				dst[pos+1] = byte(item)
+				pos += 2
+			case item >= math.MinInt16:
+				dst[pos] = 0xd1
+				binary.BigEndian.PutUint16(dst[pos+1:pos+3], uint16(item))
+				pos += 3
+			case item >= math.MinInt32:
+				dst[pos] = 0xd2
+				binary.BigEndian.PutUint32(dst[pos+1:pos+5], uint32(item))
+				pos += 5
+			default:
+				dst[pos] = 0xd3
+				binary.BigEndian.PutUint64(dst[pos+1:pos+9], uint64(item))
+				pos += 9
+			}
+		}
+		index = end
+	}
+	_, _ = buf.Write(dst[:pos])
+}
+
+func (w *Writer) encodeBufferIntSlice(value []int) {
+	var buf = w.state.bufferWriter
+	if len(value) == 0 {
+		_ = buf.WriteByte(0x90)
+		return
+	}
+
+	var (
+		count     = uint32(len(value))
+		headerLen = arrayHeaderLen(count)
+		first     = len(value)
+	)
+
+	if first > batchIntChunkElems {
+		first = batchIntChunkElems
+	}
+
+	buf.Grow(headerLen + first*9)
+	var (
+		dst = buf.AvailableBuffer()
+		pos = putArrayHeader(dst[:headerLen], count)
+	)
+
+	dst = dst[:cap(dst)]
+	for index := 0; index < len(value); {
+		var chunk = (len(dst) - pos) / 9
+		if chunk == 0 {
+			_, _ = buf.Write(dst[:pos])
+			var remaining = len(value) - index
+			if remaining > batchIntChunkElems {
+				remaining = batchIntChunkElems
+			}
+
+			buf.Grow(remaining * 9)
+			dst = buf.AvailableBuffer()
+			dst = dst[:cap(dst)]
+			pos = 0
+			chunk = len(dst) / 9
+		}
+
+		var end = index + chunk
+		if end > len(value) {
+			end = len(value)
+		}
+
+		for _, raw := range value[index:end] {
+			var item = int64(raw)
+			if item >= -32 && item <= 127 {
+				dst[pos] = byte(item)
+				pos++
+				continue
+			}
+
+			if item >= 0 {
+				switch {
+				case item <= math.MaxUint8:
+					dst[pos] = 0xcc
+					dst[pos+1] = byte(item)
+					pos += 2
+				case item <= math.MaxUint16:
+					dst[pos] = 0xcd
+					binary.BigEndian.PutUint16(dst[pos+1:pos+3], uint16(item))
+					pos += 3
+				case item <= math.MaxUint32:
+					dst[pos] = 0xce
+					binary.BigEndian.PutUint32(dst[pos+1:pos+5], uint32(item))
+					pos += 5
+				default:
+					dst[pos] = 0xcf
+					binary.BigEndian.PutUint64(dst[pos+1:pos+9], uint64(item))
+					pos += 9
+				}
+				continue
+			}
+
+			switch {
+			case item >= math.MinInt8:
+				dst[pos] = 0xd0
+				dst[pos+1] = byte(item)
+				pos += 2
+			case item >= math.MinInt16:
+				dst[pos] = 0xd1
+				binary.BigEndian.PutUint16(dst[pos+1:pos+3], uint16(item))
+				pos += 3
+			case item >= math.MinInt32:
+				dst[pos] = 0xd2
+				binary.BigEndian.PutUint32(dst[pos+1:pos+5], uint32(item))
+				pos += 5
+			default:
+				dst[pos] = 0xd3
+				binary.BigEndian.PutUint64(dst[pos+1:pos+9], uint64(item))
+				pos += 9
+			}
+		}
+		index = end
+	}
+	_, _ = buf.Write(dst[:pos])
+}
+
+func (w *Writer) encodeBufferUint64Slice(value []uint64) {
+	var buf = w.state.bufferWriter
+	if len(value) == 0 {
+		_ = buf.WriteByte(0x90)
+		return
+	}
+
+	var (
+		count     = uint32(len(value))
+		headerLen = arrayHeaderLen(count)
+		first     = len(value)
+	)
+
+	if first > batchIntChunkElems {
+		first = batchIntChunkElems
+	}
+
+	buf.Grow(headerLen + first*9)
+	var (
+		dst = buf.AvailableBuffer()
+		pos = putArrayHeader(dst[:headerLen], count)
+	)
+
+	dst = dst[:cap(dst)]
+	for index := 0; index < len(value); {
+		var chunk = (len(dst) - pos) / 9
+		if chunk == 0 {
+			_, _ = buf.Write(dst[:pos])
+			var remaining = len(value) - index
+			if remaining > batchIntChunkElems {
+				remaining = batchIntChunkElems
+			}
+
+			buf.Grow(remaining * 9)
+			dst = buf.AvailableBuffer()
+			dst = dst[:cap(dst)]
+			pos = 0
+			chunk = len(dst) / 9
+		}
+
+		var end = index + chunk
+		if end > len(value) {
+			end = len(value)
+		}
+
+		for _, item := range value[index:end] {
+			switch {
+			case item <= 127:
+				dst[pos] = byte(item)
+				pos++
+			case item <= math.MaxUint8:
+				dst[pos] = 0xcc
+				dst[pos+1] = byte(item)
+				pos += 2
+			case item <= math.MaxUint16:
+				dst[pos] = 0xcd
+				binary.BigEndian.PutUint16(dst[pos+1:pos+3], uint16(item))
+				pos += 3
+			case item <= math.MaxUint32:
+				dst[pos] = 0xce
+				binary.BigEndian.PutUint32(dst[pos+1:pos+5], uint32(item))
+				pos += 5
+			default:
+				dst[pos] = 0xcf
+				binary.BigEndian.PutUint64(dst[pos+1:pos+9], item)
+				pos += 9
+			}
+		}
+		index = end
+	}
+	_, _ = buf.Write(dst[:pos])
+}
+
+func (w *Writer) encodeBufferStringSlice(value []string) (ok bool) {
+	var buf = w.state.bufferWriter
+	if len(value) == 0 {
+		_ = buf.WriteByte(0x90)
+		return true
+	}
+
+	var (
+		count = uint32(len(value))
+		total = arrayHeaderLen(count)
+	)
+
+	for _, item := range value {
+		var (
+			itemLen   = len(item)
+			headerLen int
+		)
+
+		if uint64(itemLen) > math.MaxUint32 {
+			return false
+		}
+
+		switch {
+		case itemLen <= 31:
+			headerLen = 1
+		case itemLen <= math.MaxUint8:
+			headerLen = 2
+		case itemLen <= math.MaxUint16:
+			headerLen = 3
+		default:
+			headerLen = 5
+		}
+
+		if itemLen > math.MaxInt-headerLen || total > math.MaxInt-headerLen-itemLen {
+			return false
+		}
+
+		total += headerLen + itemLen
+	}
+
+	buf.Grow(total)
+	var (
+		dst = buf.AvailableBuffer()[:total]
+		pos = putArrayHeader(dst, count)
+	)
+
+	for _, item := range value {
+		var itemLen = len(item)
+		switch {
+		case itemLen <= 31:
+			dst[pos] = 0xa0 | byte(itemLen)
+			pos++
+		case itemLen <= math.MaxUint8:
+			dst[pos] = 0xd9
+			dst[pos+1] = byte(itemLen)
+			pos += 2
+		case itemLen <= math.MaxUint16:
+			dst[pos] = 0xda
+			binary.BigEndian.PutUint16(dst[pos+1:pos+3], uint16(itemLen))
+			pos += 3
+		default:
+			dst[pos] = 0xdb
+			binary.BigEndian.PutUint32(dst[pos+1:pos+5], uint32(itemLen))
+			pos += 5
+		}
+
+		pos += copy(dst[pos:], item)
+	}
+	_, _ = buf.Write(dst)
+	return true
 }

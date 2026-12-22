@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -661,6 +662,258 @@ func TestHotPathHooksAndTypes(t *testing.T) {
 
 		if math.Float32bits(got) != signalingNaNBits {
 			t.Fatalf("float32 sNaN bits = %08x, want %08x", math.Float32bits(got), signalingNaNBits)
+		}
+	})
+}
+
+func TestBatchConcreteSliceEncodeParity(t *testing.T) {
+	var (
+		nilInt64      []int64
+		emptyInt64    = []int64{}
+		boundaryInt64 = []int64{
+			math.MinInt64, math.MinInt32 - 1, math.MinInt32, math.MinInt16 - 1, math.MinInt16,
+			math.MinInt8 - 1, math.MinInt8, -33, -32, -1, 0, 127, 128,
+			math.MaxUint8, math.MaxUint8 + 1, math.MaxUint16, math.MaxUint16 + 1,
+			math.MaxUint32, math.MaxUint32 + 1, math.MaxInt64,
+		}
+		multiChunkInt64 = make([]int64, 200)
+		nilInt          []int
+		emptyInt        = []int{}
+		boundaryInt     = []int{
+			math.MinInt32, math.MinInt16 - 1, math.MinInt16, math.MinInt8 - 1, math.MinInt8,
+			-33, -32, -1, 0, 127, 128, math.MaxUint8, math.MaxUint8 + 1,
+			math.MaxUint16, math.MaxUint16 + 1, math.MaxInt32,
+		}
+		multiChunkInt  = make([]int, 200)
+		nilUint64      []uint64
+		emptyUint64    = []uint64{}
+		boundaryUint64 = []uint64{
+			0, 127, 128, math.MaxUint8, math.MaxUint8 + 1,
+			math.MaxUint16, math.MaxUint16 + 1, math.MaxUint32, math.MaxUint32 + 1, math.MaxUint64,
+		}
+		multiChunkU64   = make([]uint64, 200)
+		nilFloat64      []float64
+		emptyFloat64    = []float64{}
+		boundaryFloat64 = []float64{
+			0, math.Copysign(0, -1), 1.5, -1.5, math.Inf(1), math.Inf(-1),
+			math.Float64frombits(0x7ff0000000000001),
+			math.Float64frombits(0x7ff8000000000005),
+			math.SmallestNonzeroFloat64,
+			math.MaxFloat64,
+		}
+		nilBool     []bool
+		emptyBool   = []bool{}
+		largeBool   = make([]bool, 65536)
+		nilString   []string
+		emptyString = []string{}
+		boundaryStr = []string{
+			"",
+			"a",
+			strings.Repeat("x", 31),
+			strings.Repeat("y", 32),
+			strings.Repeat("z", 255),
+			strings.Repeat("w", 256),
+			strings.Repeat("v", 65535),
+			strings.Repeat("u", 65536),
+			"\xff\xfe\x00\x80",
+		}
+		nilPtrInt64   *[]int64
+		nilPtrInt     *[]int
+		nilPtrUint64  *[]uint64
+		nilPtrFloat64 *[]float64
+		nilPtrBool    *[]bool
+		nilPtrString  *[]string
+	)
+
+	for index := range multiChunkInt64 {
+		if index%2 == 0 {
+			multiChunkInt64[index] = math.MaxInt64 - int64(index)
+			multiChunkInt[index] = math.MaxInt32 - index
+			multiChunkU64[index] = math.MaxUint64 - uint64(index)
+		} else {
+			multiChunkInt64[index] = math.MinInt64 + int64(index)
+			multiChunkInt[index] = math.MinInt32 + index
+			multiChunkU64[index] = uint64(index % 128)
+		}
+	}
+
+	for index := range largeBool {
+		largeBool[index] = index%3 == 0
+	}
+
+	var cases = []struct {
+		name  string
+		value any
+	}{
+		{name: "[]int64 nil", value: nilInt64},
+		{name: "[]int64 empty", value: emptyInt64},
+		{name: "[]int64 boundaries", value: boundaryInt64},
+		{name: "[]int64 multi-chunk", value: multiChunkInt64},
+		{name: "*[]int64 nil ptr", value: nilPtrInt64},
+		{name: "*[]int64 ptr to nil", value: &nilInt64},
+		{name: "*[]int64 ptr to empty", value: &emptyInt64},
+		{name: "*[]int64 ptr to boundaries", value: &boundaryInt64},
+		{name: "[]int nil", value: nilInt},
+		{name: "[]int empty", value: emptyInt},
+		{name: "[]int boundaries", value: boundaryInt},
+		{name: "[]int multi-chunk", value: multiChunkInt},
+		{name: "*[]int nil ptr", value: nilPtrInt},
+		{name: "*[]int ptr to boundaries", value: &boundaryInt},
+		{name: "[]uint64 nil", value: nilUint64},
+		{name: "[]uint64 empty", value: emptyUint64},
+		{name: "[]uint64 boundaries", value: boundaryUint64},
+		{name: "[]uint64 multi-chunk", value: multiChunkU64},
+		{name: "*[]uint64 nil ptr", value: nilPtrUint64},
+		{name: "*[]uint64 ptr to boundaries", value: &boundaryUint64},
+		{name: "[]float64 nil", value: nilFloat64},
+		{name: "[]float64 empty", value: emptyFloat64},
+		{name: "[]float64 boundaries", value: boundaryFloat64},
+		{name: "*[]float64 nil ptr", value: nilPtrFloat64},
+		{name: "*[]float64 ptr to boundaries", value: &boundaryFloat64},
+		{name: "[]bool nil", value: nilBool},
+		{name: "[]bool empty", value: emptyBool},
+		{name: "[]bool array32", value: largeBool},
+		{name: "*[]bool nil ptr", value: nilPtrBool},
+		{name: "*[]bool ptr to array32", value: &largeBool},
+		{name: "[]string nil", value: nilString},
+		{name: "[]string empty", value: emptyString},
+		{name: "[]string boundaries", value: boundaryStr},
+		{name: "*[]string nil ptr", value: nilPtrString},
+		{name: "*[]string ptr to boundaries", value: &boundaryStr},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				fastBuf   bytes.Buffer
+				streamBuf bytes.Buffer
+				streamDst = &hotPathStreamWriter{buffer: &streamBuf}
+				fastErr   = NewEncoder(&fastBuf).Encode(tt.value)
+				streamErr = NewEncoder(streamDst).Encode(tt.value)
+			)
+
+			if fastErr != nil || streamErr != nil {
+				t.Fatalf("Encode fast=%v stream=%v", fastErr, streamErr)
+			}
+
+			if !bytes.Equal(fastBuf.Bytes(), streamBuf.Bytes()) {
+				t.Fatalf("wire mismatch: fast len=%d stream len=%d", fastBuf.Len(), streamBuf.Len())
+			}
+		})
+	}
+
+	t.Run("preserves existing buffer prefix and unread offset", func(t *testing.T) {
+		var (
+			buf bytes.Buffer
+			enc = NewEncoder(&buf)
+			err error
+		)
+
+		buf.WriteString("discard-me")
+		_ = buf.Next(len("discard-me"))
+		buf.WriteString("prefix:")
+		if err = enc.Encode(&boundaryInt64); err != nil {
+			t.Fatal(err)
+		}
+
+		var (
+			streamBuf bytes.Buffer
+			streamDst = &hotPathStreamWriter{buffer: &streamBuf}
+		)
+
+		streamBuf.WriteString("prefix:")
+		if err = NewEncoder(streamDst).Encode(&boundaryInt64); err != nil {
+			t.Fatal(err)
+		}
+
+		if !bytes.Equal(buf.Bytes(), streamBuf.Bytes()) {
+			t.Fatalf("prefixed buffer wire mismatch: got %x want %x", buf.Bytes(), streamBuf.Bytes())
+		}
+	})
+
+	t.Run("pointer slice depth parity inside []any", func(t *testing.T) {
+		var (
+			nonEmpty = []int64{1}
+			empty    = []int64{}
+			nilPtr   *[]int64
+			cases    = []struct {
+				name    string
+				fast    any
+				generic any
+				wantErr error
+			}{
+				{
+					name:    "levels 126 non-empty *[]int64",
+					fast:    buildSafetyAnySlice(126, &nonEmpty),
+					generic: buildSafetyMyAnySlice(126, &nonEmpty),
+				},
+				{
+					name:    "levels 127 non-empty *[]int64",
+					fast:    buildSafetyAnySlice(127, &nonEmpty),
+					generic: buildSafetyMyAnySlice(127, &nonEmpty),
+					wantErr: ErrLimitExceeded,
+				},
+				{
+					name:    "levels 127 empty *[]int64",
+					fast:    buildSafetyAnySlice(127, &empty),
+					generic: buildSafetyMyAnySlice(127, &empty),
+				},
+				{
+					name:    "levels 127 nil *[]int64",
+					fast:    buildSafetyAnySlice(127, nilPtr),
+					generic: buildSafetyMyAnySlice(127, nilPtr),
+				},
+				{
+					name:    "levels 128 empty *[]int64",
+					fast:    buildSafetyAnySlice(128, &empty),
+					generic: buildSafetyMyAnySlice(128, &empty),
+					wantErr: ErrLimitExceeded,
+				},
+			}
+		)
+
+		for _, tt := range cases {
+			t.Run(tt.name, func(t *testing.T) {
+				var (
+					fastBuf    bytes.Buffer
+					genericBuf bytes.Buffer
+					fastErr    = NewEncoder(&fastBuf).Encode(tt.fast)
+					genericErr = NewEncoder(&genericBuf).Encode(tt.generic)
+				)
+
+				if fastErr != tt.wantErr || genericErr != tt.wantErr {
+					t.Fatalf("Encode fast=%v generic=%v, want %v", fastErr, genericErr, tt.wantErr)
+				}
+
+				if tt.wantErr == nil && !bytes.Equal(fastBuf.Bytes(), genericBuf.Bytes()) {
+					t.Fatalf("wire mismatch: fast=%x generic=%x", fastBuf.Bytes(), genericBuf.Bytes())
+				}
+			})
+		}
+	})
+
+	t.Run("struct size ceilings", func(t *testing.T) {
+		var (
+			writerSize      = reflect.TypeFor[Writer]().Size()
+			writerStateSize = reflect.TypeFor[writerState]().Size()
+			readerSize      = reflect.TypeFor[Reader]().Size()
+			readerStateSize = reflect.TypeFor[readerState]().Size()
+		)
+
+		if writerSize > 8 {
+			t.Fatalf("Writer size = %d, want <= 8", writerSize)
+		}
+
+		if writerStateSize > 80 {
+			t.Fatalf("writerState size = %d, want <= 80", writerStateSize)
+		}
+
+		if readerSize > 8 {
+			t.Fatalf("Reader size = %d, want <= 8", readerSize)
+		}
+
+		if readerStateSize > 112 {
+			t.Fatalf("readerState size = %d, want <= 112", readerStateSize)
 		}
 	})
 }
