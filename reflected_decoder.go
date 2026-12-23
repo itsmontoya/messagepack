@@ -2533,6 +2533,15 @@ func (d *reflectedDecoder) decodeMapStringAnyGeneric(dst *map[string]any, depth 
 		decoded = make(map[string]any, d.mapPreallocCap(count))
 	}
 
+	if count > 1 && depth+1 < maximumReflectionDepth && d.reader.canBatchGeneric() {
+		if err = d.decodeMapStringAnyGenericBatched(decoded, count, depth); err != nil {
+			return err
+		}
+
+		*dst = decoded
+		return nil
+	}
+
 	for index := uint32(0); index < count; index++ {
 		if err = d.visit(depth + 1); err != nil {
 			return err
@@ -2554,6 +2563,392 @@ func (d *reflectedDecoder) decodeMapStringAnyGeneric(dst *map[string]any, depth 
 		decoded[k] = v
 	}
 	*dst = decoded
+	return nil
+}
+
+func (d *reflectedDecoder) decodeMapStringAnyGenericBatched(decoded map[string]any, count uint32, depth int) (err error) {
+	var (
+		s               = d.reader.state
+		maxPayload      = s.limits.MaxPayloadBytes
+		canFastLeaf     = depth+2 < maximumReflectionDepth
+		remainingVisits = d.remainingVisits
+		slabBuf         = d.reader.payloadBuffer(stringMapSlabSize)
+		keyEnds         [stringMapSlabBatch]uint16
+		valEnds         [stringMapSlabBatch]uint16
+		values          [stringMapSlabBatch]any
+		used            int
+		pending         int
+		nextTag         byte
+		hasTag          bool
+	)
+
+	for index := uint32(0); index < count; index++ {
+		if remainingVisits == 0 {
+			d.remainingVisits = 0
+			return d.reader.fail(ErrLimitExceeded)
+		}
+
+		remainingVisits--
+		if pending == len(keyEnds) {
+			flushStringMapAnySlab(decoded, slabBuf[:used], keyEnds[:pending], valEnds[:pending], values[:pending], pending)
+			clear(values[:pending])
+			used = 0
+			pending = 0
+		}
+
+		var (
+			keyTag        byte
+			valTag        byte
+			outlierKey    string
+			hasOutlierKey bool
+			keyStart      int
+			keyEnd        int
+			keyLen        uint64
+		)
+
+		if hasTag {
+			keyTag = nextTag
+			hasTag = false
+		} else {
+			if err = d.reader.readStreamBytes("decode string", s.scratch[:1], false); err != nil {
+				d.remainingVisits = remainingVisits
+				return err
+			}
+
+			keyTag = s.scratch[0]
+		}
+
+		if keyTag >= 0xa0 && keyTag <= 0xbf {
+			keyLen = uint64(keyTag & 0x1f)
+			if keyLen > maxPayload {
+				d.remainingVisits = remainingVisits
+				return d.reader.fail(ErrLimitExceeded)
+			}
+		} else if keyLen, err = d.reader.readStringHeaderGeneric(keyTag, maxPayload); err != nil {
+			d.remainingVisits = remainingVisits
+			return err
+		}
+
+		if keyLen > stringSlabMaxItem {
+			var buf = make([]byte, int(keyLen))
+			if err = d.reader.readStreamBytes("decode string", buf, true); err != nil {
+				d.remainingVisits = remainingVisits
+				return err
+			}
+
+			outlierKey = string(buf)
+			hasOutlierKey = true
+		} else {
+			var keySize = int(keyLen)
+			if used+keySize+1 > len(slabBuf) {
+				flushStringMapAnySlab(decoded, slabBuf[:used], keyEnds[:pending], valEnds[:pending], values[:pending], pending)
+				clear(values[:pending])
+				used = 0
+				pending = 0
+			}
+
+			keyStart = used
+			if valTag, err = d.reader.readStreamBytesWithNextTag("decode string", slabBuf[used:used+keySize+1], keySize); err != nil {
+				d.remainingVisits = remainingVisits
+				return err
+			}
+
+			used += keySize
+			keyEnd = used
+		}
+
+		if hasOutlierKey {
+			if pending > 0 {
+				flushStringMapAnySlab(decoded, slabBuf[:used], keyEnds[:pending], valEnds[:pending], values[:pending], pending)
+				clear(values[:pending])
+				used = 0
+				pending = 0
+			}
+
+			d.remainingVisits = remainingVisits
+			var v any
+			if v, err = d.decodeAny(depth + 1); err != nil {
+				return err
+			}
+
+			remainingVisits = d.remainingVisits
+			decoded[outlierKey] = v
+			slabBuf = d.reader.payloadBuffer(stringMapSlabSize)
+			continue
+		}
+
+		var extra int
+		if index+1 < count {
+			extra = 1
+		}
+
+		if valTag == 0xc0 {
+			if remainingVisits > 0 {
+				remainingVisits--
+				keyEnds[pending] = uint16(keyEnd)
+				valEnds[pending] = uint16(used)
+				values[pending] = nil
+				pending++
+				continue
+			}
+		} else if canFastLeaf && remainingVisits >= 2 {
+			var (
+				v         any
+				leafFast  bool
+				strLength int
+				isStr     bool
+			)
+
+			if valTag <= 0x7f {
+				v = uint8AnyValues[valTag]
+				leafFast = true
+			} else if valTag >= 0xe0 {
+				v = negativeFixintAnyValues[valTag-0xe0]
+				leafFast = true
+			} else if valTag == 0xc2 || valTag == 0xc3 {
+				v = boolAnyValues[valTag-0xc2]
+				leafFast = true
+			} else if valTag >= 0xa0 && valTag <= 0xbf {
+				strLength = int(valTag & 0x1f)
+				if uint64(strLength) > maxPayload {
+					d.remainingVisits = remainingVisits - 1
+					return d.reader.fail(ErrLimitExceeded)
+				}
+
+				isStr = true
+			} else {
+				switch valTag {
+				case 0xcc:
+					if err = d.reader.readStreamBytes("decode uint64", s.scratch[:1+extra], true); err != nil {
+						d.remainingVisits = remainingVisits - 1
+						return err
+					}
+
+					v = uint8AnyValues[s.scratch[0]]
+					if extra == 1 {
+						nextTag = s.scratch[1]
+						hasTag = true
+					}
+
+					leafFast = true
+				case 0xcd:
+					if err = d.reader.readStreamBytes("decode uint64", s.scratch[:2+extra], true); err != nil {
+						d.remainingVisits = remainingVisits - 1
+						return err
+					}
+
+					var unsigned = uint64(binary.BigEndian.Uint16(s.scratch[:2]))
+					if unsigned <= 0xff {
+						v = uint8AnyValues[unsigned]
+					} else {
+						v = unsigned
+					}
+
+					if extra == 1 {
+						nextTag = s.scratch[2]
+						hasTag = true
+					}
+
+					leafFast = true
+				case 0xce:
+					if err = d.reader.readStreamBytes("decode uint64", s.scratch[:4+extra], true); err != nil {
+						d.remainingVisits = remainingVisits - 1
+						return err
+					}
+
+					v = uint64(binary.BigEndian.Uint32(s.scratch[:4]))
+					if extra == 1 {
+						nextTag = s.scratch[4]
+						hasTag = true
+					}
+
+					leafFast = true
+				case 0xcf:
+					if err = d.reader.readStreamBytes("decode uint64", s.scratch[:8+extra], true); err != nil {
+						d.remainingVisits = remainingVisits - 1
+						return err
+					}
+
+					v = binary.BigEndian.Uint64(s.scratch[:8])
+					if extra == 1 {
+						nextTag = s.scratch[8]
+						hasTag = true
+					}
+
+					leafFast = true
+				case 0xd0:
+					if err = d.reader.readStreamBytes("decode int64", s.scratch[:1+extra], true); err != nil {
+						d.remainingVisits = remainingVisits - 1
+						return err
+					}
+
+					v = int64(int8(s.scratch[0]))
+					if extra == 1 {
+						nextTag = s.scratch[1]
+						hasTag = true
+					}
+
+					leafFast = true
+				case 0xd1:
+					if err = d.reader.readStreamBytes("decode int64", s.scratch[:2+extra], true); err != nil {
+						d.remainingVisits = remainingVisits - 1
+						return err
+					}
+
+					v = int64(int16(binary.BigEndian.Uint16(s.scratch[:2])))
+					if extra == 1 {
+						nextTag = s.scratch[2]
+						hasTag = true
+					}
+
+					leafFast = true
+				case 0xd2:
+					if err = d.reader.readStreamBytes("decode int64", s.scratch[:4+extra], true); err != nil {
+						d.remainingVisits = remainingVisits - 1
+						return err
+					}
+
+					v = int64(int32(binary.BigEndian.Uint32(s.scratch[:4])))
+					if extra == 1 {
+						nextTag = s.scratch[4]
+						hasTag = true
+					}
+
+					leafFast = true
+				case 0xd3:
+					if err = d.reader.readStreamBytes("decode int64", s.scratch[:8+extra], true); err != nil {
+						d.remainingVisits = remainingVisits - 1
+						return err
+					}
+
+					v = int64(binary.BigEndian.Uint64(s.scratch[:8]))
+					if extra == 1 {
+						nextTag = s.scratch[8]
+						hasTag = true
+					}
+
+					leafFast = true
+				case 0xca:
+					if err = d.reader.readStreamBytes("decode float32", s.scratch[:4+extra], true); err != nil {
+						d.remainingVisits = remainingVisits - 1
+						return err
+					}
+
+					v = math.Float32frombits(binary.BigEndian.Uint32(s.scratch[:4]))
+					if extra == 1 {
+						nextTag = s.scratch[4]
+						hasTag = true
+					}
+
+					leafFast = true
+				case 0xcb:
+					if err = d.reader.readStreamBytes("decode float64", s.scratch[:8+extra], true); err != nil {
+						d.remainingVisits = remainingVisits - 1
+						return err
+					}
+
+					v = math.Float64frombits(binary.BigEndian.Uint64(s.scratch[:8]))
+					if extra == 1 {
+						nextTag = s.scratch[8]
+						hasTag = true
+					}
+
+					leafFast = true
+				case 0xd9:
+					if err = d.reader.readStreamBytes("decode string", s.scratch[:1], true); err != nil {
+						d.remainingVisits = remainingVisits - 1
+						return err
+					}
+
+					strLength = int(s.scratch[0])
+					if uint64(strLength) > maxPayload {
+						d.remainingVisits = remainingVisits - 1
+						return d.reader.fail(ErrLimitExceeded)
+					}
+
+					isStr = true
+				}
+			}
+
+			if leafFast {
+				remainingVisits -= 2
+				keyEnds[pending] = uint16(keyEnd)
+				valEnds[pending] = uint16(used)
+				values[pending] = v
+				pending++
+				continue
+			}
+
+			if isStr {
+				remainingVisits -= 2
+				if strLength == 0 {
+					keyEnds[pending] = uint16(keyEnd)
+					valEnds[pending] = uint16(used)
+					values[pending] = emptyStringAny
+					pending++
+					continue
+				}
+
+				if used+strLength+extra > len(slabBuf) {
+					flushStringMapAnySlab(decoded, slabBuf[:keyStart], keyEnds[:pending], valEnds[:pending], values[:pending], pending)
+					clear(values[:pending])
+					var keySize = keyEnd - keyStart
+					if keySize > 0 {
+						copy(slabBuf[:keySize], slabBuf[keyStart:keyEnd])
+					}
+
+					keyStart = 0
+					keyEnd = keySize
+					used = keySize
+					pending = 0
+					if used+strLength+extra > len(slabBuf) {
+						extra = 0
+					}
+				}
+
+				if err = d.reader.readStreamBytes("decode string", slabBuf[used:used+strLength+extra], true); err != nil {
+					d.remainingVisits = remainingVisits
+					return err
+				}
+
+				used += strLength
+				if extra == 1 {
+					nextTag = slabBuf[used]
+					hasTag = true
+				}
+
+				keyEnds[pending] = uint16(keyEnd)
+				valEnds[pending] = uint16(used)
+				pending++
+				continue
+			}
+		}
+
+		var k = flushStringMapAnySlabWithKey(decoded, slabBuf[:keyEnd], keyEnds[:pending], valEnds[:pending], values[:pending], pending, keyStart)
+		if pending > 0 {
+			clear(values[:pending])
+		}
+
+		used = 0
+		pending = 0
+		hasTag = false
+		s.tag = valTag
+		s.hasTag = true
+		d.remainingVisits = remainingVisits
+		var v any
+		if v, err = d.decodeAny(depth + 1); err != nil {
+			return err
+		}
+
+		remainingVisits = d.remainingVisits
+		decoded[k] = v
+		slabBuf = d.reader.payloadBuffer(stringMapSlabSize)
+	}
+	if pending > 0 {
+		flushStringMapAnySlab(decoded, slabBuf[:used], keyEnds[:pending], valEnds[:pending], values[:pending], pending)
+	}
+
+	d.remainingVisits = remainingVisits
 	return nil
 }
 
