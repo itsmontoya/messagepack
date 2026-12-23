@@ -228,6 +228,10 @@ func (p *reflectionPlan) initializePrefixes() {
 			var raw [8]byte
 			copy(raw[:], encoded)
 			p.fields[index].prefix8 = binary.LittleEndian.Uint64(raw[:])
+			if len(encoded) > 0 {
+				p.fields[index].prefixMask = ^uint64(0) >> ((8 - len(encoded)) * 8)
+				p.fields[index].prefixLen = uint8(len(encoded))
+			}
 		}
 
 		if len(encoded) > stageMaxSize-16 {

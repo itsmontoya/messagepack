@@ -4299,10 +4299,11 @@ func (d *reflectedDecoder) decodeStructBuffer(value reflect.Value, fields []refl
 
 func (d *reflectedDecoder) decodeStructBufferCursor(value reflect.Value, fields []reflectionField, fieldsByName map[string]int, depth int, bb *bytes.Buffer, raw []byte, pos int) (nextRaw []byte, nextPos int, err error) {
 	var (
-		count      uint32
-		step       int
-		ok         bool
-		maxPayload = d.reader.state.limits.MaxPayloadBytes
+		count        uint32
+		step         int
+		ok           bool
+		maxPayload   = d.reader.state.limits.MaxPayloadBytes
+		checkPrefix8 = maxPayload >= 7
 	)
 
 	if count, step, ok = decodeMapHeaderFast(raw[pos:]); ok {
@@ -4335,24 +4336,34 @@ func (d *reflectedDecoder) decodeStructBufferCursor(value reflect.Value, fields 
 		}
 
 		d.remainingVisits--
-		var name []byte
-		if name, step, ok = decodeFixstrBytesFast(raw[pos:], maxPayload); ok {
-			pos += step
-		} else {
-			_ = bb.Next(pos)
-			if name, err = d.reader.readStringPayload(); err != nil {
-				return nil, 0, err
+		var field *reflectionField
+		if checkPrefix8 && int(index) < len(fields) {
+			var candidate = &fields[index]
+			if candidate.prefixMask != 0 && len(raw)-pos >= 8 && (binary.LittleEndian.Uint64(raw[pos:])&candidate.prefixMask) == candidate.prefix8 {
+				field = candidate
+				pos += int(candidate.prefixLen)
 			}
-
-			raw = bb.Bytes()
-			pos = 0
 		}
 
-		var field *reflectionField
-		if int(index) < len(fields) && string(name) == fields[index].name {
-			field = &fields[index]
-		} else if fieldIndex, found := fieldsByName[string(name)]; found {
-			field = &fields[fieldIndex]
+		if field == nil {
+			var name []byte
+			if name, step, ok = decodeFixstrBytesFast(raw[pos:], maxPayload); ok {
+				pos += step
+			} else {
+				_ = bb.Next(pos)
+				if name, err = d.reader.readStringPayload(); err != nil {
+					return nil, 0, err
+				}
+
+				raw = bb.Bytes()
+				pos = 0
+			}
+
+			if int(index) < len(fields) && string(name) == fields[index].name {
+				field = &fields[index]
+			} else if fieldIndex, found := fieldsByName[string(name)]; found {
+				field = &fields[fieldIndex]
+			}
 		}
 
 		if field == nil {
@@ -4570,6 +4581,7 @@ func (d *reflectedDecoder) decodeStructBufferCursor(value reflect.Value, fields 
 			}
 
 			maxPayload = s.limits.MaxPayloadBytes
+			checkPrefix8 = maxPayload >= 7
 			continue
 		}
 
@@ -4604,6 +4616,7 @@ func (d *reflectedDecoder) decodeStructBufferCursor(value reflect.Value, fields 
 		}
 
 		maxPayload = s.limits.MaxPayloadBytes
+		checkPrefix8 = maxPayload >= 7
 		raw = bb.Bytes()
 		pos = 0
 	}
@@ -4758,10 +4771,11 @@ func (d *reflectedDecoder) decodeStructReader(value reflect.Value, fields []refl
 
 func (d *reflectedDecoder) decodeStructReaderCursor(value reflect.Value, fields []reflectionField, fieldsByName map[string]int, depth int, br *bytes.Reader, buf *[256]byte, pos int, n int) (nextPos int, nextN int, err error) {
 	var (
-		count      uint32
-		step       int
-		ok         bool
-		maxPayload = d.reader.state.limits.MaxPayloadBytes
+		count        uint32
+		step         int
+		ok           bool
+		maxPayload   = d.reader.state.limits.MaxPayloadBytes
+		checkPrefix8 = maxPayload >= 7
 	)
 
 	if n-pos < 5 && br.Len() > 0 {
@@ -4801,23 +4815,33 @@ func (d *reflectedDecoder) decodeStructReaderCursor(value reflect.Value, fields 
 			pos, n = refillReaderBuf(br, buf, pos, n)
 		}
 
-		var name []byte
-		if name, step, ok = decodeFixstrBytesFast(buf[pos:n], maxPayload); ok {
-			pos += step
-		} else {
-			rewindReaderBuf(br, pos, n)
-			pos = 0
-			n = 0
-			if name, err = d.reader.readStringPayload(); err != nil {
-				return 0, 0, err
+		var field *reflectionField
+		if checkPrefix8 && int(index) < len(fields) {
+			var candidate = &fields[index]
+			if candidate.prefixMask != 0 && n-pos >= 8 && (binary.LittleEndian.Uint64(buf[pos:n])&candidate.prefixMask) == candidate.prefix8 {
+				field = candidate
+				pos += int(candidate.prefixLen)
 			}
 		}
 
-		var field *reflectionField
-		if int(index) < len(fields) && string(name) == fields[index].name {
-			field = &fields[index]
-		} else if fieldIndex, found := fieldsByName[string(name)]; found {
-			field = &fields[fieldIndex]
+		if field == nil {
+			var name []byte
+			if name, step, ok = decodeFixstrBytesFast(buf[pos:n], maxPayload); ok {
+				pos += step
+			} else {
+				rewindReaderBuf(br, pos, n)
+				pos = 0
+				n = 0
+				if name, err = d.reader.readStringPayload(); err != nil {
+					return 0, 0, err
+				}
+			}
+
+			if int(index) < len(fields) && string(name) == fields[index].name {
+				field = &fields[index]
+			} else if fieldIndex, found := fieldsByName[string(name)]; found {
+				field = &fields[fieldIndex]
+			}
 		}
 
 		if field == nil {
@@ -5039,6 +5063,7 @@ func (d *reflectedDecoder) decodeStructReaderCursor(value reflect.Value, fields 
 			}
 
 			maxPayload = s.limits.MaxPayloadBytes
+			checkPrefix8 = maxPayload >= 7
 			continue
 		}
 
@@ -5075,6 +5100,7 @@ func (d *reflectedDecoder) decodeStructReaderCursor(value reflect.Value, fields 
 		}
 
 		maxPayload = s.limits.MaxPayloadBytes
+		checkPrefix8 = maxPayload >= 7
 	}
 	return pos, n, nil
 }
