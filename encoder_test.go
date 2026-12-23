@@ -1339,3 +1339,1033 @@ func TestEncoderCoverageEdges(t *testing.T) {
 		}
 	})
 }
+
+type resetDuringEncodeHook struct {
+	fn func(w Writer) error
+}
+
+func (h resetDuringEncodeHook) EncodeMessagePack(w Writer) error {
+	return h.fn(w)
+}
+
+func TestEncoderCoverageEdgesSweep(t *testing.T) {
+	var boom = errors.New("sweep encode boom")
+
+	t.Run("depth limits and invalid indirect", func(t *testing.T) {
+		var (
+			ss   = []string{"a"}
+			si   = []int{1}
+			si6  = []int64{1}
+			su6  = []uint64{1}
+			sf6  = []float64{1.0}
+			sb   = []bool{true}
+			mss  = map[string]string{"a": "b"}
+			msi  = map[string]int{"a": 1}
+			msi6 = map[string]int64{"a": 1}
+			msu6 = map[string]uint64{"a": 1}
+			msf6 = map[string]float64{"a": 1}
+			msb  = map[string]bool{"a": true}
+			msa  = map[string]any{"a": 1}
+			maa  = map[any]any{"a": 1}
+			buf  bytes.Buffer
+		)
+
+		// Direct reflectedEncoder call hits exact depth == maximumReflectionDepth guards.
+		var re = reflectedEncoder{writer: *NewWriter(&buf)}
+		if err := re.encodeAny("x", maximumReflectionDepth); !errors.Is(err, ErrLimitExceeded) {
+			t.Fatalf("encodeAny at max depth = %v", err)
+		}
+
+		if err := re.encode(reflect.ValueOf("x"), maximumReflectionDepth); !errors.Is(err, ErrLimitExceeded) {
+			t.Fatalf("encode at max depth = %v", err)
+		}
+
+		buf.Reset()
+		re = reflectedEncoder{writer: *NewWriter(&buf)}
+		if err := re.encodePlanned(reflect.ValueOf("x"), loadReflectionPlan(reflect.TypeFor[string]()), maximumReflectionDepth); !errors.Is(err, ErrLimitExceeded) {
+			t.Fatalf("encodePlanned at max depth = %v", err)
+		}
+
+		buf.Reset()
+		re = reflectedEncoder{writer: *NewWriter(&buf)}
+		if err := re.encode(reflect.Value{}, 0); err != nil {
+			t.Fatalf("encode invalid = %v", err)
+		}
+
+		// Failing staged flush before Encodee at depth+1 == maximumReflectionDepth and normal depth.
+		var makeStaged = func() reflectedEncoder {
+			var (
+				dst = &coverageStringWriter{failCall: 1, err: boom}
+				e   = reflectedEncoder{writer: *NewWriter(dst)}
+				sb  = bytes.NewBuffer(make([]byte, 0, stageMaxSize))
+			)
+
+			sb.Write(make([]byte, 16))
+			e.writer.state.bufferWriter = sb
+			return e
+		}
+
+		re = makeStaged()
+		var hook = resetDuringEncodeHook{fn: func(w Writer) error { return w.EncodeNil() }}
+		if err := re.encodeAny(hook, maximumReflectionDepth-1); !errors.Is(err, boom) {
+			t.Fatalf("encodeAny hook at max-1 flush err = %v", err)
+		}
+
+		re = makeStaged()
+		if err := re.encodeAny(hook, 0); !errors.Is(err, boom) {
+			t.Fatalf("encodeAny hook flush err = %v", err)
+		}
+
+		// Pointer-to-container arms at depth == maximumReflectionDepth-2 (after depth++ hits depth+1 == max).
+		for _, leaf := range []any{
+			&ss, &si, &si6, &su6, &sf6, &sb,
+			&mss, &msi, &msi6, &msu6, &msf6, &msb, &msa,
+		} {
+			buf.Reset()
+			re = reflectedEncoder{writer: *NewWriter(&buf)}
+			if err := re.encodeAny(leaf, maximumReflectionDepth-2); !errors.Is(err, ErrLimitExceeded) {
+				t.Fatalf("encodeAny(%T) at max-2 = %v", leaf, err)
+			}
+		}
+
+		// encodeStruct & encodeStructBufferInto at depth+1 == maximumReflectionDepth.
+		type oneField struct{ A int }
+		buf.Reset()
+		re = reflectedEncoder{writer: *NewWriter(&buf)}
+		var val = oneField{A: 1}
+		if err := re.encodeStruct(reflect.ValueOf(val), loadReflectionPlan(reflect.TypeOf(val)).fields, []byte{0x81}, maximumReflectionDepth-1); !errors.Is(err, ErrLimitExceeded) {
+			t.Fatalf("encodeStruct at max-1 = %v", err)
+		}
+
+		buf.Reset()
+		re = reflectedEncoder{writer: *NewWriter(&buf)}
+		if err := re.encodeStructBuffer(&buf, loadReflectionPlan(reflect.TypeOf(val)), reflect.ValueOf(val), maximumReflectionDepth-1); !errors.Is(err, ErrLimitExceeded) {
+			t.Fatalf("encodeStructBuffer at max-1 = %v", err)
+		}
+
+		// Nested struct hitting depth+1 == maximumReflectionDepth with pos > 0.
+		type nestedLimit struct {
+			A int
+			B oneField
+		}
+
+		var nl = nestedLimit{A: 1, B: oneField{A: 2}}
+		buf.Reset()
+		re = reflectedEncoder{writer: *NewWriter(&buf)}
+		if _, _, _, err := re.encodeStructBufferInto(&buf, buf.AvailableBuffer()[:cap(buf.AvailableBuffer())], 0, loadReflectionPlan(reflect.TypeOf(nl)), reflect.ValueOf(nl), maximumReflectionDepth-2); !errors.Is(err, ErrLimitExceeded) {
+			t.Fatalf("nested encodeStructBufferInto depth err = %v", err)
+		}
+
+		// encodeStructPlan with synthetic encodeErr.
+		var errPlan = &reflectionPlan{encodeErr: boom}
+		buf.Reset()
+		re = reflectedEncoder{writer: *NewWriter(&buf)}
+		if err := re.encodeStructPlan(errPlan, reflect.ValueOf(val), 0); !errors.Is(err, boom) {
+			t.Fatalf("encodeStructPlan encodeErr = %v", err)
+		}
+
+		buf.Reset()
+		re = reflectedEncoder{writer: *NewWriter(&buf)}
+		var initialDst = make([]byte, 16)
+		if _, _, _, err := re.encodeStructBufferInto(&buf, initialDst, 2, errPlan, reflect.ValueOf(val), 0); !errors.Is(err, boom) {
+			t.Fatalf("encodeStructBufferInto encodeErr = %v", err)
+		}
+
+		// encodeStructPlan with empty struct.
+		type emptyStruct struct{}
+		buf.Reset()
+		re = reflectedEncoder{writer: *NewWriter(&buf)}
+		if err := re.encodeStruct(reflect.ValueOf(emptyStruct{}), nil, []byte{0x80}, 0); err != nil {
+			t.Fatalf("encodeStruct empty = %v", err)
+		}
+
+		// encodePlanned non-addressable slices hit encodeArray fallback.
+		buf.Reset()
+		re = reflectedEncoder{writer: *NewWriter(&buf)}
+		if err := re.encodePlanned(reflect.ValueOf(sb), loadReflectionPlan(reflect.TypeOf(sb)), 0); err != nil {
+			t.Fatalf("encodePlanned non-addr []bool = %v", err)
+		}
+
+		buf.Reset()
+		re = reflectedEncoder{writer: *NewWriter(&buf)}
+		if err := re.encodePlanned(reflect.ValueOf([]any{1}), loadReflectionPlan(reflect.TypeFor[[]any]()), 0); err != nil {
+			t.Fatalf("encodePlanned non-addr []any = %v", err)
+		}
+
+		// Non-addressable float32 through encodeFloat32.
+		buf.Reset()
+		re = reflectedEncoder{writer: *NewWriter(&buf)}
+		if err := re.encodeFloat32(nil, reflect.ValueOf(float32(1.5)), 0); err != nil {
+			t.Fatalf("encodeFloat32 non-addr = %v", err)
+		}
+
+		// Addressable pointer-receiver hook flush error on staged writer.
+		re = makeStaged()
+		var addrHook = ptrBoolEncodee(true)
+		if err := re.encodePlanned(reflect.ValueOf(&addrHook).Elem(), loadReflectionPlan(reflect.TypeOf(addrHook)), 0); !errors.Is(err, boom) {
+			t.Fatalf("encodePlanned addr hook flush err = %v", err)
+		}
+
+		// Nil map via encodeMap and empty map via encodeMap.
+		var nilMap map[int]string
+		buf.Reset()
+		if err := NewEncoder(&buf).Encode(nilMap); err != nil {
+			t.Fatalf("Encode(nil map) = %v", err)
+		}
+
+		buf.Reset()
+		if err := NewEncoder(&buf).Encode(map[int]string{}); err != nil {
+			t.Fatalf("Encode(empty map) = %v", err)
+		}
+
+		// Failing header/item writes for encode{Slice,Map}Header and concrete slice/map encoders.
+		for _, v := range []any{
+			[]string{"a", "b"},
+			[]int{1, 2},
+			[]int64{1, 2},
+			[]uint64{1, 2},
+			[]float64{1.5, 2.5},
+			[]bool{true, false},
+			[]any{1, 2},
+			[2]int{1, 2},
+			map[int]string{1: "a"},
+			map[string]string{"a": "b"},
+			map[string]int{"a": 1},
+			map[string]int64{"a": 1},
+			map[string]uint64{"a": 1},
+			map[string]float64{"a": 1.5},
+			map[string]bool{"a": true},
+			map[any]any{1: 2},
+		} {
+			for failCall := 1; failCall <= 5; failCall++ {
+				var dst = &coverageStringWriter{failCall: failCall, err: boom}
+				var enc = NewEncoder(dst)
+				_ = enc.Encode(v)
+				// Call non-buffered helpers directly to guarantee header/item error paths fire.
+				var re2 = reflectedEncoder{writer: *NewWriter(&coverageStringWriter{failCall: failCall, err: boom})}
+				switch tv := v.(type) {
+				case []string:
+					_ = re2.encodeStringSlice(tv, 0)
+				case []int:
+					_ = re2.encodeIntSlice(tv, 0)
+				case []int64:
+					_ = re2.encodeInt64Slice(tv, 0)
+				case []uint64:
+					_ = re2.encodeUint64Slice(tv, 0)
+				case []float64:
+					_ = re2.encodeFloat64Slice(tv, 0)
+				case []bool:
+					_ = re2.encodeBoolSlice(tv, 0)
+				case []any:
+					_ = re2.encodeAnySlice(tv, 0)
+				case [2]int:
+					_ = re2.encodeArray(loadReflectionPlan(reflect.TypeOf(tv)), reflect.ValueOf(tv), 0)
+				case map[int]string:
+					_ = re2.encodeMap(loadReflectionPlan(reflect.TypeOf(tv)), reflect.ValueOf(tv), 0)
+				case map[string]string:
+					_ = re2.encodeMapStringString(tv, 0)
+				case map[string]int:
+					_ = re2.encodeMapStringInt(tv, 0)
+				case map[string]int64:
+					_ = re2.encodeMapStringInt64(tv, 0)
+				case map[string]uint64:
+					_ = re2.encodeMapStringUint64(tv, 0)
+				case map[string]float64:
+					_ = re2.encodeMapStringFloat64(tv, 0)
+				case map[string]bool:
+					_ = re2.encodeMapStringBool(tv, 0)
+				case map[any]any:
+					_ = re2.encodeMapAnyAny(tv, 0)
+				}
+			}
+		}
+
+		// Force encodeStringSlice/encodeIntSlice/etc. header error via max depth.
+		for _, fn := range []func(*reflectedEncoder) error{
+			func(e *reflectedEncoder) error { return e.encodeStringSlice([]string{"a"}, maximumReflectionDepth-1) },
+			func(e *reflectedEncoder) error { return e.encodeIntSlice([]int{1}, maximumReflectionDepth-1) },
+			func(e *reflectedEncoder) error { return e.encodeInt64Slice([]int64{1}, maximumReflectionDepth-1) },
+			func(e *reflectedEncoder) error { return e.encodeUint64Slice([]uint64{1}, maximumReflectionDepth-1) },
+			func(e *reflectedEncoder) error { return e.encodeFloat64Slice([]float64{1}, maximumReflectionDepth-1) },
+			func(e *reflectedEncoder) error { return e.encodeBoolSlice([]bool{true}, maximumReflectionDepth-1) },
+			func(e *reflectedEncoder) error { return e.encodeAnySlice([]any{1}, maximumReflectionDepth-1) },
+			func(e *reflectedEncoder) error { return e.encodeMapStringString(mss, maximumReflectionDepth-1) },
+			func(e *reflectedEncoder) error { return e.encodeMapStringInt(msi, maximumReflectionDepth-1) },
+			func(e *reflectedEncoder) error { return e.encodeMapStringInt64(msi6, maximumReflectionDepth-1) },
+			func(e *reflectedEncoder) error { return e.encodeMapStringUint64(msu6, maximumReflectionDepth-1) },
+			func(e *reflectedEncoder) error { return e.encodeMapStringFloat64(msf6, maximumReflectionDepth-1) },
+			func(e *reflectedEncoder) error { return e.encodeMapStringBool(msb, maximumReflectionDepth-1) },
+			func(e *reflectedEncoder) error { return e.encodeMapStringAny(msa, maximumReflectionDepth-1) },
+			func(e *reflectedEncoder) error { return e.encodeMapAnyAny(maa, maximumReflectionDepth-1) },
+		} {
+			buf.Reset()
+			re = reflectedEncoder{writer: *NewWriter(&buf)}
+			if err := fn(&re); !errors.Is(err, ErrLimitExceeded) {
+				t.Fatalf("expected ErrLimitExceeded, got %v", err)
+			}
+		}
+
+		// Direct encodeSliceHeader / encodeMapHeader error on failing writer.
+		for _, failFn := range []func(*reflectedEncoder) error{
+			func(e *reflectedEncoder) error { return e.encodeSliceHeader(1, 0, true) },
+			func(e *reflectedEncoder) error { return e.encodeMapHeader(1, 0, true) },
+		} {
+			var dst = &coverageStringWriter{failCall: 1, err: boom}
+			var re2 = reflectedEncoder{writer: *NewWriter(dst)}
+			if err := failFn(&re2); !errors.Is(err, boom) {
+				t.Fatalf("expected %v, got %v", boom, err)
+			}
+		}
+
+		// Direct encodeBufferMapStringAny error on non-leaf and hook resetting/failing writer.
+		var badAny = map[string]any{"bad": make(chan int)}
+		buf.Reset()
+		if err := NewEncoder(&buf).Encode(&badAny); !errors.Is(err, ErrUnsupportedType) {
+			t.Fatalf("encodeBufferMapStringAny unsupported = %v", err)
+		}
+
+		var closeHook = map[string]any{"a": resetDuringEncodeHook{fn: func(w Writer) error {
+			w.state.writer = nil
+			return nil
+		}}}
+		buf.Reset()
+		if err := NewEncoder(&buf).Encode(&closeHook); err != nil {
+			t.Fatalf("encodeBufferMapStringAny nil-writer hook = %v", err)
+		}
+
+		var failHook = map[string]any{"a": resetDuringEncodeHook{fn: func(w Writer) error {
+			w.state.err = boom
+			return nil
+		}}}
+		buf.Reset()
+		if err := NewEncoder(&buf).Encode(&failHook); !errors.Is(err, boom) {
+			t.Fatalf("encodeBufferMapStringAny fail hook = %v", err)
+		}
+
+		// encodeBufferMapStringAny with > batchMapGrowElems and tight buffer boundary flushes.
+		var growAny = make(map[string]any, batchMapGrowElems+16)
+		for index := 0; index < batchMapGrowElems+16; index++ {
+			var k = fmt.Sprintf("key-%03d-%s", index, strings.Repeat("x", (index%5)*11))
+			switch index % 5 {
+			case 0:
+				growAny[k] = nil
+			case 1:
+				growAny[k] = true
+			case 2:
+				growAny[k] = int64(-100000 * index)
+			case 3:
+				growAny[k] = uint64(1 << 40)
+			default:
+				growAny[k] = float64(index) + 0.5
+			}
+		}
+
+		buf.Reset()
+		if err := NewEncoder(&buf).Encode(&growAny); err != nil {
+			t.Fatalf("encodeBufferMapStringAny growAny = %v", err)
+		}
+
+		// Direct encodeBufferMapStringAny error on non-leaf after writer detached (buf == nil).
+		var badAfterDetach = map[string]any{
+			"a": resetDuringEncodeHook{fn: func(w Writer) error {
+				w.state.writer = nil
+				return nil
+			}},
+			"b": make(chan int),
+		}
+		buf.Reset()
+		_ = NewEncoder(&buf).Encode(&badAfterDetach)
+
+		// Force exact tight buffer remaining space before bool/int64/uint64 values in map[string]any.
+		for _, val := range []any{nil, true, int64(-1 << 40), uint64(1 << 40), float64(1.5)} {
+			for keyLen := 0; keyLen <= 96; keyLen++ {
+				var (
+					tbf = bytes.NewBuffer(make([]byte, 0, 64))
+					m   = map[string]any{strings.Repeat("k", keyLen): val}
+				)
+
+				if err := NewEncoder(tbf).Encode(&m); err != nil {
+					t.Fatalf("tight map[string]any keyLen=%d val=%T: %v", keyLen, val, err)
+				}
+			}
+		}
+
+		// Multi-entry map[string]any guarantees tight dst right before an int64 value.
+		for keyLen := 1; keyLen <= 64; keyLen++ {
+			var (
+				tbf = bytes.NewBuffer(make([]byte, 0, 96))
+				m   = map[string]any{
+					strings.Repeat("a", 40):       int64(-1 << 40),
+					strings.Repeat("b", keyLen):   int64(-1 << 40),
+					strings.Repeat("c", keyLen+1): uint64(1 << 40),
+				}
+			)
+
+			if err := NewEncoder(tbf).Encode(&m); err != nil {
+				t.Fatalf("tight multi map[string]any keyLen=%d: %v", keyLen, err)
+			}
+		}
+	})
+
+	t.Run("long field name encodeStruct and reentrant encodeStructRemaining", func(t *testing.T) {
+		type innerS struct{ X int }
+		var longName = "F" + strings.Repeat("L", stageMaxSize+8)
+		var dynType = reflect.StructOf([]reflect.StructField{
+			{Name: longName, Type: reflect.TypeFor[int]()},
+			{Name: "U", Type: reflect.TypeFor[uint64]()},
+			{Name: "I", Type: reflect.TypeFor[int64]()},
+			{Name: "S", Type: reflect.TypeFor[string]()},
+			{Name: "B", Type: reflect.TypeFor[bool]()},
+			{Name: "F", Type: reflect.TypeFor[float64]()},
+			{Name: "By", Type: reflect.TypeFor[[]byte]()},
+			{Name: "N", Type: reflect.TypeFor[innerS]()},
+			{Name: "D", Type: reflect.TypeFor[[]int]()},
+		})
+		var dynVal = reflect.New(dynType).Elem()
+		dynVal.Field(0).SetInt(1)
+		dynVal.Field(1).SetUint(2)
+		dynVal.Field(2).SetInt(-3)
+		dynVal.Field(3).SetString("hi")
+		dynVal.Field(4).SetBool(true)
+		dynVal.Field(5).SetFloat(1.5)
+		dynVal.Field(6).SetBytes([]byte("bin"))
+		dynVal.Field(7).Field(0).SetInt(9)
+		dynVal.Field(8).Set(reflect.ValueOf([]int{4, 5}))
+
+		var buf bytes.Buffer
+		if err := NewEncoder(&buf).Encode(dynVal.Addr().Interface()); err != nil {
+			t.Fatalf("dynType long field name encode = %v", err)
+		}
+
+		// Failing generic writer hits encodeStruct prefix and field errors.
+		for failCall := 1; failCall <= 20; failCall++ {
+			var dst = &coverageStringWriter{failCall: failCall, err: boom}
+			_ = NewEncoder(dst).Encode(dynVal.Addr().Interface())
+		}
+
+		// Failing field value inside encodeStruct with a failing hook field.
+		var hookFailStruct = reflect.StructOf([]reflect.StructField{
+			{Name: "F" + strings.Repeat("H", stageMaxSize+8), Type: reflect.TypeFor[int]()},
+			{Name: "H", Type: reflect.TypeFor[resetDuringEncodeHook]()},
+		})
+		var hookFailVal = reflect.New(hookFailStruct).Elem()
+		hookFailVal.Field(1).Set(reflect.ValueOf(resetDuringEncodeHook{fn: func(w Writer) error { return boom }}))
+		var reHook bytes.Buffer
+		if err := NewEncoder(&reHook).Encode(hookFailVal.Addr().Interface()); !errors.Is(err, boom) {
+			t.Fatalf("hookFailStruct err = %v, want %v", err, boom)
+		}
+
+		// Nested struct whose child plan has !fastPrefixes triggers encodeStructBufferInto !fastPrefixes branch.
+		var outerLong = reflect.StructOf([]reflect.StructField{
+			{Name: "A", Type: reflect.TypeFor[int]()},
+			{Name: "Child", Type: dynType},
+		})
+		var outerLongVal = reflect.New(outerLong).Elem()
+		outerLongVal.Field(0).SetInt(1)
+		outerLongVal.Field(1).Field(6).SetBytes([]byte("bin"))
+		buf.Reset()
+		if err := NewEncoder(&buf).Encode(outerLongVal.Addr().Interface()); err != nil {
+			t.Fatalf("outerLong encode = %v", err)
+		}
+
+		for failCall := 1; failCall <= 4; failCall++ {
+			var fdst = &coverageStringWriter{failCall: failCall, err: boom}
+			_ = NewEncoder(fdst).Encode(outerLongVal.Addr().Interface())
+		}
+
+		// Reentrant hook switches writer to generic dst so encodeStructRemaining handles every kind.
+		type reentrantAll struct {
+			H   resetDuringEncodeHook
+			U   uint64
+			I   int64
+			S   string
+			B   bool
+			F   float64
+			By  []byte
+			N   innerS
+			SI  []int
+			SU6 []uint64
+			SF6 []float64
+		}
+
+		var dst = &coverageStringWriter{}
+		var ra = reentrantAll{
+			H: resetDuringEncodeHook{fn: func(w Writer) error {
+				w.Reset(dst)
+				return w.EncodeNil()
+			}},
+			U: 7, I: -8, S: "ok", B: true, F: 2.5, By: []byte("ab"),
+			N: innerS{X: 3}, SI: []int{1}, SU6: []uint64{2}, SF6: []float64{3.5},
+		}
+
+		buf.Reset()
+		if err := NewEncoder(&buf).Encode(&ra); err != nil {
+			t.Fatalf("reentrantAll = %v", err)
+		}
+
+		// Failing hook inside struct hits encodeStructFieldFallback error propagation.
+		ra.H = resetDuringEncodeHook{fn: func(w Writer) error { return boom }}
+		buf.Reset()
+		if err := NewEncoder(&buf).Encode(&ra); !errors.Is(err, boom) {
+			t.Fatalf("reentrantAll hook err = %v", err)
+		}
+
+		// Failing generic writer during encodeStructRemaining hits prefix/field errors.
+		for failCall := 1; failCall <= 5; failCall++ {
+			var fdst = &coverageStringWriter{failCall: failCall, err: boom}
+			ra.H = resetDuringEncodeHook{fn: func(w Writer) error {
+				w.Reset(fdst)
+				return w.EncodeNil()
+			}}
+			buf.Reset()
+			_ = NewEncoder(&buf).Encode(&ra)
+		}
+	})
+
+	t.Run("struct buffer boundary sweep for all field kinds and slice helpers", func(t *testing.T) {
+		type innerTiny struct{ Z int }
+		type boundaryStruct struct {
+			Pad string
+			U   uint64
+			I   int64
+			S   string
+			B   bool
+			F64 float64
+			F32 float32
+			By  []byte
+			N   innerTiny
+			SS  []string
+			SI  []int
+			SI6 []int64
+			SU6 []uint64
+			SF6 []float64
+			SB  []bool
+		}
+
+		// Exercise exact dst exhaustion boundaries before every field kind on staged writer.
+		for padLen := stageMaxSize - 80; padLen <= stageMaxSize-10; padLen++ {
+			var v = boundaryStruct{
+				Pad: strings.Repeat("p", padLen),
+				U:   1 << 40,
+				I:   -1 << 40,
+				S:   "hello-world",
+				B:   true,
+				F64: 1.25,
+				F32: 2.5,
+				By:  []byte("bytes-data"),
+				N:   innerTiny{Z: 1},
+				SS:  []string{"a", "b"},
+				SI:  []int{1, 2},
+				SI6: []int64{3, 4},
+				SU6: []uint64{5, 6},
+				SF6: []float64{1.5, 2.5},
+				SB:  []bool{true, false},
+			}
+
+			var dst = &coverageStringWriter{}
+			if err := NewEncoder(dst).Encode(&v); err != nil {
+				t.Fatalf("boundary pad=%d = %v", padLen, err)
+			}
+		}
+
+		// Exercise nil, empty, and >batchIntChunkElems slices + exact tight dst buffer growth.
+		var (
+			bigSS  = make([]string, 20)
+			bigSI  = make([]int, batchIntChunkElems+10)
+			bigSI6 = make([]int64, batchIntChunkElems+10)
+			bigSU6 = make([]uint64, batchIntChunkElems+10)
+			bigSF6 = make([]float64, batchIntChunkElems+10)
+			bigSB  = make([]bool, stageMaxSize+64)
+		)
+
+		for index := range bigSS {
+			bigSS[index] = "item"
+		}
+
+		for index := range bigSI {
+			bigSI[index] = index - 30
+			bigSI6[index] = int64(index) - 30
+			bigSU6[index] = uint64(index)
+			bigSF6[index] = float64(index) * 0.5
+		}
+
+		for index := range bigSB {
+			bigSB[index] = index%2 == 0
+		}
+
+		type sliceCases struct {
+			name string
+			val  boundaryStruct
+		}
+
+		var cases = []sliceCases{
+			{name: "nil-slices", val: boundaryStruct{}},
+			{name: "empty-slices", val: boundaryStruct{
+				SS: []string{}, SI: []int{}, SI6: []int64{}, SU6: []uint64{}, SF6: []float64{}, SB: []bool{},
+			}},
+			{name: "large-slices", val: boundaryStruct{
+				SS: bigSS, SI: bigSI, SI6: bigSI6, SU6: bigSU6, SF6: bigSF6, SB: bigSB,
+			}},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var dst = &coverageStringWriter{}
+				if err := NewEncoder(dst).Encode(&tc.val); err != nil {
+					t.Fatalf("generic %s = %v", tc.name, err)
+				}
+
+				// Failing generic writer across early flush calls covers every flush error return.
+				for failCall := 1; failCall <= 6; failCall++ {
+					var fdst = &coverageStringWriter{failCall: failCall, err: boom}
+					_ = NewEncoder(fdst).Encode(&tc.val)
+				}
+			})
+		}
+
+		// Force direct appendBufferPrefixAnd*Slice with fresh failing writer for every call.
+		var field = reflectionField{prefix: []byte{0xa4, 't', 'e', 's', 't'}}
+		var newFail = func(fill int) (reflectedEncoder, *bytes.Buffer) {
+			var (
+				fd  = &coverageStringWriter{failCall: 1, err: boom}
+				e   = reflectedEncoder{writer: *NewWriter(fd)}
+				sb2 = bytes.NewBuffer(make([]byte, 0, stageMaxSize))
+			)
+
+			sb2.Write(make([]byte, fill))
+			e.writer.state.bufferWriter = sb2
+			return e, sb2
+		}
+
+		var bigStr = []string{strings.Repeat("L", stageMaxSize)}
+		for _, avail := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8} {
+			for _, run := range []func(*reflectedEncoder, *bytes.Buffer, []byte){
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndStringSlice(s, t, 0, &field, nil)
+				},
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndStringSlice(s, t, 0, &field, []string{})
+				},
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndStringSlice(s, t, 0, &field, bigSS)
+				},
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndStringSlice(s, t, 0, &field, bigStr)
+				},
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndInt64Slice(s, t, 0, field.prefix, nil)
+				},
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndInt64Slice(s, t, 0, field.prefix, []int64{})
+				},
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndInt64Slice(s, t, 0, field.prefix, bigSI6)
+				},
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndIntSlice(s, t, 0, field.prefix, nil)
+				},
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndIntSlice(s, t, 0, field.prefix, []int{})
+				},
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndIntSlice(s, t, 0, field.prefix, bigSI)
+				},
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndUint64Slice(s, t, 0, field.prefix, nil)
+				},
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndUint64Slice(s, t, 0, field.prefix, []uint64{})
+				},
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndUint64Slice(s, t, 0, field.prefix, bigSU6)
+				},
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndFloat64Slice(s, t, 0, field.prefix, nil)
+				},
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndFloat64Slice(s, t, 0, field.prefix, []float64{})
+				},
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndFloat64Slice(s, t, 0, field.prefix, bigSF6)
+				},
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndBoolSlice(s, t, 0, field.prefix, nil)
+				},
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndBoolSlice(s, t, 0, field.prefix, []bool{})
+				},
+				func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+					_, _, _ = e.appendBufferPrefixAndBoolSlice(s, t, 0, field.prefix, bigSB)
+				},
+			} {
+				var e, sb2 = newFail(stageMaxSize)
+				run(&e, sb2, make([]byte, avail))
+			}
+		}
+
+		// Force mid-loop chunk==0 flush error inside appendBufferPrefixAnd{Int,Uint64,Float64}Slice.
+		for _, run := range []func(*reflectedEncoder, *bytes.Buffer, []byte){
+			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+				_, _, _ = e.appendBufferPrefixAndIntSlice(s, t, 0, field.prefix, bigSI)
+			},
+			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+				_, _, _ = e.appendBufferPrefixAndUint64Slice(s, t, 0, field.prefix, bigSU6)
+			},
+			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
+				_, _, _ = e.appendBufferPrefixAndFloat64Slice(s, t, 0, field.prefix, bigSF6)
+			},
+		} {
+			var e, sb2 = newFail(stageMaxSize - 100)
+			run(&e, sb2, make([]byte, 16))
+		}
+
+		// Force big-string EncodeString failure (after flushStaged succeeds) and big-bytes pos>0 + writeEncoded fail.
+		for _, run := range []func(*reflectedEncoder, *bytes.Buffer) error{
+			func(e *reflectedEncoder, s *bytes.Buffer) error {
+				type ss struct{ S string }
+				var _, _, _, err = e.encodeStructBufferInto(s, make([]byte, 16), 1, loadReflectionPlan(reflect.TypeFor[ss]()), reflect.ValueOf(ss{S: strings.Repeat("x", stageMaxSize)}), 0)
+				return err
+			},
+			func(e *reflectedEncoder, s *bytes.Buffer) error {
+				type sb struct{ By []byte }
+				var _, _, _, err = e.encodeStructBufferInto(s, make([]byte, 16), 1, loadReflectionPlan(reflect.TypeFor[sb]()), reflect.ValueOf(sb{By: bytes.Repeat([]byte{1}, stageMaxSize)}), 0)
+				return err
+			},
+			func(e *reflectedEncoder, s *bytes.Buffer) error {
+				var _, _, err = e.appendBufferPrefixAndStringSlice(s, make([]byte, 16), 0, &field, bigStr)
+				return err
+			},
+		} {
+			for failCall := 1; failCall <= 4; failCall++ {
+				var (
+					fd  = &coverageStringWriter{failCall: failCall, err: boom}
+					e   = reflectedEncoder{writer: *NewWriter(fd)}
+					sb2 = bytes.NewBuffer(make([]byte, 0, stageMaxSize))
+				)
+
+				sb2.Write(make([]byte, 64))
+				e.writer.state.bufferWriter = sb2
+				_ = run(&e, sb2)
+			}
+		}
+
+		// Force encodeStructBuffer empty struct staged flush error.
+		type emptyS struct{}
+		var eEmpty, sbEmpty = newFail(stageMaxSize)
+		if err := eEmpty.encodeStructBuffer(sbEmpty, loadReflectionPlan(reflect.TypeFor[emptyS]()), reflect.ValueOf(emptyS{}), 0); !errors.Is(err, boom) {
+			t.Fatalf("empty struct flush err = %v", err)
+		}
+
+		// Nested struct prefix growth failure (pos > 0 so header check runs) and non-addressable []string fallback error.
+		var eNested, sbNested = newFail(stageMaxSize)
+		type innerNested struct{ A int }
+		_, _, _, _ = eNested.encodeStructBufferInto(sbNested, make([]byte, 1), 1, loadReflectionPlan(reflect.TypeFor[innerNested]()), reflect.ValueOf(innerNested{A: 1}), 0)
+
+		var eNonAddr, sbNonAddr = newFail(stageMaxSize)
+		type sNonAddr struct{ S []string }
+		_, _, _, _ = eNonAddr.encodeStructBufferInto(sbNonAddr, make([]byte, 16), 0, loadReflectionPlan(reflect.TypeFor[sNonAddr]()), reflect.ValueOf(sNonAddr{S: []string{"a"}}), maximumReflectionDepth-2)
+
+		// Force mid-loop chunk==0 flush success inside appendBufferPrefixAnd{Int,Uint64,Float64}Slice.
+		for _, run := range []func(*reflectedEncoder, *bytes.Buffer, []byte) error{
+			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) error {
+				var _, _, err = e.appendBufferPrefixAndIntSlice(s, t, 0, field.prefix, bigSI)
+				return err
+			},
+			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) error {
+				var _, _, err = e.appendBufferPrefixAndUint64Slice(s, t, 0, field.prefix, bigSU6)
+				return err
+			},
+			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) error {
+				var _, _, err = e.appendBufferPrefixAndFloat64Slice(s, t, 0, field.prefix, bigSF6)
+				return err
+			},
+		} {
+			var (
+				okD = &coverageStringWriter{}
+				e   = reflectedEncoder{writer: *NewWriter(okD)}
+				sb2 = bytes.NewBuffer(make([]byte, 0, 128))
+			)
+
+			e.writer.state.bufferWriter = sb2
+			if err := run(&e, sb2, make([]byte, 16)); err != nil {
+				t.Fatalf("mid-loop chunk ok = %v", err)
+			}
+		}
+
+		// Force encodeStructFieldExtra error returns on every concrete slice field kind.
+		var sliceFields = []struct {
+			name string
+			run  func(e *reflectedEncoder, sb *bytes.Buffer) error
+		}{
+			{name: "si64", run: func(e *reflectedEncoder, sb *bytes.Buffer) error {
+				type s struct{ X []int64 }
+				var v = s{X: bigSI6}
+				var _, _, _, err = e.encodeStructFieldExtra(sb, make([]byte, 1), 0, reflect.ValueOf(&v).Elem(), &loadReflectionPlan(reflect.TypeFor[s]()).fields[0], 0)
+				return err
+			}},
+			{name: "si", run: func(e *reflectedEncoder, sb *bytes.Buffer) error {
+				type s struct{ X []int }
+				var v = s{X: bigSI}
+				var _, _, _, err = e.encodeStructFieldExtra(sb, make([]byte, 1), 0, reflect.ValueOf(&v).Elem(), &loadReflectionPlan(reflect.TypeFor[s]()).fields[0], 0)
+				return err
+			}},
+			{name: "su64", run: func(e *reflectedEncoder, sb *bytes.Buffer) error {
+				type s struct{ X []uint64 }
+				var v = s{X: bigSU6}
+				var _, _, _, err = e.encodeStructFieldExtra(sb, make([]byte, 1), 0, reflect.ValueOf(&v).Elem(), &loadReflectionPlan(reflect.TypeFor[s]()).fields[0], 0)
+				return err
+			}},
+			{name: "sf64", run: func(e *reflectedEncoder, sb *bytes.Buffer) error {
+				type s struct{ X []float64 }
+				var v = s{X: bigSF6}
+				var _, _, _, err = e.encodeStructFieldExtra(sb, make([]byte, 1), 0, reflect.ValueOf(&v).Elem(), &loadReflectionPlan(reflect.TypeFor[s]()).fields[0], 0)
+				return err
+			}},
+			{name: "sb", run: func(e *reflectedEncoder, sb *bytes.Buffer) error {
+				type s struct{ X []bool }
+				var v = s{X: []bool{true, false}}
+				var _, _, _, err = e.encodeStructFieldExtra(sb, make([]byte, 1), 0, reflect.ValueOf(&v).Elem(), &loadReflectionPlan(reflect.TypeFor[s]()).fields[0], 0)
+				return err
+			}},
+		}
+
+		for _, sf := range sliceFields {
+			var e, sb2 = newFail(stageMaxSize)
+			if err := sf.run(&e, sb2); !errors.Is(err, boom) {
+				t.Fatalf("encodeStructFieldExtra(%s) err = %v", sf.name, err)
+			}
+		}
+
+		// Force encodeStructFieldFallback with len(prefix) > len(dst)-pos on ok staged writer.
+		var okE = reflectedEncoder{writer: *NewWriter(&coverageStringWriter{})}
+		var okSB = bytes.NewBuffer(make([]byte, 0, stageMaxSize))
+		okE.writer.state.bufferWriter = okSB
+		type sAny struct{ X any }
+		var pAny = loadReflectionPlan(reflect.TypeFor[sAny]())
+		if _, _, _, err := okE.encodeStructFieldFallback(okSB, make([]byte, 1), 1, reflect.ValueOf(sAny{X: 1}), &pAny.fields[0], 0); err != nil {
+			t.Fatalf("encodeStructFieldFallback ok = %v", err)
+		}
+
+		// Force encodeStructFieldExtra error inside encodeStructBufferInto and reentrant hook buf==nil.
+		var eInto, sbInto = newFail(stageMaxSize)
+		type sFails struct {
+			X []int64
+			Y int
+		}
+
+		var vFails = sFails{X: bigSI6}
+		_, _, _, _ = eInto.encodeStructBufferInto(sbInto, make([]byte, 1), 0, loadReflectionPlan(reflect.TypeFor[sFails]()), reflect.ValueOf(&vFails).Elem(), 0)
+
+		var okDst2 = &coverageStringWriter{}
+		var eDet = reflectedEncoder{writer: *NewWriter(okDst2)}
+		var sbDet = bytes.NewBuffer(make([]byte, 0, stageMaxSize))
+		eDet.writer.state.bufferWriter = sbDet
+		type sHook struct {
+			H resetDuringEncodeHook
+			Y int
+		}
+
+		var vHook = sHook{H: resetDuringEncodeHook{fn: func(w Writer) error {
+			w.Reset(okDst2)
+			return w.EncodeNil()
+		}}, Y: 7}
+		_, _, _, _ = eDet.encodeStructBufferInto(sbDet, make([]byte, 32), 0, loadReflectionPlan(reflect.TypeFor[sHook]()), reflect.ValueOf(&vHook).Elem(), 0)
+
+		// Force encodeStructBuffer with growHint > stageMaxSize (200 []string fields => 200*32 > 4096).
+		var bigHintFields = make([]reflect.StructField, 200)
+		for index := range bigHintFields {
+			bigHintFields[index] = reflect.StructField{Name: fmt.Sprintf("F%03d", index), Type: reflect.TypeFor[[]string]()}
+		}
+
+		var bigHint = reflect.StructOf(bigHintFields)
+		var bigHintVal = reflect.New(bigHint).Elem()
+		var re = reflectedEncoder{}
+
+		// Force appendBufferPrefixAnd*Slice with pos == 0 and len(prefix) > len(dst) when staging succeeds.
+		var okDst = &coverageStringWriter{}
+		re = reflectedEncoder{writer: *NewWriter(okDst)}
+		var sbuf = bytes.NewBuffer(make([]byte, 0, stageMaxSize))
+		re.writer.state.bufferWriter = sbuf
+		var prefix = field.prefix
+		for _, slice := range []struct {
+			name string
+			run  func(dst []byte, pos int) ([]byte, int, error)
+		}{
+			{name: "str-nil", run: func(d []byte, p int) ([]byte, int, error) {
+				return re.appendBufferPrefixAndStringSlice(sbuf, d, p, &field, nil)
+			}},
+			{name: "str-empty", run: func(d []byte, p int) ([]byte, int, error) {
+				return re.appendBufferPrefixAndStringSlice(sbuf, d, p, &field, []string{})
+			}},
+			{name: "str-big", run: func(d []byte, p int) ([]byte, int, error) {
+				return re.appendBufferPrefixAndStringSlice(sbuf, d, p, &field, bigSS)
+			}},
+			{name: "i64-nil", run: func(d []byte, p int) ([]byte, int, error) {
+				return re.appendBufferPrefixAndInt64Slice(sbuf, d, p, prefix, nil)
+			}},
+			{name: "i64-empty", run: func(d []byte, p int) ([]byte, int, error) {
+				return re.appendBufferPrefixAndInt64Slice(sbuf, d, p, prefix, []int64{})
+			}},
+			{name: "i64-big", run: func(d []byte, p int) ([]byte, int, error) {
+				return re.appendBufferPrefixAndInt64Slice(sbuf, d, p, prefix, bigSI6)
+			}},
+			{name: "int-nil", run: func(d []byte, p int) ([]byte, int, error) {
+				return re.appendBufferPrefixAndIntSlice(sbuf, d, p, prefix, nil)
+			}},
+			{name: "int-empty", run: func(d []byte, p int) ([]byte, int, error) {
+				return re.appendBufferPrefixAndIntSlice(sbuf, d, p, prefix, []int{})
+			}},
+			{name: "int-big", run: func(d []byte, p int) ([]byte, int, error) {
+				return re.appendBufferPrefixAndIntSlice(sbuf, d, p, prefix, bigSI)
+			}},
+			{name: "u64-nil", run: func(d []byte, p int) ([]byte, int, error) {
+				return re.appendBufferPrefixAndUint64Slice(sbuf, d, p, prefix, nil)
+			}},
+			{name: "u64-empty", run: func(d []byte, p int) ([]byte, int, error) {
+				return re.appendBufferPrefixAndUint64Slice(sbuf, d, p, prefix, []uint64{})
+			}},
+			{name: "u64-big", run: func(d []byte, p int) ([]byte, int, error) {
+				return re.appendBufferPrefixAndUint64Slice(sbuf, d, p, prefix, bigSU6)
+			}},
+			{name: "f64-nil", run: func(d []byte, p int) ([]byte, int, error) {
+				return re.appendBufferPrefixAndFloat64Slice(sbuf, d, p, prefix, nil)
+			}},
+			{name: "f64-empty", run: func(d []byte, p int) ([]byte, int, error) {
+				return re.appendBufferPrefixAndFloat64Slice(sbuf, d, p, prefix, []float64{})
+			}},
+			{name: "f64-big", run: func(d []byte, p int) ([]byte, int, error) {
+				return re.appendBufferPrefixAndFloat64Slice(sbuf, d, p, prefix, bigSF6)
+			}},
+			{name: "bool-nil", run: func(d []byte, p int) ([]byte, int, error) {
+				return re.appendBufferPrefixAndBoolSlice(sbuf, d, p, prefix, nil)
+			}},
+			{name: "bool-empty", run: func(d []byte, p int) ([]byte, int, error) {
+				return re.appendBufferPrefixAndBoolSlice(sbuf, d, p, prefix, []bool{})
+			}},
+			{name: "bool-big", run: func(d []byte, p int) ([]byte, int, error) {
+				return re.appendBufferPrefixAndBoolSlice(sbuf, d, p, prefix, bigSB)
+			}},
+		} {
+			for _, capSize := range []int{0, 5, 6} {
+				sbuf.Reset()
+				var d = make([]byte, capSize)
+				if _, _, err := slice.run(d, 0); err != nil {
+					t.Fatalf("%s cap=%d: %v", slice.name, capSize, err)
+				}
+			}
+		}
+
+		// Force encodeStructBufferInto flush/encode errors on every scalar field kind and large string/bytes.
+		var scalarFields = []struct {
+			name string
+			run  func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error
+		}{
+			{name: "nested-prefix", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+				type inner struct{ A int }
+				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[inner]()), reflect.ValueOf(inner{A: 1}), 0)
+				return err
+			}},
+			{name: "uint", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+				type s struct{ U uint64 }
+				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{U: 1 << 40}), 0)
+				return err
+			}},
+			{name: "int", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+				type s struct{ I int64 }
+				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{I: -1 << 40}), 0)
+				return err
+			}},
+			{name: "bool", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+				type s struct{ B bool }
+				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{B: true}), 0)
+				return err
+			}},
+			{name: "float64", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+				type s struct{ F float64 }
+				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{F: 1.5}), 0)
+				return err
+			}},
+			{name: "float32", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+				type s struct{ F float32 }
+				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{F: 1.5}), 0)
+				return err
+			}},
+			{name: "string", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+				type s struct{ S string }
+				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{S: "abc"}), 0)
+				return err
+			}},
+			{name: "big-string", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+				type s struct{ S string }
+				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{S: strings.Repeat("x", stageMaxSize)}), 0)
+				return err
+			}},
+			{name: "bytes", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+				type s struct{ By []byte }
+				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{By: []byte("abc")}), 0)
+				return err
+			}},
+			{name: "big-bytes", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+				type s struct{ By []byte }
+				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{By: bytes.Repeat([]byte{1}, stageMaxSize)}), 0)
+				return err
+			}},
+			{name: "struct-field", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+				type inner struct{ A int }
+				type s struct{ N inner }
+				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{N: inner{A: 1}}), 0)
+				return err
+			}},
+		}
+
+		for _, sf := range scalarFields {
+			for failCall := 1; failCall <= 5; failCall++ {
+				var dstW = &coverageStringWriter{failCall: failCall, err: boom}
+				var e = reflectedEncoder{writer: *NewWriter(dstW)}
+				var sb2 = bytes.NewBuffer(make([]byte, 0, stageMaxSize))
+				sb2.Write(make([]byte, stageMaxSize))
+				e.writer.state.bufferWriter = sb2
+				_ = sf.run(&e, sb2, make([]byte, 2))
+			}
+		}
+
+		// Force encodeStructBuffer with growHint > stageMaxSize and stage flush error (reuses bigHint from above).
+		var e2 = reflectedEncoder{writer: *NewWriter(&coverageStringWriter{failCall: 1, err: boom})}
+		var sb2 = bytes.NewBuffer(make([]byte, 0, stageMaxSize))
+		sb2.Write(make([]byte, stageMaxSize))
+		e2.writer.state.bufferWriter = sb2
+		_ = e2.encodeStructBuffer(sb2, loadReflectionPlan(bigHint), bigHintVal, 0)
+
+		// Force encodeStructBuffer staged flush on large plan.prefix.
+		var bigPrefix = reflect.StructOf([]reflect.StructField{
+			{Name: "F" + strings.Repeat("p", 32), Type: reflect.TypeFor[int]()},
+		})
+		var e3 = reflectedEncoder{writer: *NewWriter(&coverageStringWriter{failCall: 1, err: boom})}
+		var sb3 = bytes.NewBuffer(make([]byte, 0, stageMaxSize))
+		sb3.Write(make([]byte, stageMaxSize))
+		e3.writer.state.bufferWriter = sb3
+		_ = e3.encodeStructBuffer(sb3, loadReflectionPlan(bigPrefix), reflect.New(bigPrefix).Elem(), 0)
+
+		// Force flushPrefixAndOverflow branches directly (no 4 GiB alloc).
+		var fbuf bytes.Buffer
+		var e4 = reflectedEncoder{}
+		if _, _, _, err := e4.flushPrefixAndOverflow(&fbuf, make([]byte, 8), 2, []byte{1, 2, 3}); !errors.Is(err, ErrOverflow) {
+			t.Fatalf("flushPrefixAndOverflow fit = %v", err)
+		}
+
+		if _, _, _, err := e4.flushPrefixAndOverflow(&fbuf, make([]byte, 2), 1, []byte{1, 2, 3}); !errors.Is(err, ErrOverflow) {
+			t.Fatalf("flushPrefixAndOverflow spill = %v", err)
+		}
+
+		// Force encodeStructFieldFallback flush error when prefix doesn't fit in dst and stage is near full.
+		var e5 = reflectedEncoder{writer: *NewWriter(&coverageStringWriter{failCall: 1, err: boom})}
+		var sb5 = bytes.NewBuffer(make([]byte, 0, stageMaxSize))
+		sb5.Write(make([]byte, stageMaxSize))
+		e5.writer.state.bufferWriter = sb5
+		type sBad struct{ Bad chan int }
+		var pBad = loadReflectionPlan(reflect.TypeFor[sBad]())
+		if _, _, _, err := e5.encodeStructFieldFallback(sb5, make([]byte, 1), 1, reflect.ValueOf(sBad{}), &pBad.fields[0], 0); !errors.Is(err, boom) {
+			t.Fatalf("encodeStructFieldFallback flush err = %v", err)
+		}
+	})
+}

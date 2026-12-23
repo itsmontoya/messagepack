@@ -1543,3 +1543,172 @@ func TestWriterCoverageEdges(t *testing.T) {
 		_ = w
 	})
 }
+
+func TestWriterCoverageEdgesSweep(t *testing.T) {
+	var boom = errors.New("writer sweep boom")
+
+	t.Run("uninitialized headers, 16-bit headers, and string chunks", func(t *testing.T) {
+		var zero Writer
+		if err := zero.EncodeArrayHeader(1); !errors.Is(err, ErrUninitialized) {
+			t.Fatalf("zero EncodeArrayHeader = %v", err)
+		}
+
+		if err := zero.EncodeMapHeader(1); !errors.Is(err, ErrUninitialized) {
+			t.Fatalf("zero EncodeMapHeader = %v", err)
+		}
+
+		if err := zero.writePayloadHeader("op", 4, true); !errors.Is(err, ErrUninitialized) {
+			t.Fatalf("zero writePayloadHeader = %v", err)
+		}
+
+		if err := zero.writeEncoded([]byte{0xc0}); !errors.Is(err, ErrUninitialized) {
+			t.Fatalf("zero writeEncoded = %v", err)
+		}
+
+		if got := zero.readyBuffer(); got != nil {
+			t.Fatalf("zero readyBuffer = %v, want nil", got)
+		}
+
+		// Writer with nil s.writer (created via NewWriter(nil)) hits s.writer == nil branches.
+		var nilDst = NewWriter(nil)
+		if err := nilDst.EncodeArrayHeader(1); !errors.Is(err, ErrUninitialized) {
+			t.Fatalf("nilDst EncodeArrayHeader = %v", err)
+		}
+
+		if err := nilDst.EncodeMapHeader(1); !errors.Is(err, ErrUninitialized) {
+			t.Fatalf("nilDst EncodeMapHeader = %v", err)
+		}
+
+		// 16-bit array/map headers on bare non-buffer writer.
+		var dst = &coverageStringWriter{}
+		var w = NewWriter(dst)
+		if err := w.EncodeArrayHeader(300); err != nil {
+			t.Fatalf("EncodeArrayHeader(300) = %v", err)
+		}
+
+		if err := w.EncodeMapHeader(300); err != nil {
+			t.Fatalf("EncodeMapHeader(300) = %v", err)
+		}
+
+		if err := w.writePayloadHeader("op", 12, true); err != nil {
+			t.Fatalf("writePayloadHeader = %v", err)
+		}
+
+		// writeStringChunks on io.StringWriter: ok, short write, and error.
+		var okDst = &coverageStringWriter{}
+		w = NewWriter(okDst)
+		if err := w.writeStringChunks("encode string", okDst, "hello"); err != nil {
+			t.Fatalf("writeStringChunks ok = %v", err)
+		}
+
+		var shortDst = &coverageStringWriter{failCall: 1, accept: 2}
+		w = NewWriter(shortDst)
+		if err := w.writeStringChunks("encode string", shortDst, "hello"); !errors.Is(err, io.ErrShortWrite) {
+			t.Fatalf("writeStringChunks short = %v", err)
+		}
+
+		var errDst = &coverageStringWriter{failCall: 1, err: boom}
+		w = NewWriter(errDst)
+		if err := w.writeStringChunks("encode string", errDst, "hello"); !errors.Is(err, boom) {
+			t.Fatalf("writeStringChunks err = %v", err)
+		}
+
+		// encodeFrom flush error & payload header error on staged writer.
+		var fdst = &coverageStringWriter{failCall: 1, err: boom}
+		w = NewWriter(fdst)
+		var stage = bytes.NewBuffer(make([]byte, 0, stageMaxSize))
+		stage.Write(make([]byte, 16))
+		w.state.bufferWriter = stage
+		if _, err := w.encodeFrom("encode from", 3, bytes.NewReader([]byte("abc")), false); !errors.Is(err, boom) {
+			t.Fatalf("encodeFrom flush err = %v", err)
+		}
+
+		// encodeFrom writePayloadHeaderReady error (non-empty stage succeeds flush on call 1, fails header on call 2).
+		var fdst2 = &coverageStringWriter{failCall: 2, err: boom}
+		w = NewWriter(fdst2)
+		var stage2 = bytes.NewBuffer(make([]byte, 0, stageMaxSize))
+		stage2.Write(make([]byte, 16))
+		w.state.bufferWriter = stage2
+		if _, err := w.encodeFrom("encode from", 3, bytes.NewReader([]byte("abc")), false); !errors.Is(err, boom) {
+			t.Fatalf("encodeFrom header err = %v", err)
+		}
+
+		// flushStaged with s.writer == nil and non-empty stage.
+		var wNil = NewWriter(nil)
+		var stNil = bytes.NewBuffer([]byte("pending"))
+		wNil.state.bufferWriter = stNil
+		if err := wNil.flushStaged("flush"); !errors.Is(err, ErrUninitialized) {
+			t.Fatalf("flushStaged nil writer = %v", err)
+		}
+
+		// writeEncoded with stored error and staged flush error.
+		var wErr = NewWriter(okDst)
+		wErr.state.err = boom
+		if err := wErr.writeEncoded([]byte{0xc0}); !errors.Is(err, boom) {
+			t.Fatalf("writeEncoded stored err = %v", err)
+		}
+
+		var fdst3 = &coverageStringWriter{failCall: 1, err: boom}
+		w = NewWriter(fdst3)
+		var st3 = bytes.NewBuffer(make([]byte, 0, stageMaxSize))
+		st3.Write(make([]byte, stageMaxSize))
+		w.state.bufferWriter = st3
+		if err := w.writeEncoded([]byte{0x01, 0x02}); !errors.Is(err, boom) {
+			t.Fatalf("writeEncoded flush err = %v", err)
+		}
+
+		// writeBufferArrayHeader / writeBufferMapHeader small counts with avail >= 1 and avail == 0.
+		var bb = bytes.NewBuffer(make([]byte, 0, 16))
+		w = NewWriter(bb)
+		if err := w.writeBufferArrayHeader(5); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := w.writeBufferMapHeader(5); err != nil {
+			t.Fatal(err)
+		}
+
+		var fullBuf = bytes.NewBuffer(make([]byte, 4))
+		w = NewWriter(fullBuf)
+		if err := w.writeBufferArrayHeader(5); err != nil {
+			t.Fatal(err)
+		}
+
+		fullBuf = bytes.NewBuffer(make([]byte, 4))
+		w = NewWriter(fullBuf)
+		if err := w.writeBufferMapHeader(5); err != nil {
+			t.Fatal(err)
+		}
+
+		// writeBufferInt64 negative value.
+		bb.Reset()
+		w = NewWriter(bb)
+		if err := w.writeBufferInt64(bb, -1<<40); err != nil {
+			t.Fatal(err)
+		}
+
+		// encodeBufferStringSlice staged full and stageRem clamp.
+		var stFull = bytes.NewBuffer(make([]byte, 0, stageMaxSize))
+		stFull.Write(make([]byte, stageMaxSize))
+		w = NewWriter(&coverageStringWriter{})
+		w.state.bufferWriter = stFull
+		if ok := w.encodeBufferStringSlice([]string{"a"}); ok {
+			t.Fatal("expected encodeBufferStringSlice false when stage full")
+		}
+
+		var stNear = bytes.NewBuffer(make([]byte, 0, stageMaxSize+64))
+		stNear.Write(make([]byte, stageMaxSize-20))
+		w = NewWriter(&coverageStringWriter{})
+		w.state.bufferWriter = stNear
+		_ = w.encodeBufferStringSlice([]string{"a", "b", "c"})
+
+		// uint64WireLen / int64WireLen missing width arms.
+		if uint64WireLen(200) != 2 {
+			t.Fatal("uint64WireLen(200) != 2")
+		}
+
+		if int64WireLen(-100000) != 5 {
+			t.Fatal("int64WireLen(-100000) != 5")
+		}
+	})
+}
