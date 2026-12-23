@@ -1591,6 +1591,10 @@ func (d *reflectedDecoder) decodeAnySliceElementsBuffer(decoded []any, depth int
 		return d.reader.fail(ErrLimitExceeded)
 	}
 
+	if len(decoded) > 1 {
+		return d.decodeAnySliceElementsBufferBatched(decoded, depth, bb, raw, pos)
+	}
+
 	var (
 		maxPayload      = d.reader.state.limits.MaxPayloadBytes
 		canFastLeaf     = depth+2 < maximumReflectionDepth
@@ -1663,10 +1667,158 @@ func (d *reflectedDecoder) decodeAnySliceElementsBuffer(decoded []any, depth int
 	return nil
 }
 
+func (d *reflectedDecoder) decodeAnySliceElementsBufferBatched(decoded []any, depth int, bb *bytes.Buffer, raw []byte, pos int) (err error) {
+	var (
+		maxPayload      = d.reader.state.limits.MaxPayloadBytes
+		canFastLeaf     = depth+2 < maximumReflectionDepth
+		remainingVisits = d.remainingVisits
+		slabBuf         [stringSlabSize]byte
+		indices         [stringSlabBatch]int
+		ends            [stringSlabBatch]uint16
+		used            int
+		pending         int
+	)
+
+	for index := range decoded {
+		if pos < len(raw) {
+			var tag = raw[pos]
+			if tag == 0xc0 {
+				if remainingVisits > 0 {
+					remainingVisits--
+					pos++
+					decoded[index] = nil
+					continue
+				}
+			} else if canFastLeaf && remainingVisits >= 2 {
+				if tag <= 0x7f {
+					remainingVisits -= 2
+					pos++
+					decoded[index] = uint8AnyValues[tag]
+					continue
+				}
+
+				if tag >= 0xa0 && tag <= 0xbf {
+					var length = int(tag & 0x1f)
+					if uint64(length) <= maxPayload && len(raw)-pos-1 >= length {
+						remainingVisits -= 2
+						var start = pos + 1
+						pos = start + length
+						if length == 0 {
+							decoded[index] = emptyStringAny
+							continue
+						}
+
+						if pending == len(ends) || used+length > len(slabBuf) {
+							flushAnySliceSlab(decoded, slabBuf[:used], indices[:pending], ends[:pending], pending)
+							used = 0
+							pending = 0
+						}
+
+						copy(slabBuf[used:], raw[start:pos])
+						used += length
+						indices[pending] = index
+						ends[pending] = uint16(used)
+						pending++
+						continue
+					}
+				} else if tag == 0xd9 {
+					if len(raw)-pos >= 2 {
+						var length = int(raw[pos+1])
+						if uint64(length) <= maxPayload && len(raw)-pos-2 >= length {
+							remainingVisits -= 2
+							var start = pos + 2
+							pos = start + length
+							if length == 0 {
+								decoded[index] = emptyStringAny
+								continue
+							}
+
+							if pending == len(ends) || used+length > len(slabBuf) {
+								flushAnySliceSlab(decoded, slabBuf[:used], indices[:pending], ends[:pending], pending)
+								used = 0
+								pending = 0
+							}
+
+							copy(slabBuf[used:], raw[start:pos])
+							used += length
+							indices[pending] = index
+							ends[pending] = uint16(used)
+							pending++
+							continue
+						}
+					}
+				} else if tag == 0xda {
+					if len(raw)-pos >= 3 {
+						var length = int(binary.BigEndian.Uint16(raw[pos+1 : pos+3]))
+						if length <= stringSlabMaxItem && uint64(length) <= maxPayload && len(raw)-pos-3 >= length {
+							remainingVisits -= 2
+							var start = pos + 3
+							pos = start + length
+							if length == 0 {
+								decoded[index] = emptyStringAny
+								continue
+							}
+
+							if pending == len(ends) || used+length > len(slabBuf) {
+								flushAnySliceSlab(decoded, slabBuf[:used], indices[:pending], ends[:pending], pending)
+								used = 0
+								pending = 0
+							}
+
+							copy(slabBuf[used:], raw[start:pos])
+							used += length
+							indices[pending] = index
+							ends[pending] = uint16(used)
+							pending++
+							continue
+						}
+					}
+				} else if tag >= 0xe0 {
+					remainingVisits -= 2
+					pos++
+					decoded[index] = negativeFixintAnyValues[tag-0xe0]
+					continue
+				} else if tag == 0xc2 || tag == 0xc3 {
+					remainingVisits -= 2
+					pos++
+					decoded[index] = boolAnyValues[tag-0xc2]
+					continue
+				} else if item, step, ok := decodeAnyTaggedLeafFast(tag, raw[pos+1:], maxPayload); ok {
+					remainingVisits -= 2
+					pos += step
+					decoded[index] = item
+					continue
+				}
+			}
+		}
+
+		d.remainingVisits = remainingVisits
+		_ = bb.Next(pos)
+		if decoded[index], err = d.decodeAny(depth + 1); err != nil {
+			return err
+		}
+
+		remainingVisits = d.remainingVisits
+		raw = bb.Bytes()
+		pos = 0
+	}
+	if pending > 0 {
+		flushAnySliceSlab(decoded, slabBuf[:used], indices[:pending], ends[:pending], pending)
+	}
+
+	d.remainingVisits = remainingVisits
+	_ = bb.Next(pos)
+	return nil
+}
+
 func (d *reflectedDecoder) decodeAnySliceElementsReader(decoded []any, depth int, br *bytes.Reader, buf *[256]byte, pos int, n int) (err error) {
 	if depth+1 == maximumReflectionDepth {
 		rewindReaderBuf(br, pos, n)
 		return d.reader.fail(ErrLimitExceeded)
+	}
+
+	if len(decoded) > 1 {
+		return d.decodeAnySliceElementsReaderBatched(decoded, depth, br, buf, pos, n)
 	}
 
 	var (
@@ -1746,6 +1898,170 @@ func (d *reflectedDecoder) decodeAnySliceElementsReader(decoded []any, depth int
 	d.remainingVisits = remainingVisits
 	rewindReaderBuf(br, pos, n)
 	return nil
+}
+
+func (d *reflectedDecoder) decodeAnySliceElementsReaderBatched(decoded []any, depth int, br *bytes.Reader, buf *[256]byte, pos int, n int) (err error) {
+	var (
+		maxPayload      = d.reader.state.limits.MaxPayloadBytes
+		canFastLeaf     = depth+2 < maximumReflectionDepth
+		remainingVisits = d.remainingVisits
+		hasMore         = br.Len() > 0
+		slabBuf         [stringSlabSize]byte
+		indices         [stringSlabBatch]int
+		ends            [stringSlabBatch]uint16
+		used            int
+		pending         int
+	)
+
+	for index := range decoded {
+		if hasMore && n-pos < 32 {
+			pos, n = refillReaderBuf(br, buf, pos, n)
+			hasMore = br.Len() > 0
+		}
+
+		if pos < n {
+			var tag = buf[pos]
+			if tag == 0xc0 {
+				if remainingVisits > 0 {
+					remainingVisits--
+					pos++
+					decoded[index] = nil
+					continue
+				}
+			} else if canFastLeaf && remainingVisits >= 2 {
+				if tag <= 0x7f {
+					remainingVisits -= 2
+					pos++
+					decoded[index] = uint8AnyValues[tag]
+					continue
+				}
+
+				if tag >= 0xa0 && tag <= 0xbf {
+					var length = int(tag & 0x1f)
+					if uint64(length) <= maxPayload && n-pos-1 >= length {
+						remainingVisits -= 2
+						var start = pos + 1
+						pos = start + length
+						if length == 0 {
+							decoded[index] = emptyStringAny
+							continue
+						}
+
+						if pending == len(ends) || used+length > len(slabBuf) {
+							flushAnySliceSlab(decoded, slabBuf[:used], indices[:pending], ends[:pending], pending)
+							used = 0
+							pending = 0
+						}
+
+						copy(slabBuf[used:], buf[start:pos])
+						used += length
+						indices[pending] = index
+						ends[pending] = uint16(used)
+						pending++
+						continue
+					}
+				} else if tag == 0xd9 {
+					if n-pos >= 2 {
+						var length = int(buf[pos+1])
+						if uint64(length) <= maxPayload && uint64(n-pos-2)+uint64(br.Len()) >= uint64(length) {
+							remainingVisits -= 2
+							pos += 2
+							if length == 0 {
+								decoded[index] = emptyStringAny
+								continue
+							}
+
+							if pending == len(ends) || used+length > len(slabBuf) {
+								flushAnySliceSlab(decoded, slabBuf[:used], indices[:pending], ends[:pending], pending)
+								used = 0
+								pending = 0
+							}
+
+							pos, n, _ = d.reader.readStringBytesFromReaderBuf(br, buf, pos, n, slabBuf[used:used+length])
+							hasMore = br.Len() > 0
+							used += length
+							indices[pending] = index
+							ends[pending] = uint16(used)
+							pending++
+							continue
+						}
+					}
+				} else if tag == 0xda {
+					if n-pos >= 3 {
+						var length = int(binary.BigEndian.Uint16(buf[pos+1 : pos+3]))
+						if length <= stringSlabMaxItem && uint64(length) <= maxPayload && uint64(n-pos-3)+uint64(br.Len()) >= uint64(length) {
+							remainingVisits -= 2
+							pos += 3
+							if length == 0 {
+								decoded[index] = emptyStringAny
+								continue
+							}
+
+							if pending == len(ends) || used+length > len(slabBuf) {
+								flushAnySliceSlab(decoded, slabBuf[:used], indices[:pending], ends[:pending], pending)
+								used = 0
+								pending = 0
+							}
+
+							pos, n, _ = d.reader.readStringBytesFromReaderBuf(br, buf, pos, n, slabBuf[used:used+length])
+							hasMore = br.Len() > 0
+							used += length
+							indices[pending] = index
+							ends[pending] = uint16(used)
+							pending++
+							continue
+						}
+					}
+				} else if tag >= 0xe0 {
+					remainingVisits -= 2
+					pos++
+					decoded[index] = negativeFixintAnyValues[tag-0xe0]
+					continue
+				} else if tag == 0xc2 || tag == 0xc3 {
+					remainingVisits -= 2
+					pos++
+					decoded[index] = boolAnyValues[tag-0xc2]
+					continue
+				} else if item, step, ok := decodeAnyTaggedLeafFast(tag, buf[pos+1:n], maxPayload); ok {
+					remainingVisits -= 2
+					pos += step
+					decoded[index] = item
+					continue
+				}
+			}
+		}
+
+		d.remainingVisits = remainingVisits
+		rewindReaderBuf(br, pos, n)
+		pos = 0
+		n = 0
+		if decoded[index], err = d.decodeAny(depth + 1); err != nil {
+			return err
+		}
+
+		remainingVisits = d.remainingVisits
+		hasMore = br.Len() > 0
+	}
+	if pending > 0 {
+		flushAnySliceSlab(decoded, slabBuf[:used], indices[:pending], ends[:pending], pending)
+	}
+
+	d.remainingVisits = remainingVisits
+	rewindReaderBuf(br, pos, n)
+	return nil
+}
+
+func flushAnySliceSlab(dst []any, slabBuf []byte, indices []int, ends []uint16, pending int) {
+	var (
+		slab  = string(slabBuf)
+		start uint16
+	)
+
+	for slot := 0; slot < pending; slot++ {
+		var end = ends[slot]
+		dst[indices[slot]] = slab[start:end]
+		start = end
+	}
 }
 
 func canPreallocateSliceForRemaining(count uint32, remaining uint64) (ok bool) {
@@ -2241,6 +2557,79 @@ func (d *reflectedDecoder) decodeMapStringAnyGeneric(dst *map[string]any, depth 
 	return nil
 }
 
+func flushStringMapAnySlab(dst map[string]any, slabBuf []byte, keyEnds []uint16, valEnds []uint16, values []any, pending int) {
+	if len(slabBuf) == 0 {
+		for slot := 0; slot < pending; slot++ {
+			dst[""] = values[slot]
+		}
+		return
+	}
+
+	var (
+		slab  = string(slabBuf)
+		start uint16
+	)
+
+	for slot := 0; slot < pending; slot++ {
+		var (
+			kEnd = keyEnds[slot]
+			vEnd = valEnds[slot]
+			key  string
+		)
+
+		if kEnd > start {
+			key = slab[start:kEnd]
+		}
+
+		if vEnd > kEnd {
+			dst[key] = slab[kEnd:vEnd]
+		} else {
+			dst[key] = values[slot]
+		}
+
+		start = vEnd
+	}
+}
+
+func flushStringMapAnySlabWithKey(dst map[string]any, slabBuf []byte, keyEnds []uint16, valEnds []uint16, values []any, pending int, keyStart int) (key string) {
+	if len(slabBuf) == 0 {
+		for slot := 0; slot < pending; slot++ {
+			dst[""] = values[slot]
+		}
+		return ""
+	}
+
+	var (
+		slab  = string(slabBuf)
+		start uint16
+	)
+
+	for slot := 0; slot < pending; slot++ {
+		var (
+			kEnd = keyEnds[slot]
+			vEnd = valEnds[slot]
+			k    string
+		)
+
+		if kEnd > start {
+			k = slab[start:kEnd]
+		}
+
+		if vEnd > kEnd {
+			dst[k] = slab[kEnd:vEnd]
+		} else {
+			dst[k] = values[slot]
+		}
+
+		start = vEnd
+	}
+	if len(slab) > keyStart {
+		key = slab[keyStart:]
+	}
+
+	return key
+}
+
 func (d *reflectedDecoder) decodeMapStringAnyBuffer(dst *map[string]any, depth int, bb *bytes.Buffer) (err error) {
 	var (
 		raw        = bb.Bytes()
@@ -2297,9 +2686,137 @@ func (d *reflectedDecoder) decodeMapStringAnyBuffer(dst *map[string]any, depth i
 		decoded = make(map[string]any, mapPreallocCapForRemaining(count, uint64(len(raw)-pos)))
 	}
 
+	if count == 1 {
+		if err = d.decodeMapStringAnyBufferSingle(decoded, depth, bb, raw, pos, maxPayload); err != nil {
+			return err
+		}
+
+		*dst = decoded
+		return nil
+	}
+
+	if err = d.decodeMapStringAnyBufferBatched(decoded, count, depth, bb, raw, pos, maxPayload); err != nil {
+		return err
+	}
+
+	*dst = decoded
+	return nil
+}
+
+func (d *reflectedDecoder) decodeMapStringAnyBufferSingle(decoded map[string]any, depth int, bb *bytes.Buffer, raw []byte, pos int, maxPayload uint64) (err error) {
 	var (
 		canFastLeaf     = depth+2 < maximumReflectionDepth
 		remainingVisits = d.remainingVisits
+		k               string
+		v               any
+		step            int
+		ok              bool
+	)
+
+	if remainingVisits == 0 {
+		d.remainingVisits = 0
+		_ = bb.Next(pos)
+		return d.reader.fail(ErrLimitExceeded)
+	}
+
+	remainingVisits--
+	if k, step, ok = decodeFixstrFast(raw[pos:], maxPayload); ok {
+		pos += step
+	} else if k, step, ok = decodeStr8Fast(raw[pos:], maxPayload); ok {
+		pos += step
+	} else {
+		d.remainingVisits = remainingVisits
+		_ = bb.Next(pos)
+		if k, err = d.reader.DecodeString(); err != nil {
+			return err
+		}
+
+		raw = bb.Bytes()
+		pos = 0
+	}
+
+	if pos < len(raw) {
+		var tag = raw[pos]
+		if tag == 0xc0 {
+			if remainingVisits > 0 {
+				remainingVisits--
+				pos++
+				decoded[k] = nil
+				d.remainingVisits = remainingVisits
+				_ = bb.Next(pos)
+				return nil
+			}
+		} else if canFastLeaf && remainingVisits >= 2 {
+			if tag <= 0x7f {
+				remainingVisits -= 2
+				pos++
+				decoded[k] = uint8AnyValues[tag]
+				d.remainingVisits = remainingVisits
+				_ = bb.Next(pos)
+				return nil
+			}
+
+			if tag >= 0xa0 && tag <= 0xbf {
+				var length = int(tag & 0x1f)
+				if uint64(length) <= maxPayload && len(raw)-pos-1 >= length {
+					remainingVisits -= 2
+					var start = pos + 1
+					pos = start + length
+					if length == 0 {
+						decoded[k] = emptyStringAny
+					} else {
+						decoded[k] = string(raw[start:pos])
+					}
+
+					d.remainingVisits = remainingVisits
+					_ = bb.Next(pos)
+					return nil
+				}
+			} else if tag >= 0xe0 {
+				remainingVisits -= 2
+				pos++
+				decoded[k] = negativeFixintAnyValues[tag-0xe0]
+				d.remainingVisits = remainingVisits
+				_ = bb.Next(pos)
+				return nil
+			} else if tag == 0xc2 || tag == 0xc3 {
+				remainingVisits -= 2
+				pos++
+				decoded[k] = boolAnyValues[tag-0xc2]
+				d.remainingVisits = remainingVisits
+				_ = bb.Next(pos)
+				return nil
+			} else if v, step, ok = decodeAnyTaggedLeafFast(tag, raw[pos+1:], maxPayload); ok {
+				remainingVisits -= 2
+				pos += step
+				decoded[k] = v
+				d.remainingVisits = remainingVisits
+				_ = bb.Next(pos)
+				return nil
+			}
+		}
+	}
+
+	d.remainingVisits = remainingVisits
+	_ = bb.Next(pos)
+	if v, err = d.decodeAny(depth + 1); err != nil {
+		return err
+	}
+
+	decoded[k] = v
+	return nil
+}
+
+func (d *reflectedDecoder) decodeMapStringAnyBufferBatched(decoded map[string]any, count uint32, depth int, bb *bytes.Buffer, raw []byte, pos int, maxPayload uint64) (err error) {
+	var (
+		canFastLeaf     = depth+2 < maximumReflectionDepth
+		remainingVisits = d.remainingVisits
+		slabBuf         [stringMapSlabSize]byte
+		keyEnds         [stringMapSlabBatch]uint16
+		valEnds         [stringMapSlabBatch]uint16
+		values          [stringMapSlabBatch]any
+		used            int
+		pending         int
 	)
 
 	for index := uint32(0); index < count; index++ {
@@ -2310,24 +2827,32 @@ func (d *reflectedDecoder) decodeMapStringAnyBuffer(dst *map[string]any, depth i
 		}
 
 		remainingVisits--
+		if pending == len(keyEnds) {
+			flushStringMapAnySlab(decoded, slabBuf[:used], keyEnds[:pending], valEnds[:pending], values[:pending], pending)
+			clear(values[:pending])
+			used = 0
+			pending = 0
+		}
+
 		var (
-			k string
-			v any
+			keySpan    []byte
+			valSpan    []byte
+			v          any
+			step       int
+			ok         bool
+			valueFast  bool
+			valueIsStr bool
 		)
 
-		if k, step, ok = decodeFixstrFast(raw[pos:], maxPayload); ok {
+		if keySpan, step, ok = decodeFixstrBytesFast(raw[pos:], maxPayload); ok {
 			pos += step
-		} else if k, step, ok = decodeStr8Fast(raw[pos:], maxPayload); ok {
+		} else if keySpan, step, ok = decodeStr8BytesFast(raw[pos:], maxPayload); ok {
 			pos += step
 		} else {
 			d.remainingVisits = remainingVisits
-			_ = bb.Next(pos)
-			if k, err = d.reader.DecodeString(); err != nil {
+			if keySpan, pos, err = d.reader.readStringSpanFromBuffer(bb, raw, pos, maxPayload); err != nil {
 				return err
 			}
-
-			raw = bb.Bytes()
-			pos = 0
 		}
 
 		if pos < len(raw) {
@@ -2336,48 +2861,151 @@ func (d *reflectedDecoder) decodeMapStringAnyBuffer(dst *map[string]any, depth i
 				if remainingVisits > 0 {
 					remainingVisits--
 					pos++
-					decoded[k] = nil
-					continue
+					v = nil
+					valueFast = true
 				}
 			} else if canFastLeaf && remainingVisits >= 2 {
 				if tag <= 0x7f {
 					remainingVisits -= 2
 					pos++
-					decoded[k] = uint8AnyValues[tag]
-					continue
-				}
-
-				if tag >= 0xa0 && tag <= 0xbf {
+					v = uint8AnyValues[tag]
+					valueFast = true
+				} else if tag >= 0xa0 && tag <= 0xbf {
 					var length = int(tag & 0x1f)
 					if uint64(length) <= maxPayload && len(raw)-pos-1 >= length {
 						remainingVisits -= 2
 						var start = pos + 1
 						pos = start + length
-						if length == 0 {
-							decoded[k] = emptyStringAny
-						} else {
-							decoded[k] = string(raw[start:pos])
+						valSpan = raw[start:pos]
+						valueIsStr = true
+						valueFast = true
+					}
+				} else if tag == 0xd9 {
+					if len(raw)-pos >= 2 {
+						var length = int(raw[pos+1])
+						if uint64(length) <= maxPayload && len(raw)-pos-2 >= length {
+							remainingVisits -= 2
+							var start = pos + 2
+							pos = start + length
+							valSpan = raw[start:pos]
+							valueIsStr = true
+							valueFast = true
 						}
-
-						continue
+					}
+				} else if tag == 0xda {
+					if len(raw)-pos >= 3 {
+						var length = int(binary.BigEndian.Uint16(raw[pos+1 : pos+3]))
+						if length <= stringSlabMaxItem && uint64(length) <= maxPayload && len(raw)-pos-3 >= length {
+							remainingVisits -= 2
+							var start = pos + 3
+							pos = start + length
+							valSpan = raw[start:pos]
+							valueIsStr = true
+							valueFast = true
+						}
 					}
 				} else if tag >= 0xe0 {
 					remainingVisits -= 2
 					pos++
-					decoded[k] = negativeFixintAnyValues[tag-0xe0]
-					continue
+					v = negativeFixintAnyValues[tag-0xe0]
+					valueFast = true
 				} else if tag == 0xc2 || tag == 0xc3 {
 					remainingVisits -= 2
 					pos++
-					decoded[k] = boolAnyValues[tag-0xc2]
-					continue
+					v = boolAnyValues[tag-0xc2]
+					valueFast = true
 				} else if v, step, ok = decodeAnyTaggedLeafFast(tag, raw[pos+1:], maxPayload); ok {
 					remainingVisits -= 2
 					pos += step
-					decoded[k] = v
-					continue
+					valueFast = true
 				}
 			}
+		}
+
+		if valueFast {
+			var keySize = len(keySpan)
+			if keySize > stringSlabMaxItem {
+				if pending > 0 {
+					flushStringMapAnySlab(decoded, slabBuf[:used], keyEnds[:pending], valEnds[:pending], values[:pending], pending)
+					clear(values[:pending])
+					used = 0
+					pending = 0
+				}
+
+				if valueIsStr {
+					if len(valSpan) == 0 {
+						decoded[string(keySpan)] = emptyStringAny
+					} else {
+						decoded[string(keySpan)] = string(valSpan)
+					}
+				} else {
+					decoded[string(keySpan)] = v
+				}
+
+				continue
+			}
+
+			var valSize int
+			if valueIsStr {
+				if len(valSpan) == 0 {
+					v = emptyStringAny
+					valueIsStr = false
+				} else {
+					valSize = len(valSpan)
+				}
+			}
+
+			if used+keySize+valSize > len(slabBuf) {
+				flushStringMapAnySlab(decoded, slabBuf[:used], keyEnds[:pending], valEnds[:pending], values[:pending], pending)
+				clear(values[:pending])
+				used = 0
+				pending = 0
+			}
+
+			if keySize > 0 {
+				copy(slabBuf[used:], keySpan)
+				used += keySize
+			}
+
+			keyEnds[pending] = uint16(used)
+			if valueIsStr {
+				copy(slabBuf[used:], valSpan)
+				used += valSize
+				valEnds[pending] = uint16(used)
+			} else {
+				valEnds[pending] = uint16(used)
+				values[pending] = v
+			}
+
+			pending++
+			continue
+		}
+
+		var k string
+		if pending > 0 {
+			var keySize = len(keySpan)
+			if keySize <= stringSlabMaxItem && used+keySize <= len(slabBuf) {
+				var keyStart = used
+				if keySize > 0 {
+					copy(slabBuf[used:], keySpan)
+					used += keySize
+				}
+
+				k = flushStringMapAnySlabWithKey(decoded, slabBuf[:used], keyEnds[:pending], valEnds[:pending], values[:pending], pending, keyStart)
+				clear(values[:pending])
+				used = 0
+				pending = 0
+			} else {
+				flushStringMapAnySlab(decoded, slabBuf[:used], keyEnds[:pending], valEnds[:pending], values[:pending], pending)
+				clear(values[:pending])
+				used = 0
+				pending = 0
+				if keySize > 0 {
+					k = string(keySpan)
+				}
+			}
+		} else if len(keySpan) > 0 {
+			k = string(keySpan)
 		}
 
 		d.remainingVisits = remainingVisits
@@ -2391,9 +3019,12 @@ func (d *reflectedDecoder) decodeMapStringAnyBuffer(dst *map[string]any, depth i
 		raw = bb.Bytes()
 		pos = 0
 	}
+	if pending > 0 {
+		flushStringMapAnySlab(decoded, slabBuf[:used], keyEnds[:pending], valEnds[:pending], values[:pending], pending)
+	}
+
 	d.remainingVisits = remainingVisits
 	_ = bb.Next(pos)
-	*dst = decoded
 	return nil
 }
 
@@ -2456,10 +3087,150 @@ func (d *reflectedDecoder) decodeMapStringAnyReader(dst *map[string]any, depth i
 		decoded = make(map[string]any, mapPreallocCapForRemaining(count, uint64(n-pos)+uint64(br.Len())))
 	}
 
+	if count == 1 {
+		if err = d.decodeMapStringAnyReaderSingle(decoded, depth, br, &buf, pos, n, maxPayload); err != nil {
+			return err
+		}
+
+		*dst = decoded
+		return nil
+	}
+
+	if err = d.decodeMapStringAnyReaderBatched(decoded, count, depth, br, &buf, pos, n, maxPayload); err != nil {
+		return err
+	}
+
+	*dst = decoded
+	return nil
+}
+
+func (d *reflectedDecoder) decodeMapStringAnyReaderSingle(decoded map[string]any, depth int, br *bytes.Reader, buf *[256]byte, pos int, n int, maxPayload uint64) (err error) {
 	var (
 		canFastLeaf     = depth+2 < maximumReflectionDepth
 		remainingVisits = d.remainingVisits
 		hasMore         = br.Len() > 0
+		k               string
+		v               any
+		step            int
+		ok              bool
+	)
+
+	if remainingVisits == 0 {
+		d.remainingVisits = 0
+		rewindReaderBuf(br, pos, n)
+		return d.reader.fail(ErrLimitExceeded)
+	}
+
+	remainingVisits--
+	if hasMore && n-pos < 32 {
+		pos, n = refillReaderBuf(br, buf, pos, n)
+		hasMore = br.Len() > 0
+	}
+
+	if k, step, ok = decodeFixstrFast(buf[pos:n], maxPayload); ok {
+		pos += step
+	} else if k, step, ok = decodeStr8Fast(buf[pos:n], maxPayload); ok {
+		pos += step
+	} else {
+		d.remainingVisits = remainingVisits
+		rewindReaderBuf(br, pos, n)
+		pos = 0
+		n = 0
+		if k, err = d.reader.DecodeString(); err != nil {
+			return err
+		}
+
+		hasMore = br.Len() > 0
+	}
+
+	if hasMore && n-pos < 32 {
+		pos, n = refillReaderBuf(br, buf, pos, n)
+		hasMore = br.Len() > 0
+	}
+
+	if pos < n {
+		var tag = buf[pos]
+		if tag == 0xc0 {
+			if remainingVisits > 0 {
+				remainingVisits--
+				pos++
+				decoded[k] = nil
+				d.remainingVisits = remainingVisits
+				rewindReaderBuf(br, pos, n)
+				return nil
+			}
+		} else if canFastLeaf && remainingVisits >= 2 {
+			if tag <= 0x7f {
+				remainingVisits -= 2
+				pos++
+				decoded[k] = uint8AnyValues[tag]
+				d.remainingVisits = remainingVisits
+				rewindReaderBuf(br, pos, n)
+				return nil
+			}
+
+			if tag >= 0xa0 && tag <= 0xbf {
+				var length = int(tag & 0x1f)
+				if uint64(length) <= maxPayload && n-pos-1 >= length {
+					remainingVisits -= 2
+					var start = pos + 1
+					pos = start + length
+					if length == 0 {
+						decoded[k] = emptyStringAny
+					} else {
+						decoded[k] = string(buf[start:pos])
+					}
+
+					d.remainingVisits = remainingVisits
+					rewindReaderBuf(br, pos, n)
+					return nil
+				}
+			} else if tag >= 0xe0 {
+				remainingVisits -= 2
+				pos++
+				decoded[k] = negativeFixintAnyValues[tag-0xe0]
+				d.remainingVisits = remainingVisits
+				rewindReaderBuf(br, pos, n)
+				return nil
+			} else if tag == 0xc2 || tag == 0xc3 {
+				remainingVisits -= 2
+				pos++
+				decoded[k] = boolAnyValues[tag-0xc2]
+				d.remainingVisits = remainingVisits
+				rewindReaderBuf(br, pos, n)
+				return nil
+			} else if v, step, ok = decodeAnyTaggedLeafFast(tag, buf[pos+1:n], maxPayload); ok {
+				remainingVisits -= 2
+				pos += step
+				decoded[k] = v
+				d.remainingVisits = remainingVisits
+				rewindReaderBuf(br, pos, n)
+				return nil
+			}
+		}
+	}
+
+	d.remainingVisits = remainingVisits
+	rewindReaderBuf(br, pos, n)
+	if v, err = d.decodeAny(depth + 1); err != nil {
+		return err
+	}
+
+	decoded[k] = v
+	return nil
+}
+
+func (d *reflectedDecoder) decodeMapStringAnyReaderBatched(decoded map[string]any, count uint32, depth int, br *bytes.Reader, buf *[256]byte, pos int, n int, maxPayload uint64) (err error) {
+	var (
+		canFastLeaf     = depth+2 < maximumReflectionDepth
+		remainingVisits = d.remainingVisits
+		hasMore         = br.Len() > 0
+		slabBuf         [stringMapSlabSize]byte
+		keyEnds         [stringMapSlabBatch]uint16
+		valEnds         [stringMapSlabBatch]uint16
+		values          [stringMapSlabBatch]any
+		used            int
+		pending         int
 	)
 
 	for index := uint32(0); index < count; index++ {
@@ -2470,35 +3241,109 @@ func (d *reflectedDecoder) decodeMapStringAnyReader(dst *map[string]any, depth i
 		}
 
 		remainingVisits--
-		if hasMore && n-pos < 32 {
-			pos, n = refillReaderBuf(br, &buf, pos, n)
+		if pending == len(keyEnds) {
+			flushStringMapAnySlab(decoded, slabBuf[:used], keyEnds[:pending], valEnds[:pending], values[:pending], pending)
+			clear(values[:pending])
+			used = 0
+			pending = 0
+		}
+
+		if hasMore && n-pos < 48 {
+			pos, n = refillReaderBuf(br, buf, pos, n)
 			hasMore = br.Len() > 0
 		}
 
 		var (
-			k string
-			v any
+			keySpan       []byte
+			outlierKey    string
+			hasOutlierKey bool
+			keyStart      int
+			keyEnd        int
+			v             any
+			step          int
+			ok            bool
 		)
 
-		if k, step, ok = decodeFixstrFast(buf[pos:n], maxPayload); ok {
+		if keySpan, step, ok = decodeFixstrBytesFast(buf[pos:n], maxPayload); ok {
 			pos += step
-		} else if k, step, ok = decodeStr8Fast(buf[pos:n], maxPayload); ok {
-			pos += step
+			var keySize = len(keySpan)
+			if used+keySize > len(slabBuf) {
+				flushStringMapAnySlab(decoded, slabBuf[:used], keyEnds[:pending], valEnds[:pending], values[:pending], pending)
+				clear(values[:pending])
+				used = 0
+				pending = 0
+			}
+
+			keyStart = used
+			if keySize > 0 {
+				copy(slabBuf[used:], keySpan)
+				used += keySize
+			}
+
+			keyEnd = used
 		} else {
 			d.remainingVisits = remainingVisits
-			rewindReaderBuf(br, pos, n)
-			pos = 0
-			n = 0
-			if k, err = d.reader.DecodeString(); err != nil {
+			var keyLen uint64
+			if keyLen, pos, n, err = d.reader.readStringHeaderFromReaderBuf(br, buf, pos, n, maxPayload); err != nil {
 				return err
 			}
 
 			hasMore = br.Len() > 0
+			if keyLen > stringSlabMaxItem {
+				if outlierKey, pos, n, err = d.reader.readStringBodyAllocFromReaderBuf(br, buf, pos, n, keyLen); err != nil {
+					return err
+				}
+
+				hasMore = br.Len() > 0
+				hasOutlierKey = true
+			} else {
+				var keySize = int(keyLen)
+				if used+keySize > len(slabBuf) {
+					flushStringMapAnySlab(decoded, slabBuf[:used], keyEnds[:pending], valEnds[:pending], values[:pending], pending)
+					clear(values[:pending])
+					used = 0
+					pending = 0
+				}
+
+				keyStart = used
+				if keySize > 0 {
+					if pos, n, err = d.reader.readStringBytesFromReaderBuf(br, buf, pos, n, slabBuf[used:used+keySize]); err != nil {
+						return err
+					}
+
+					hasMore = br.Len() > 0
+					used += keySize
+				}
+
+				keyEnd = used
+			}
 		}
 
 		if hasMore && n-pos < 32 {
-			pos, n = refillReaderBuf(br, &buf, pos, n)
+			pos, n = refillReaderBuf(br, buf, pos, n)
 			hasMore = br.Len() > 0
+		}
+
+		if hasOutlierKey {
+			if pending > 0 {
+				flushStringMapAnySlab(decoded, slabBuf[:used], keyEnds[:pending], valEnds[:pending], values[:pending], pending)
+				clear(values[:pending])
+				used = 0
+				pending = 0
+			}
+
+			d.remainingVisits = remainingVisits
+			rewindReaderBuf(br, pos, n)
+			pos = 0
+			n = 0
+			if v, err = d.decodeAny(depth + 1); err != nil {
+				return err
+			}
+
+			remainingVisits = d.remainingVisits
+			hasMore = br.Len() > 0
+			decoded[outlierKey] = v
+			continue
 		}
 
 		if pos < n {
@@ -2507,14 +3352,20 @@ func (d *reflectedDecoder) decodeMapStringAnyReader(dst *map[string]any, depth i
 				if remainingVisits > 0 {
 					remainingVisits--
 					pos++
-					decoded[k] = nil
+					keyEnds[pending] = uint16(keyEnd)
+					valEnds[pending] = uint16(used)
+					values[pending] = nil
+					pending++
 					continue
 				}
 			} else if canFastLeaf && remainingVisits >= 2 {
 				if tag <= 0x7f {
 					remainingVisits -= 2
 					pos++
-					decoded[k] = uint8AnyValues[tag]
+					keyEnds[pending] = uint16(keyEnd)
+					valEnds[pending] = uint16(used)
+					values[pending] = uint8AnyValues[tag]
+					pending++
 					continue
 				}
 
@@ -2525,32 +3376,143 @@ func (d *reflectedDecoder) decodeMapStringAnyReader(dst *map[string]any, depth i
 						var start = pos + 1
 						pos = start + length
 						if length == 0 {
-							decoded[k] = emptyStringAny
-						} else {
-							decoded[k] = string(buf[start:pos])
+							keyEnds[pending] = uint16(keyEnd)
+							valEnds[pending] = uint16(used)
+							values[pending] = emptyStringAny
+							pending++
+							continue
 						}
 
+						if used+length > len(slabBuf) {
+							flushStringMapAnySlab(decoded, slabBuf[:keyStart], keyEnds[:pending], valEnds[:pending], values[:pending], pending)
+							clear(values[:pending])
+							var keySize = keyEnd - keyStart
+							if keySize > 0 {
+								copy(slabBuf[:keySize], slabBuf[keyStart:keyEnd])
+							}
+
+							keyStart = 0
+							keyEnd = keySize
+							used = keySize
+							pending = 0
+						}
+
+						copy(slabBuf[used:], buf[start:pos])
+						used += length
+						keyEnds[pending] = uint16(keyEnd)
+						valEnds[pending] = uint16(used)
+						pending++
 						continue
+					}
+				} else if tag == 0xd9 {
+					if n-pos >= 2 {
+						var length = int(buf[pos+1])
+						if uint64(length) <= maxPayload && uint64(n-pos-2)+uint64(br.Len()) >= uint64(length) {
+							remainingVisits -= 2
+							pos += 2
+							if length == 0 {
+								keyEnds[pending] = uint16(keyEnd)
+								valEnds[pending] = uint16(used)
+								values[pending] = emptyStringAny
+								pending++
+								continue
+							}
+
+							if used+length > len(slabBuf) {
+								flushStringMapAnySlab(decoded, slabBuf[:keyStart], keyEnds[:pending], valEnds[:pending], values[:pending], pending)
+								clear(values[:pending])
+								var keySize = keyEnd - keyStart
+								if keySize > 0 {
+									copy(slabBuf[:keySize], slabBuf[keyStart:keyEnd])
+								}
+
+								keyStart = 0
+								keyEnd = keySize
+								used = keySize
+								pending = 0
+							}
+
+							pos, n, _ = d.reader.readStringBytesFromReaderBuf(br, buf, pos, n, slabBuf[used:used+length])
+							hasMore = br.Len() > 0
+							used += length
+							keyEnds[pending] = uint16(keyEnd)
+							valEnds[pending] = uint16(used)
+							pending++
+							continue
+						}
+					}
+				} else if tag == 0xda {
+					if n-pos >= 3 {
+						var length = int(binary.BigEndian.Uint16(buf[pos+1 : pos+3]))
+						if length <= stringSlabMaxItem && uint64(length) <= maxPayload && uint64(n-pos-3)+uint64(br.Len()) >= uint64(length) {
+							remainingVisits -= 2
+							pos += 3
+							if length == 0 {
+								keyEnds[pending] = uint16(keyEnd)
+								valEnds[pending] = uint16(used)
+								values[pending] = emptyStringAny
+								pending++
+								continue
+							}
+
+							if used+length > len(slabBuf) {
+								flushStringMapAnySlab(decoded, slabBuf[:keyStart], keyEnds[:pending], valEnds[:pending], values[:pending], pending)
+								clear(values[:pending])
+								var keySize = keyEnd - keyStart
+								if keySize > 0 {
+									copy(slabBuf[:keySize], slabBuf[keyStart:keyEnd])
+								}
+
+								keyStart = 0
+								keyEnd = keySize
+								used = keySize
+								pending = 0
+							}
+
+							pos, n, _ = d.reader.readStringBytesFromReaderBuf(br, buf, pos, n, slabBuf[used:used+length])
+							hasMore = br.Len() > 0
+							used += length
+							keyEnds[pending] = uint16(keyEnd)
+							valEnds[pending] = uint16(used)
+							pending++
+							continue
+						}
 					}
 				} else if tag >= 0xe0 {
 					remainingVisits -= 2
 					pos++
-					decoded[k] = negativeFixintAnyValues[tag-0xe0]
+					keyEnds[pending] = uint16(keyEnd)
+					valEnds[pending] = uint16(used)
+					values[pending] = negativeFixintAnyValues[tag-0xe0]
+					pending++
 					continue
 				} else if tag == 0xc2 || tag == 0xc3 {
 					remainingVisits -= 2
 					pos++
-					decoded[k] = boolAnyValues[tag-0xc2]
+					keyEnds[pending] = uint16(keyEnd)
+					valEnds[pending] = uint16(used)
+					values[pending] = boolAnyValues[tag-0xc2]
+					pending++
 					continue
 				} else if v, step, ok = decodeAnyTaggedLeafFast(tag, buf[pos+1:n], maxPayload); ok {
 					remainingVisits -= 2
 					pos += step
-					decoded[k] = v
+					keyEnds[pending] = uint16(keyEnd)
+					valEnds[pending] = uint16(used)
+					values[pending] = v
+					pending++
 					continue
 				}
 			}
 		}
 
+		var k = flushStringMapAnySlabWithKey(decoded, slabBuf[:keyEnd], keyEnds[:pending], valEnds[:pending], values[:pending], pending, keyStart)
+		if pending > 0 {
+			clear(values[:pending])
+		}
+
+		used = 0
+		pending = 0
 		d.remainingVisits = remainingVisits
 		rewindReaderBuf(br, pos, n)
 		pos = 0
@@ -2563,9 +3525,12 @@ func (d *reflectedDecoder) decodeMapStringAnyReader(dst *map[string]any, depth i
 		hasMore = br.Len() > 0
 		decoded[k] = v
 	}
+	if pending > 0 {
+		flushStringMapAnySlab(decoded, slabBuf[:used], keyEnds[:pending], valEnds[:pending], values[:pending], pending)
+	}
+
 	d.remainingVisits = remainingVisits
 	rewindReaderBuf(br, pos, n)
-	*dst = decoded
 	return nil
 }
 
@@ -3707,10 +4672,56 @@ func (d *reflectedDecoder) decodeStringSliceBufferCursor(dst *[]string, depth in
 		decoded = make([]string, int(count))
 	}
 
-	for index := range decoded {
+	if count == 1 {
 		if item, step, ok := decodeFixstrFast(raw[pos:], maxPayload); ok {
-			decoded[index] = item
+			decoded[0] = item
 			pos += step
+		} else {
+			_ = bb.Next(pos)
+			if decoded[0], err = d.reader.DecodeString(); err != nil {
+				return nil, 0, err
+			}
+
+			raw = bb.Bytes()
+			pos = 0
+		}
+	} else {
+		if raw, pos, err = d.decodeStringSliceBufferCursorBatched(decoded, bb, raw, pos, maxPayload); err != nil {
+			return nil, 0, err
+		}
+	}
+
+	if reused && int(count) < oldLen {
+		clear(existing[int(count):oldLen])
+	}
+
+	*dst = decoded
+	return raw, pos, nil
+}
+
+func (d *reflectedDecoder) decodeStringSliceBufferCursorBatched(decoded []string, bb *bytes.Buffer, raw []byte, pos int, maxPayload uint64) (nextRaw []byte, nextPos int, err error) {
+	var (
+		slabBuf [512]byte
+		indices [15]int
+		ends    [15]uint16
+		used    int
+		pending int
+	)
+
+	for index := range decoded {
+		if span, step, ok := decodeFixstrBytesFast(raw[pos:], maxPayload); ok {
+			pos += step
+			var size = len(span)
+			if size == 0 {
+				decoded[index] = ""
+				continue
+			}
+
+			copy(slabBuf[used:], span)
+			used += size
+			indices[pending] = index
+			ends[pending] = uint16(used)
+			pending++
 			continue
 		}
 
@@ -3722,11 +4733,10 @@ func (d *reflectedDecoder) decodeStringSliceBufferCursor(dst *[]string, depth in
 		raw = bb.Bytes()
 		pos = 0
 	}
-	if reused && int(count) < oldLen {
-		clear(existing[int(count):oldLen])
+	if pending > 0 {
+		flushStringSliceSlab(decoded, slabBuf[:used], indices[:pending], ends[:pending], pending)
 	}
 
-	*dst = decoded
 	return raw, pos, nil
 }
 
@@ -4127,14 +5137,63 @@ func (d *reflectedDecoder) decodeStringSliceReaderCursor(dst *[]string, depth in
 		decoded = make([]string, int(count))
 	}
 
-	for index := range decoded {
+	if count == 1 {
 		if n-pos < 32 && br.Len() > 0 {
 			pos, n = refillReaderBuf(br, buf, pos, n)
 		}
 
 		if item, step, ok := decodeFixstrFast(buf[pos:n], maxPayload); ok {
-			decoded[index] = item
+			decoded[0] = item
 			pos += step
+		} else {
+			rewindReaderBuf(br, pos, n)
+			pos = 0
+			n = 0
+			if decoded[0], err = d.reader.DecodeString(); err != nil {
+				return 0, 0, err
+			}
+		}
+	} else {
+		if pos, n, err = d.decodeStringSliceReaderCursorBatched(decoded, br, buf, pos, n, maxPayload); err != nil {
+			return 0, 0, err
+		}
+	}
+
+	if reused && int(count) < oldLen {
+		clear(existing[int(count):oldLen])
+	}
+
+	*dst = decoded
+	return pos, n, nil
+}
+
+func (d *reflectedDecoder) decodeStringSliceReaderCursorBatched(decoded []string, br *bytes.Reader, buf *[256]byte, pos int, n int, maxPayload uint64) (nextPos int, nextN int, err error) {
+	var (
+		slabBuf [512]byte
+		indices [15]int
+		ends    [15]uint16
+		used    int
+		pending int
+	)
+
+	for index := range decoded {
+		if n-pos < 32 && br.Len() > 0 {
+			pos, n = refillReaderBuf(br, buf, pos, n)
+		}
+
+		if span, step, ok := decodeFixstrBytesFast(buf[pos:n], maxPayload); ok {
+			pos += step
+			var size = len(span)
+			if size == 0 {
+				decoded[index] = ""
+				continue
+			}
+
+			copy(slabBuf[used:], span)
+			used += size
+			indices[pending] = index
+			ends[pending] = uint16(used)
+			pending++
 			continue
 		}
 
@@ -4145,11 +5204,10 @@ func (d *reflectedDecoder) decodeStringSliceReaderCursor(dst *[]string, depth in
 			return 0, 0, err
 		}
 	}
-	if reused && int(count) < oldLen {
-		clear(existing[int(count):oldLen])
+	if pending > 0 {
+		flushStringSliceSlab(decoded, slabBuf[:used], indices[:pending], ends[:pending], pending)
 	}
 
-	*dst = decoded
 	return pos, n, nil
 }
 
