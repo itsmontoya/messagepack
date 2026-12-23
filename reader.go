@@ -2927,6 +2927,27 @@ func decodeMapHeaderFast(raw []byte) (count uint32, step int, ok bool) {
 	return 0, 0, false
 }
 
+func decodeArrayHeaderFast(raw []byte) (count uint32, step int, ok bool) {
+	if len(raw) == 0 {
+		return 0, 0, false
+	}
+
+	var tag = raw[0]
+	if tag >= 0x90 && tag <= 0x9f {
+		return uint32(tag & 0x0f), 1, true
+	}
+
+	if tag == 0xdc && len(raw) >= 3 {
+		return uint32(binary.BigEndian.Uint16(raw[1:3])), 3, true
+	}
+
+	if tag == 0xdd && len(raw) >= 5 {
+		return binary.BigEndian.Uint32(raw[1:5]), 5, true
+	}
+
+	return 0, 0, false
+}
+
 func decodeUint64Fast(raw []byte) (value uint64, step int, ok bool) {
 	if len(raw) == 0 {
 		return 0, 0, false
