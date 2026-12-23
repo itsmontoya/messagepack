@@ -522,7 +522,7 @@ sample targets) and will vary by CPU, Go version, and payload shape.
 Measured with `go1.27.3` on `darwin/arm64` (Apple M3) across 5 runs
 (`-count=5`) in the companion
 [`github.com/itsmontoya/messagepack-shootout`](https://github.com/itsmontoya/messagepack-shootout)
-(`v0.4.0`) harness against `messagepack` `v0.5.0`,
+(`v0.5.0`) harness against `messagepack` `v0.7.1`,
 `vmihailenco/msgpack/v5` (`v5.4.1`), `shamaton/msgpack/v2` (`v2.4.6`),
 `ugorji/go/codec` (`v1.3.2`), and `tinylib/msgp` (`v1.6.5`, codegen-style typed
 methods using `unsafe`). See the shootout repository for the full harness code,
@@ -533,34 +533,38 @@ Each cell shows the 5-run median `ns/op (B/op, allocs/op)`. The fastest entry
 
 | Workload | `itsmontoya` (Reflect) | `itsmontoya` (Typed) | `vmihailenco/v5` | `shamaton/v2` | `ugorji/codec` | `tinylib/msgp` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `SmallStruct` Encode | 51.16 (0 B, 0) | 45.98 (0 B, 0) | 134.20 (0 B, 0) | 141.40 (144 B, 2) | 92.19 (0 B, 0) | **31.36 (0 B, 0)** |
-| `SmallStruct` Decode | 99.44 (40 B, 2) | 93.66 (40 B, 2) | 263.20 (40 B, 2) | 127.10 (72 B, 3) | 173.20 (40 B, 2) | **46.81 (40 B, 2)** |
-| `DomainStruct` Encode | 98.05 (0 B, 0) | 91.09 (0 B, 0) | 280.60 (24 B, 1) | 294.10 (272 B, 4) | 168.90 (0 B, 0) | **66.65 (0 B, 0)** |
-| `DomainStruct` Decode | 192.50 (80 B, 3) | 203.90 (80 B, 7) | 514.50 (80 B, 7) | 296.80 (216 B, 10) | 354.30 (80 B, 7) | **117.70 (80 B, 7)** |
-| `Stream DomainStruct` Encode | 102.40 (0 B, 0) | **93.09 (0 B, 0)** | 815.10 (46 B, 23) | 282.50 (72 B, 2) | 254.90 (0 B, 0) | 108.30 (0 B, 0) |
-| `Stream DomainStruct` Decode | 371.30 (80 B, 7) | 319.90 (80 B, 7) | 546.60 (80 B, 7) | 687.30 (328 B, 26) | 628.10 (636 B, 7) | **212.90 (80 B, 7)** |
-| `[]int64` (128) Encode | **197.70 (24 B, 1)** | — | 1944.00 (24 B, 1) | 637.20 (712 B, 3) | 611.50 (24 B, 1) | 276.10 (0 B, 0) |
-| `[]int64` (128) Decode | **231.30 (0 B, 0)** | — | 3249.00 (24 B, 1) | 549.60 (1080 B, 3) | 487.40 (0 B, 0) | 257.30 (0 B, 0) |
-| `[]string` (64) Encode | **153.10 (24 B, 1)** | — | 380.60 (24 B, 1) | 318.00 (1608 B, 3) | 374.90 (24 B, 1) | 174.20 (0 B, 0) |
-| `[]string` (64) Decode | **455.40 (1408 B, 1)** | — | 1118.00 (1536 B, 64) | 809.60 (2744 B, 67) | 927.40 (1536 B, 64) | 576.50 (1536 B, 64) |
-| `map[string]int64` (32) Encode | **330.90 (0 B, 0)** | — | 1926.00 (768 B, 64) | 662.00 (528 B, 2) | 644.50 (96 B, 1) | 360.40 (0 B, 0) |
-| `map[string]int64` (32) Decode | **582.10 (288 B, 1)** | — | 3262.00 (1280 B, 96) | 927.70 (2424 B, 37) | 1378.00 (512 B, 32) | 712.40 (512 B, 32) |
-| `map[string]any` (16) Encode | **198.50 (0 B, 0)** | — | 354.50 (0 B, 0) | 1372.00 (2192 B, 40) | 278.40 (0 B, 0) | 213.10 (0 B, 0) |
-| `map[string]any` (16) Decode | **425.20 (232 B, 10)** | — | 820.10 (1480 B, 33) | 1545.00 (784 B, 62) | 1663.00 (328 B, 36) | 503.80 (272 B, 29) |
+| `SmallStruct` Encode | 52.03 (0 B, 0) | 46.60 (0 B, 0) | 138.00 (0 B, 0) | 141.60 (144 B, 2) | 91.74 (0 B, 0) | **31.45 (0 B, 0)** |
+| `SmallStruct` Decode | 85.28 (40 B, 2) | 94.22 (40 B, 2) | 262.80 (40 B, 2) | 128.80 (72 B, 3) | 177.40 (40 B, 2) | **45.81 (40 B, 2)** |
+| `DomainStruct` Encode | 98.85 (0 B, 0) | 91.05 (0 B, 0) | 293.90 (24 B, 1) | 290.10 (272 B, 4) | 169.30 (0 B, 0) | **66.12 (0 B, 0)** |
+| `DomainStruct` Decode | 191.60 (80 B, 3) | 206.80 (80 B, 7) | 517.70 (80 B, 7) | 295.00 (216 B, 10) | 359.60 (80 B, 7) | **118.80 (80 B, 7)** |
+| `Stream DomainStruct` Encode | 102.60 (0 B, 0) | **92.30 (0 B, 0)** | 841.80 (46 B, 23) | 280.50 (72 B, 2) | 250.50 (0 B, 0) | 108.10 (0 B, 0) |
+| `Stream DomainStruct` Decode | 284.80 (80 B, 3) | 323.50 (80 B, 7) | 550.10 (80 B, 7) | 697.50 (328 B, 26) | 634.70 (633 B, 7) | **211.60 (80 B, 7)** |
+| `[]int64` (128) Encode | **202.40 (24 B, 1)** | — | 1922.00 (24 B, 1) | 651.40 (712 B, 3) | 617.80 (24 B, 1) | 274.00 (0 B, 0) |
+| `[]int64` (128) Decode | **235.40 (0 B, 0)** | — | 2853.00 (24 B, 1) | 556.30 (1080 B, 3) | 488.00 (0 B, 0) | 257.40 (0 B, 0) |
+| `[]string` (64) Encode | **153.20 (24 B, 1)** | — | 399.80 (24 B, 1) | 316.10 (1608 B, 3) | 380.00 (24 B, 1) | 176.00 (0 B, 0) |
+| `[]string` (64) Decode | **456.80 (1408 B, 1)** | — | 1121.00 (1536 B, 64) | 815.60 (2744 B, 67) | 907.90 (1536 B, 64) | 578.60 (1536 B, 64) |
+| `map[string]int64` (32) Encode | **327.40 (0 B, 0)** | — | 1962.00 (768 B, 64) | 649.60 (528 B, 2) | 661.20 (96 B, 1) | 336.10 (0 B, 0) |
+| `map[string]int64` (32) Decode | **584.30 (288 B, 1)** | — | 3210.00 (1280 B, 96) | 935.70 (2424 B, 37) | 1373.00 (512 B, 32) | 703.60 (512 B, 32) |
+| `map[string]any` (16) Encode | **199.80 (0 B, 0)** | — | 350.60 (0 B, 0) | 1375.00 (2192 B, 40) | 261.10 (0 B, 0) | 216.10 (0 B, 0) |
+| `map[string]any` (16) Decode | **427.40 (232 B, 10)** | — | 819.70 (1496 B, 33) | 1541.00 (800 B, 62) | 1601.00 (336 B, 36) | 512.60 (272 B, 29) |
 
-Highlights for `messagepack` `v0.5.0`:
+Highlights for `messagepack` `v0.7.1`:
 
 - Leads all 8 slice and map encode/decode benchmarks (`[]int64`, `[]string`,
   `map[string]int64`, `map[string]any`) plus `StreamDomainStruct` Encode
-  (`93.09 ns/op` typed, `102.40 ns/op` reflected vs. `108.30 ns/op` for
+  (`92.30 ns/op` typed, `102.60 ns/op` reflected vs. `108.10 ns/op` for
   `tinylib/msgp`).
-- Batched string-slab decoding reduces `[]string` Decode to `1408 B/op` /
-  `1 alloc/op` (`455.40 ns/op`) and `map[string]int64` Decode to `288 B/op` /
-  `1 alloc/op` (`582.10 ns/op`), versus `64` and `32` allocs/op respectively for
-  `vmihailenco/v5`, `ugorji/codec`, and `tinylib/msgp`.
-- Reflected `DomainStruct` Decode runs in `192.50 ns/op` with `80 B/op` /
-  `3 allocs/op` (outperforming typed at `203.90 ns/op` / `7 allocs/op`), and
-  `map[string]any` Decode runs in `425.20 ns/op` with `232 B/op` / `10 allocs/op`.
+- `itsmontoya_Reflect` outperforms `itsmontoya_Typed` on all three struct decode
+  workloads: `SmallStruct` Decode runs in `85.28 ns/op` (`40 B/op` /
+  `2 allocs/op` vs. `94.22 ns/op`), `DomainStruct` Decode runs in `191.60 ns/op`
+  (`80 B/op` / `3 allocs/op` vs. `206.80 ns/op` / `7 allocs/op`), and
+  `StreamDomainStruct` Decode drops from `7` to `3 allocs/op` at `284.80 ns/op`
+  (`80 B/op` / `3 allocs/op` vs. `323.50 ns/op` / `7 allocs/op`).
+- Batched string-slab decoding keeps `[]string` Decode at `1408 B/op` /
+  `1 alloc/op` (`456.80 ns/op`) and `map[string]int64` Decode at `288 B/op` /
+  `1 alloc/op` (`584.30 ns/op`), versus `64` and `32` allocs/op respectively for
+  `vmihailenco/v5`, `ugorji/codec`, and `tinylib/msgp`, while `map[string]any`
+  Decode runs in `427.40 ns/op` with `232 B/op` / `10 allocs/op`.
 
 Every benchmark reuses buffers, codecs, and decode destinations outside the timed
 loop with `b.ResetTimer()` called immediately before the loop. Streaming rows
