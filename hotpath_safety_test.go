@@ -3480,3 +3480,644 @@ func TestStructCursorDifferentialParity(t *testing.T) {
 		})
 	}
 }
+
+func TestMapStringAnyResetReentrancy(t *testing.T) {
+	t.Run("reset to other buffer and generic writer", func(t *testing.T) {
+		var cases = []struct {
+			name        string
+			makeDest    func(dst *bytes.Buffer) io.Writer
+			makeInitial func(dst *bytes.Buffer) io.Writer
+		}{
+			{
+				name:        "buffer_to_other_buffer",
+				makeDest:    func(dst *bytes.Buffer) io.Writer { return dst },
+				makeInitial: func(dst *bytes.Buffer) io.Writer { return dst },
+			},
+			{
+				name:        "buffer_to_generic_writer",
+				makeDest:    func(dst *bytes.Buffer) io.Writer { return &hotPathStreamWriter{buffer: dst} },
+				makeInitial: func(dst *bytes.Buffer) io.Writer { return dst },
+			},
+			{
+				name:        "generic_to_other_buffer_parity",
+				makeDest:    func(dst *bytes.Buffer) io.Writer { return dst },
+				makeInitial: func(dst *bytes.Buffer) io.Writer { return &hotPathStreamWriter{buffer: dst} },
+			},
+		}
+
+		var want = map[string]any{
+			"hook":   "switched",
+			"str":    "value",
+			"int":    uint64(42),
+			"neg":    int64(-7),
+			"uint":   uint64(99),
+			"float":  1.5,
+			"bool":   true,
+			"nilval": nil,
+		}
+
+		for _, tt := range cases {
+			t.Run(tt.name, func(t *testing.T) {
+				var sawSubsequent bool
+				for attempt := 0; attempt < 64; attempt++ {
+					var (
+						firstBuf  bytes.Buffer
+						secondBuf bytes.Buffer
+						hook      = &encoderTestEncodee{encode: func(w Writer) (err error) {
+							w.Reset(tt.makeDest(&secondBuf))
+							return w.EncodeString("switched")
+						}}
+						input = map[string]any{
+							"hook":   hook,
+							"str":    "value",
+							"int":    int(42),
+							"neg":    int64(-7),
+							"uint":   uint64(99),
+							"float":  float64(1.5),
+							"bool":   true,
+							"nilval": nil,
+						}
+						err error
+					)
+
+					if err = NewEncoder(tt.makeInitial(&firstBuf)).Encode(input); err != nil {
+						t.Fatalf("attempt %d: Encode = %v, want nil", attempt, err)
+					}
+
+					if secondBuf.Len() > len("switched")+1 {
+						sawSubsequent = true
+					}
+
+					var (
+						combined = append(append([]byte(nil), firstBuf.Bytes()...), secondBuf.Bytes()...)
+						decoded  map[string]any
+					)
+
+					if err = NewDecoder(bytes.NewReader(combined)).Decode(&decoded); err != nil {
+						t.Fatalf("attempt %d: Decode combined = %v", attempt, err)
+					}
+
+					if !reflect.DeepEqual(decoded, want) {
+						t.Fatalf("attempt %d: decoded = %#v, want %#v", attempt, decoded, want)
+					}
+				}
+
+				if !sawSubsequent {
+					t.Fatal("never observed map entries encoded after w.Reset")
+				}
+			})
+		}
+	})
+
+	t.Run("reset to nil matches generic encoder", func(t *testing.T) {
+		var (
+			makeHook = func() *encoderTestEncodee {
+				return &encoderTestEncodee{encode: func(w Writer) (err error) {
+					if err = w.EncodeInt64(1); err != nil {
+						return err
+					}
+
+					w.Reset(nil)
+					return nil
+				}}
+			}
+			singleFast    bytes.Buffer
+			singleGeneric bytes.Buffer
+			singleFastErr = NewEncoder(&singleFast).Encode(map[string]any{"only": makeHook()})
+			singleGenErr  = NewEncoder(&hotPathStreamWriter{buffer: &singleGeneric}).Encode(map[string]any{"only": makeHook()})
+		)
+
+		if singleFastErr != nil || singleGenErr != nil {
+			t.Fatalf("single entry reset(nil): fast=%v generic=%v, want nil", singleFastErr, singleGenErr)
+		}
+
+		if !bytes.Equal(singleFast.Bytes(), singleGeneric.Bytes()) {
+			t.Fatalf("single entry wire mismatch: fast=%x generic=%x", singleFast.Bytes(), singleGeneric.Bytes())
+		}
+
+		var (
+			multiFast    bytes.Buffer
+			multiGeneric bytes.Buffer
+			multiFastErr = NewEncoder(&multiFast).Encode(map[string]any{"a": makeHook(), "b": makeHook()})
+			multiGenErr  = NewEncoder(&hotPathStreamWriter{buffer: &multiGeneric}).Encode(map[string]any{"a": makeHook(), "b": makeHook()})
+		)
+
+		if !errors.Is(multiFastErr, ErrUninitialized) || !errors.Is(multiGenErr, ErrUninitialized) {
+			t.Fatalf("multi hook reset(nil): fast=%v generic=%v, want ErrUninitialized", multiFastErr, multiGenErr)
+		}
+
+		var sawLeafErr bool
+		for attempt := 0; attempt < 64; attempt++ {
+			var (
+				leafBuf bytes.Buffer
+				leafErr = NewEncoder(&leafBuf).Encode(map[string]any{
+					"hook": makeHook(),
+					"k1":   "v1",
+					"k2":   int64(2),
+					"k3":   true,
+					"k4":   nil,
+				})
+			)
+
+			if leafErr != nil {
+				if !errors.Is(leafErr, ErrUninitialized) {
+					t.Fatalf("leaf after reset(nil) = %v, want ErrUninitialized", leafErr)
+				}
+
+				sawLeafErr = true
+				break
+			}
+		}
+
+		if !sawLeafErr {
+			t.Fatal("never observed ErrUninitialized for leaf entries after w.Reset(nil)")
+		}
+	})
+}
+
+func TestStructCursorNestedResetReentrancy(t *testing.T) {
+	type innerWithTrailing struct {
+		Before string
+		Hook   decoderTestDecodee
+		After  int64
+	}
+
+	type outerWithTrailing struct {
+		Head  string
+		Inner innerWithTrailing
+		Tail  string
+		Tags  []string
+		Count int64
+	}
+
+	type innerHookLast struct {
+		Before string
+		Hook   decoderTestDecodee
+	}
+
+	type outerHookLast struct {
+		Head  string
+		Inner innerHookLast
+		Tail  string
+		Tags  []string
+		Count int64
+	}
+
+	var buildWire = func(encode func(w *Writer)) []byte {
+		var (
+			buf bytes.Buffer
+			w   = NewWriter(&buf)
+		)
+
+		encode(w)
+		return buf.Bytes()
+	}
+
+	var makeReader = func(kind string, data []byte) io.Reader {
+		switch kind {
+		case "buffer":
+			return bytes.NewBuffer(append([]byte(nil), data...))
+		case "bytes_reader":
+			return bytes.NewReader(data)
+		default:
+			return &decoderTestReader{data: data, maxRead: 1}
+		}
+	}
+
+	t.Run("nested hook resets to second reader with remaining inner and outer fields", func(t *testing.T) {
+		var (
+			src1 = buildWire(func(w *Writer) {
+				_ = w.EncodeMapHeader(5)
+				_ = w.EncodeString("Head")
+				_ = w.EncodeString("head-1")
+				_ = w.EncodeString("Inner")
+				_ = w.EncodeMapHeader(3)
+				_ = w.EncodeString("Before")
+				_ = w.EncodeString("before-1")
+				_ = w.EncodeString("Hook")
+				_ = w.EncodeString("trigger")
+				// Stale data that must not be read after Reset.
+				_ = w.EncodeString("After")
+				_ = w.EncodeInt64(999)
+				_ = w.EncodeString("Tail")
+				_ = w.EncodeString("stale-tail")
+				_ = w.EncodeString("Tags")
+				_ = w.EncodeArrayHeader(1)
+				_ = w.EncodeString("stale")
+				_ = w.EncodeString("Count")
+				_ = w.EncodeInt64(-1)
+			})
+			src2 = buildWire(func(w *Writer) {
+				_ = w.EncodeString("After")
+				_ = w.EncodeInt64(42)
+				_ = w.EncodeString("Tail")
+				_ = w.EncodeString("tail-2")
+				_ = w.EncodeString("Tags")
+				_ = w.EncodeArrayHeader(2)
+				_ = w.EncodeString("a")
+				_ = w.EncodeString("b")
+				_ = w.EncodeString("Count")
+				_ = w.EncodeInt64(77)
+			})
+		)
+
+		for _, firstKind := range []string{"generic", "buffer", "bytes_reader"} {
+			for _, secondKind := range []string{"generic", "buffer", "bytes_reader"} {
+				t.Run(firstKind+"_to_"+secondKind, func(t *testing.T) {
+					var (
+						got outerWithTrailing
+						err error
+					)
+
+					got.Inner.Hook.decode = func(r Reader) (hookErr error) {
+						var token string
+						if token, hookErr = r.DecodeString(); hookErr != nil {
+							return hookErr
+						}
+
+						if token != "trigger" {
+							return ErrInvalidFormat
+						}
+
+						r.Reset(makeReader(secondKind, src2))
+						return nil
+					}
+
+					if err = NewDecoder(makeReader(firstKind, src1)).Decode(&got); err != nil {
+						t.Fatalf("Decode = %v, want nil", err)
+					}
+
+					if got.Head != "head-1" || got.Inner.Before != "before-1" || got.Inner.After != 42 ||
+						got.Tail != "tail-2" || !reflect.DeepEqual(got.Tags, []string{"a", "b"}) || got.Count != 77 {
+						t.Fatalf("unexpected decoded struct: %+v", got)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("nested hook as last inner field resets to second reader for outer fields", func(t *testing.T) {
+		var (
+			src1 = buildWire(func(w *Writer) {
+				_ = w.EncodeMapHeader(5)
+				_ = w.EncodeString("Head")
+				_ = w.EncodeString("head-1")
+				_ = w.EncodeString("Inner")
+				_ = w.EncodeMapHeader(2)
+				_ = w.EncodeString("Before")
+				_ = w.EncodeString("before-1")
+				_ = w.EncodeString("Hook")
+				_ = w.EncodeString("trigger")
+				// Stale outer fields that must not be read after Reset.
+				_ = w.EncodeString("Tail")
+				_ = w.EncodeString("stale-tail")
+				_ = w.EncodeString("Tags")
+				_ = w.EncodeArrayHeader(1)
+				_ = w.EncodeString("stale")
+				_ = w.EncodeString("Count")
+				_ = w.EncodeInt64(-1)
+			})
+			src2 = buildWire(func(w *Writer) {
+				_ = w.EncodeString("Tail")
+				_ = w.EncodeString("tail-2")
+				_ = w.EncodeString("Tags")
+				_ = w.EncodeArrayHeader(2)
+				_ = w.EncodeString("x")
+				_ = w.EncodeString("y")
+				_ = w.EncodeString("Count")
+				_ = w.EncodeInt64(88)
+			})
+		)
+
+		for _, firstKind := range []string{"generic", "buffer", "bytes_reader"} {
+			for _, secondKind := range []string{"generic", "buffer", "bytes_reader"} {
+				t.Run(firstKind+"_to_"+secondKind, func(t *testing.T) {
+					var (
+						got outerHookLast
+						err error
+					)
+
+					got.Inner.Hook.decode = func(r Reader) (hookErr error) {
+						var token string
+						if token, hookErr = r.DecodeString(); hookErr != nil {
+							return hookErr
+						}
+
+						if token != "trigger" {
+							return ErrInvalidFormat
+						}
+
+						r.Reset(makeReader(secondKind, src2))
+						return nil
+					}
+
+					if err = NewDecoder(makeReader(firstKind, src1)).Decode(&got); err != nil {
+						t.Fatalf("Decode = %v, want nil", err)
+					}
+
+					if got.Head != "head-1" || got.Inner.Before != "before-1" ||
+						got.Tail != "tail-2" || !reflect.DeepEqual(got.Tags, []string{"x", "y"}) || got.Count != 88 {
+						t.Fatalf("unexpected decoded struct: %+v", got)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("nested hook resets to nil before remaining outer fields", func(t *testing.T) {
+		var wire = buildWire(func(w *Writer) {
+			_ = w.EncodeMapHeader(3)
+			_ = w.EncodeString("Head")
+			_ = w.EncodeString("head-1")
+			_ = w.EncodeString("Inner")
+			_ = w.EncodeMapHeader(2)
+			_ = w.EncodeString("Before")
+			_ = w.EncodeString("before-1")
+			_ = w.EncodeString("Hook")
+			_ = w.EncodeString("trigger")
+			_ = w.EncodeString("Tail")
+			_ = w.EncodeString("unreachable")
+		})
+
+		for _, kind := range []string{"generic", "buffer", "bytes_reader"} {
+			t.Run(kind, func(t *testing.T) {
+				var (
+					got outerHookLast
+					err error
+				)
+
+				got.Inner.Hook.decode = func(r Reader) (hookErr error) {
+					if _, hookErr = r.DecodeString(); hookErr != nil {
+						return hookErr
+					}
+
+					r.Reset(nil)
+					return nil
+				}
+
+				err = NewDecoder(makeReader(kind, wire)).Decode(&got)
+				if !errors.Is(err, ErrUninitialized) {
+					t.Fatalf("%s Decode = %v, want ErrUninitialized", kind, err)
+				}
+			})
+		}
+	})
+}
+
+func TestStructCursorSetLimitsReentrancy(t *testing.T) {
+	type nestedLimiter struct {
+		H decoderTestDecodee
+	}
+
+	type directRecord struct {
+		H           decoderTestDecodee
+		LongKeyName int64
+		S           string
+		T           []string
+	}
+
+	type nestedRecord struct {
+		N           nestedLimiter
+		LongKeyName int64
+		S           string
+		T           []string
+	}
+
+	var buildWire = func(encode func(w *Writer)) []byte {
+		var (
+			buf bytes.Buffer
+			w   = NewWriter(&buf)
+		)
+
+		encode(w)
+		return buf.Bytes()
+	}
+
+	var makeReader = func(kind string, data []byte) io.Reader {
+		switch kind {
+		case "buffer":
+			return bytes.NewBuffer(append([]byte(nil), data...))
+		case "bytes_reader":
+			return bytes.NewReader(data)
+		default:
+			return &decoderTestReader{data: data, maxRead: 1}
+		}
+	}
+
+	var limitHook = func(newLimit uint64) func(r Reader) (err error) {
+		return func(r Reader) (err error) {
+			if err = r.DecodeNil(); err != nil {
+				return err
+			}
+
+			return r.SetLimits(ReaderLimits{MaxPayloadBytes: newLimit})
+		}
+	}
+
+	var str8Value = strings.Repeat("z", 40)
+
+	var lowerCases = []struct {
+		name   string
+		nested bool
+		wire   []byte
+	}{
+		{
+			name: "direct_fixstr_key",
+			wire: buildWire(func(w *Writer) {
+				_ = w.EncodeMapHeader(2)
+				_ = w.EncodeString("H")
+				_ = w.EncodeNil()
+				_ = w.EncodeString("LongKeyName")
+				_ = w.EncodeInt64(1)
+			}),
+		},
+		{
+			name: "direct_fixstr_string_field",
+			wire: buildWire(func(w *Writer) {
+				_ = w.EncodeMapHeader(2)
+				_ = w.EncodeString("H")
+				_ = w.EncodeNil()
+				_ = w.EncodeString("S")
+				_ = w.EncodeString("too-long")
+			}),
+		},
+		{
+			name: "direct_str8_string_field",
+			wire: buildWire(func(w *Writer) {
+				_ = w.EncodeMapHeader(2)
+				_ = w.EncodeString("H")
+				_ = w.EncodeNil()
+				_ = w.EncodeString("S")
+				_ = w.EncodeString(str8Value)
+			}),
+		},
+		{
+			name: "direct_string_slice_field",
+			wire: buildWire(func(w *Writer) {
+				_ = w.EncodeMapHeader(2)
+				_ = w.EncodeString("H")
+				_ = w.EncodeNil()
+				_ = w.EncodeString("T")
+				_ = w.EncodeArrayHeader(2)
+				_ = w.EncodeString("ok")
+				_ = w.EncodeString("too-long")
+			}),
+		},
+		{
+			name:   "nested_fixstr_key",
+			nested: true,
+			wire: buildWire(func(w *Writer) {
+				_ = w.EncodeMapHeader(2)
+				_ = w.EncodeString("N")
+				_ = w.EncodeMapHeader(1)
+				_ = w.EncodeString("H")
+				_ = w.EncodeNil()
+				_ = w.EncodeString("LongKeyName")
+				_ = w.EncodeInt64(1)
+			}),
+		},
+		{
+			name:   "nested_fixstr_string_field",
+			nested: true,
+			wire: buildWire(func(w *Writer) {
+				_ = w.EncodeMapHeader(2)
+				_ = w.EncodeString("N")
+				_ = w.EncodeMapHeader(1)
+				_ = w.EncodeString("H")
+				_ = w.EncodeNil()
+				_ = w.EncodeString("S")
+				_ = w.EncodeString("too-long")
+			}),
+		},
+		{
+			name:   "nested_str8_string_field",
+			nested: true,
+			wire: buildWire(func(w *Writer) {
+				_ = w.EncodeMapHeader(2)
+				_ = w.EncodeString("N")
+				_ = w.EncodeMapHeader(1)
+				_ = w.EncodeString("H")
+				_ = w.EncodeNil()
+				_ = w.EncodeString("S")
+				_ = w.EncodeString(str8Value)
+			}),
+		},
+		{
+			name:   "nested_string_slice_field",
+			nested: true,
+			wire: buildWire(func(w *Writer) {
+				_ = w.EncodeMapHeader(2)
+				_ = w.EncodeString("N")
+				_ = w.EncodeMapHeader(1)
+				_ = w.EncodeString("H")
+				_ = w.EncodeNil()
+				_ = w.EncodeString("T")
+				_ = w.EncodeArrayHeader(2)
+				_ = w.EncodeString("ok")
+				_ = w.EncodeString("too-long")
+			}),
+		},
+	}
+
+	for _, tt := range lowerCases {
+		t.Run("lower/"+tt.name, func(t *testing.T) {
+			for _, kind := range []string{"generic", "buffer", "bytes_reader"} {
+				t.Run(kind, func(t *testing.T) {
+					var (
+						dec = NewDecoder(makeReader(kind, tt.wire))
+						err error
+					)
+
+					if tt.nested {
+						var dst nestedRecord
+						dst.N.H.decode = limitHook(4)
+						err = dec.Decode(&dst)
+					} else {
+						var dst directRecord
+						dst.H.decode = limitHook(4)
+						err = dec.Decode(&dst)
+					}
+
+					if !errors.Is(err, ErrLimitExceeded) {
+						t.Fatalf("%s Decode = %v, want ErrLimitExceeded", kind, err)
+					}
+				})
+			}
+		})
+	}
+
+	t.Run("relax_limit_direct_and_nested", func(t *testing.T) {
+		var (
+			directWire = buildWire(func(w *Writer) {
+				_ = w.EncodeMapHeader(4)
+				_ = w.EncodeString("H")
+				_ = w.EncodeNil()
+				_ = w.EncodeString("LongKeyName")
+				_ = w.EncodeInt64(9)
+				_ = w.EncodeString("S")
+				_ = w.EncodeString("longer-value")
+				_ = w.EncodeString("T")
+				_ = w.EncodeArrayHeader(1)
+				_ = w.EncodeString("longer-item")
+			})
+			nestedWire = buildWire(func(w *Writer) {
+				_ = w.EncodeMapHeader(4)
+				_ = w.EncodeString("N")
+				_ = w.EncodeMapHeader(1)
+				_ = w.EncodeString("H")
+				_ = w.EncodeNil()
+				_ = w.EncodeString("LongKeyName")
+				_ = w.EncodeInt64(9)
+				_ = w.EncodeString("S")
+				_ = w.EncodeString("longer-value")
+				_ = w.EncodeString("T")
+				_ = w.EncodeArrayHeader(1)
+				_ = w.EncodeString("longer-item")
+			})
+		)
+
+		for _, kind := range []string{"generic", "buffer", "bytes_reader"} {
+			t.Run("direct/"+kind, func(t *testing.T) {
+				var (
+					dec = NewDecoder(makeReader(kind, directWire))
+					dst directRecord
+					err error
+				)
+
+				if err = dec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 4}); err != nil {
+					t.Fatal(err)
+				}
+
+				dst.H.decode = limitHook(64)
+				if err = dec.Decode(&dst); err != nil {
+					t.Fatalf("%s Decode = %v, want nil", kind, err)
+				}
+
+				if dst.LongKeyName != 9 || dst.S != "longer-value" || !reflect.DeepEqual(dst.T, []string{"longer-item"}) {
+					t.Fatalf("%s unexpected decoded struct: %+v", kind, dst)
+				}
+			})
+
+			t.Run("nested/"+kind, func(t *testing.T) {
+				var (
+					dec = NewDecoder(makeReader(kind, nestedWire))
+					dst nestedRecord
+					err error
+				)
+
+				if err = dec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 4}); err != nil {
+					t.Fatal(err)
+				}
+
+				dst.N.H.decode = limitHook(64)
+				if err = dec.Decode(&dst); err != nil {
+					t.Fatalf("%s Decode = %v, want nil", kind, err)
+				}
+
+				if dst.LongKeyName != 9 || dst.S != "longer-value" || !reflect.DeepEqual(dst.T, []string{"longer-item"}) {
+					t.Fatalf("%s unexpected decoded struct: %+v", kind, dst)
+				}
+			})
+		}
+	})
+}

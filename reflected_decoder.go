@@ -2735,6 +2735,16 @@ func (d *reflectedDecoder) decodeStructBufferCursor(value reflect.Value, fields 
 				return nil, 0, err
 			}
 
+			var s = d.reader.state
+			if s.err != nil {
+				return nil, 0, s.err
+			}
+
+			if s.kind != readerKindBytesBuffer || s.reader != bb || s.hasTag || s.eof {
+				return nil, 0, d.decodeStructRemaining(value, fields, fieldsByName, depth, index+1, count)
+			}
+
+			maxPayload = s.limits.MaxPayloadBytes
 			continue
 		}
 
@@ -2760,10 +2770,15 @@ func (d *reflectedDecoder) decodeStructBufferCursor(value reflect.Value, fields 
 		}
 
 		var s = d.reader.state
+		if s.err != nil {
+			return nil, 0, s.err
+		}
+
 		if s.kind != readerKindBytesBuffer || s.reader != bb || s.hasTag || s.eof {
 			return nil, 0, d.decodeStructRemaining(value, fields, fieldsByName, depth, index+1, count)
 		}
 
+		maxPayload = s.limits.MaxPayloadBytes
 		raw = bb.Bytes()
 		pos = 0
 	}
@@ -3144,6 +3159,16 @@ func (d *reflectedDecoder) decodeStructReaderCursor(value reflect.Value, fields 
 				return 0, 0, err
 			}
 
+			var s = d.reader.state
+			if s.err != nil {
+				return 0, 0, s.err
+			}
+
+			if s.kind != readerKindBytesReader || s.reader != br || s.hasTag || s.eof {
+				return 0, 0, d.decodeStructRemaining(value, fields, fieldsByName, depth, index+1, count)
+			}
+
+			maxPayload = s.limits.MaxPayloadBytes
 			continue
 		}
 
@@ -3171,9 +3196,15 @@ func (d *reflectedDecoder) decodeStructReaderCursor(value reflect.Value, fields 
 		}
 
 		var s = d.reader.state
+		if s.err != nil {
+			return 0, 0, s.err
+		}
+
 		if s.kind != readerKindBytesReader || s.reader != br || s.hasTag || s.eof {
 			return 0, 0, d.decodeStructRemaining(value, fields, fieldsByName, depth, index+1, count)
 		}
+
+		maxPayload = s.limits.MaxPayloadBytes
 	}
 	return pos, n, nil
 }

@@ -980,6 +980,18 @@ func (e *reflectedEncoder) encodeBufferMapStringAny(value map[string]any, depth 
 
 	dst = dst[:cap(dst)]
 	for key, item := range value {
+		if buf == nil {
+			if err = e.writer.EncodeString(key); err != nil {
+				return err
+			}
+
+			if err = e.encodeAny(item, depth+1); err != nil {
+				return err
+			}
+
+			continue
+		}
+
 		var keyLen = len(key)
 		if uint64(keyLen) > math.MaxUint32 {
 			_, _ = buf.Write(dst[:pos])
@@ -988,18 +1000,28 @@ func (e *reflectedEncoder) encodeBufferMapStringAny(value map[string]any, depth 
 
 		if keyLen > math.MaxInt-14 {
 			_, _ = buf.Write(dst[:pos])
+			pos = 0
 			e.writer.writeBufferString(key)
 			if err = e.encodeAny(item, depth+1); err != nil {
 				return err
+			}
+
+			if e.writer.state == nil {
+				return ErrUninitialized
 			}
 
 			if e.writer.state.err != nil {
 				return e.writer.state.err
 			}
 
+			if e.writer.state.writer == nil || e.writer.state.bufferWriter != buf {
+				buf = nil
+				dst = nil
+				continue
+			}
+
 			dst = buf.AvailableBuffer()
 			dst = dst[:cap(dst)]
-			pos = 0
 			continue
 		}
 
@@ -1138,15 +1160,28 @@ func (e *reflectedEncoder) encodeBufferMapStringAny(value map[string]any, depth 
 				return err
 			}
 
+			if e.writer.state == nil {
+				return ErrUninitialized
+			}
+
 			if e.writer.state.err != nil {
 				return e.writer.state.err
+			}
+
+			if e.writer.state.writer == nil || e.writer.state.bufferWriter != buf {
+				buf = nil
+				dst = nil
+				continue
 			}
 
 			dst = buf.AvailableBuffer()
 			dst = dst[:cap(dst)]
 		}
 	}
-	_, _ = buf.Write(dst[:pos])
+	if buf != nil {
+		_, _ = buf.Write(dst[:pos])
+	}
+
 	return nil
 }
 
