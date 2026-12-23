@@ -640,3 +640,5 @@ Streaming transfers and bounded Skip are implemented.
 [AGENTS.md](AGENTS.md) permits AI assistance with production code, refactoring,
 documentation, and tests within the requested scope. Human maintainers guide
 design and review. Follow [STYLEGUIDE.md](STYLEGUIDE.md) for all contributions.
+
+![MessagePack footer](footer.webp)
