@@ -112,18 +112,60 @@ func (e *reflectedEncoder) encodeConcrete(value any) (handled bool, err error) {
 		return true, e.encodeAnySlice(v, 0)
 	case map[string]string:
 		return true, e.encodeMapStringString(v, 0)
+	case *map[string]string:
+		if v == nil {
+			return true, e.writer.EncodeNil()
+		}
+
+		return true, e.encodeMapStringString(*v, 1)
 	case map[string]int:
 		return true, e.encodeMapStringInt(v, 0)
+	case *map[string]int:
+		if v == nil {
+			return true, e.writer.EncodeNil()
+		}
+
+		return true, e.encodeMapStringInt(*v, 1)
 	case map[string]int64:
 		return true, e.encodeMapStringInt64(v, 0)
+	case *map[string]int64:
+		if v == nil {
+			return true, e.writer.EncodeNil()
+		}
+
+		return true, e.encodeMapStringInt64(*v, 1)
 	case map[string]uint64:
 		return true, e.encodeMapStringUint64(v, 0)
+	case *map[string]uint64:
+		if v == nil {
+			return true, e.writer.EncodeNil()
+		}
+
+		return true, e.encodeMapStringUint64(*v, 1)
 	case map[string]float64:
 		return true, e.encodeMapStringFloat64(v, 0)
+	case *map[string]float64:
+		if v == nil {
+			return true, e.writer.EncodeNil()
+		}
+
+		return true, e.encodeMapStringFloat64(*v, 1)
 	case map[string]bool:
 		return true, e.encodeMapStringBool(v, 0)
+	case *map[string]bool:
+		if v == nil {
+			return true, e.writer.EncodeNil()
+		}
+
+		return true, e.encodeMapStringBool(*v, 1)
 	case map[string]any:
 		return true, e.encodeMapStringAny(v, 0)
+	case *map[string]any:
+		if v == nil {
+			return true, e.writer.EncodeNil()
+		}
+
+		return true, e.encodeMapStringAny(*v, 1)
 	case map[any]any:
 		return true, e.encodeMapAnyAny(v, 0)
 	default:
@@ -258,18 +300,88 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		return e.encodeAnySlice(v, depth)
 	case map[string]string:
 		return e.encodeMapStringString(v, depth)
+	case *map[string]string:
+		if v == nil {
+			return e.writer.EncodeNil()
+		}
+
+		if depth+1 == maximumReflectionDepth {
+			return e.fail(ErrLimitExceeded)
+		}
+
+		return e.encodeMapStringString(*v, depth+1)
 	case map[string]int:
 		return e.encodeMapStringInt(v, depth)
+	case *map[string]int:
+		if v == nil {
+			return e.writer.EncodeNil()
+		}
+
+		if depth+1 == maximumReflectionDepth {
+			return e.fail(ErrLimitExceeded)
+		}
+
+		return e.encodeMapStringInt(*v, depth+1)
 	case map[string]int64:
 		return e.encodeMapStringInt64(v, depth)
+	case *map[string]int64:
+		if v == nil {
+			return e.writer.EncodeNil()
+		}
+
+		if depth+1 == maximumReflectionDepth {
+			return e.fail(ErrLimitExceeded)
+		}
+
+		return e.encodeMapStringInt64(*v, depth+1)
 	case map[string]uint64:
 		return e.encodeMapStringUint64(v, depth)
+	case *map[string]uint64:
+		if v == nil {
+			return e.writer.EncodeNil()
+		}
+
+		if depth+1 == maximumReflectionDepth {
+			return e.fail(ErrLimitExceeded)
+		}
+
+		return e.encodeMapStringUint64(*v, depth+1)
 	case map[string]float64:
 		return e.encodeMapStringFloat64(v, depth)
+	case *map[string]float64:
+		if v == nil {
+			return e.writer.EncodeNil()
+		}
+
+		if depth+1 == maximumReflectionDepth {
+			return e.fail(ErrLimitExceeded)
+		}
+
+		return e.encodeMapStringFloat64(*v, depth+1)
 	case map[string]bool:
 		return e.encodeMapStringBool(v, depth)
+	case *map[string]bool:
+		if v == nil {
+			return e.writer.EncodeNil()
+		}
+
+		if depth+1 == maximumReflectionDepth {
+			return e.fail(ErrLimitExceeded)
+		}
+
+		return e.encodeMapStringBool(*v, depth+1)
 	case map[string]any:
 		return e.encodeMapStringAny(v, depth)
+	case *map[string]any:
+		if v == nil {
+			return e.writer.EncodeNil()
+		}
+
+		if depth+1 == maximumReflectionDepth {
+			return e.fail(ErrLimitExceeded)
+		}
+
+		return e.encodeMapStringAny(*v, depth+1)
 	case map[any]any:
 		return e.encodeMapAnyAny(v, depth)
 	default:
@@ -651,9 +763,27 @@ func (e *reflectedEncoder) encodeAnySlice(value []any, depth int) (err error) {
 	return nil
 }
 
+func (e *reflectedEncoder) canBatchLeafMap(length int, depth int) (ok bool) {
+	return e.writer.state.bufferWriter != nil &&
+		e.writer.state.err == nil &&
+		uint64(length) <= math.MaxUint32 &&
+		(length == 0 || depth+1 < maximumReflectionDepth)
+}
+
+func (e *reflectedEncoder) canBatchMapStringAny(length int, depth int) (ok bool) {
+	return e.writer.state.bufferWriter != nil &&
+		e.writer.state.err == nil &&
+		uint64(length) <= math.MaxUint32 &&
+		(length == 0 || depth+2 < maximumReflectionDepth)
+}
+
 func (e *reflectedEncoder) encodeMapStringString(value map[string]string, depth int) (err error) {
 	if value == nil {
 		return e.writer.EncodeNil()
+	}
+
+	if e.canBatchLeafMap(len(value), depth) {
+		return e.writer.encodeBufferMapStringString(value)
 	}
 
 	if err = e.encodeMapHeader(len(value), depth, true); err != nil {
@@ -677,6 +807,10 @@ func (e *reflectedEncoder) encodeMapStringInt(value map[string]int, depth int) (
 		return e.writer.EncodeNil()
 	}
 
+	if e.canBatchLeafMap(len(value), depth) {
+		return e.writer.encodeBufferMapStringInt(value)
+	}
+
 	if err = e.encodeMapHeader(len(value), depth, true); err != nil {
 		return err
 	}
@@ -696,6 +830,10 @@ func (e *reflectedEncoder) encodeMapStringInt(value map[string]int, depth int) (
 func (e *reflectedEncoder) encodeMapStringInt64(value map[string]int64, depth int) (err error) {
 	if value == nil {
 		return e.writer.EncodeNil()
+	}
+
+	if e.canBatchLeafMap(len(value), depth) {
+		return e.writer.encodeBufferMapStringInt64(value)
 	}
 
 	if err = e.encodeMapHeader(len(value), depth, true); err != nil {
@@ -719,6 +857,10 @@ func (e *reflectedEncoder) encodeMapStringUint64(value map[string]uint64, depth 
 		return e.writer.EncodeNil()
 	}
 
+	if e.canBatchLeafMap(len(value), depth) {
+		return e.writer.encodeBufferMapStringUint64(value)
+	}
+
 	if err = e.encodeMapHeader(len(value), depth, true); err != nil {
 		return err
 	}
@@ -738,6 +880,10 @@ func (e *reflectedEncoder) encodeMapStringUint64(value map[string]uint64, depth 
 func (e *reflectedEncoder) encodeMapStringFloat64(value map[string]float64, depth int) (err error) {
 	if value == nil {
 		return e.writer.EncodeNil()
+	}
+
+	if e.canBatchLeafMap(len(value), depth) {
+		return e.writer.encodeBufferMapStringFloat64(value)
 	}
 
 	if err = e.encodeMapHeader(len(value), depth, true); err != nil {
@@ -761,6 +907,10 @@ func (e *reflectedEncoder) encodeMapStringBool(value map[string]bool, depth int)
 		return e.writer.EncodeNil()
 	}
 
+	if e.canBatchLeafMap(len(value), depth) {
+		return e.writer.encodeBufferMapStringBool(value)
+	}
+
 	if err = e.encodeMapHeader(len(value), depth, true); err != nil {
 		return err
 	}
@@ -782,6 +932,10 @@ func (e *reflectedEncoder) encodeMapStringAny(value map[string]any, depth int) (
 		return e.writer.EncodeNil()
 	}
 
+	if e.canBatchMapStringAny(len(value), depth) {
+		return e.encodeBufferMapStringAny(value, depth)
+	}
+
 	if err = e.encodeMapHeader(len(value), depth, true); err != nil {
 		return err
 	}
@@ -795,6 +949,239 @@ func (e *reflectedEncoder) encodeMapStringAny(value map[string]any, depth int) (
 			return err
 		}
 	}
+	return nil
+}
+
+func (e *reflectedEncoder) encodeBufferMapStringAny(value map[string]any, depth int) (err error) {
+	var buf = e.writer.state.bufferWriter
+	if len(value) == 0 {
+		_ = buf.WriteByte(0x80)
+		return nil
+	}
+
+	var (
+		count     = uint32(len(value))
+		headerLen = mapHeaderLen(count)
+		initial   = len(value)
+	)
+
+	if initial > batchMapGrowElems {
+		initial = batchMapGrowElems
+	}
+
+	if buf.Available() < headerLen+initial*2 {
+		buf.Grow(headerLen + initial*16)
+	}
+
+	var (
+		dst = buf.AvailableBuffer()
+		pos = putMapHeader(dst[:headerLen], count)
+	)
+
+	dst = dst[:cap(dst)]
+	for key, item := range value {
+		if buf == nil {
+			if err = e.writer.EncodeString(key); err != nil {
+				return err
+			}
+
+			if err = e.encodeAny(item, depth+1); err != nil {
+				return err
+			}
+
+			continue
+		}
+
+		var keyLen = len(key)
+		if uint64(keyLen) > math.MaxUint32 {
+			_, _ = buf.Write(dst[:pos])
+			return ErrOverflow
+		}
+
+		if keyLen > math.MaxInt-14 {
+			_, _ = buf.Write(dst[:pos])
+			pos = 0
+			e.writer.writeBufferString(key)
+			if err = e.encodeAny(item, depth+1); err != nil {
+				return err
+			}
+
+			if e.writer.state == nil {
+				return ErrUninitialized
+			}
+
+			if e.writer.state.err != nil {
+				return e.writer.state.err
+			}
+
+			if e.writer.state.writer == nil || e.writer.state.bufferWriter != buf {
+				buf = nil
+				dst = nil
+				continue
+			}
+
+			dst = buf.AvailableBuffer()
+			dst = dst[:cap(dst)]
+			continue
+		}
+
+		switch val := item.(type) {
+		case nil:
+			var need = 6 + keyLen
+			if need > len(dst)-pos {
+				need = stringHeaderLen(keyLen) + keyLen + 1
+				if need > len(dst)-pos {
+					dst = flushAndGrowBuffer(buf, dst, pos, need)
+					pos = 0
+				}
+			}
+
+			pos += putString(dst[pos:], key)
+			dst[pos] = 0xc0
+			pos++
+		case bool:
+			var need = 6 + keyLen
+			if need > len(dst)-pos {
+				need = stringHeaderLen(keyLen) + keyLen + 1
+				if need > len(dst)-pos {
+					dst = flushAndGrowBuffer(buf, dst, pos, need)
+					pos = 0
+				}
+			}
+
+			pos += putString(dst[pos:], key)
+			var tag byte = 0xc2
+			if val {
+				tag = 0xc3
+			}
+
+			dst[pos] = tag
+			pos++
+		case string:
+			var valLen = len(val)
+			if uint64(valLen) > math.MaxUint32 {
+				_, _ = buf.Write(dst[:pos])
+				e.writer.writeBufferString(key)
+				return ErrOverflow
+			}
+
+			if valLen > math.MaxInt-10-keyLen {
+				_, _ = buf.Write(dst[:pos])
+				e.writer.writeBufferString(key)
+				e.writer.writeBufferString(val)
+				dst = buf.AvailableBuffer()
+				dst = dst[:cap(dst)]
+				pos = 0
+				continue
+			}
+
+			var need = 10 + keyLen + valLen
+			if need > len(dst)-pos {
+				need = stringHeaderLen(keyLen) + keyLen + stringHeaderLen(valLen) + valLen
+				if need > len(dst)-pos {
+					dst = flushAndGrowBuffer(buf, dst, pos, need)
+					pos = 0
+				}
+			}
+
+			pos += putString(dst[pos:], key)
+			pos += putString(dst[pos:], val)
+		case int:
+			var (
+				signed = int64(val)
+				need   = 14 + keyLen
+			)
+
+			if need > len(dst)-pos {
+				need = stringHeaderLen(keyLen) + keyLen + int64WireLen(signed)
+				if need > len(dst)-pos {
+					dst = flushAndGrowBuffer(buf, dst, pos, need)
+					pos = 0
+				}
+			}
+
+			pos += putString(dst[pos:], key)
+			if signed >= 0 {
+				pos += putUint64(dst[pos:], uint64(signed))
+			} else {
+				pos += putNegativeInt64(dst[pos:], signed)
+			}
+		case int64:
+			var need = 14 + keyLen
+			if need > len(dst)-pos {
+				need = stringHeaderLen(keyLen) + keyLen + int64WireLen(val)
+				if need > len(dst)-pos {
+					dst = flushAndGrowBuffer(buf, dst, pos, need)
+					pos = 0
+				}
+			}
+
+			pos += putString(dst[pos:], key)
+			if val >= 0 {
+				pos += putUint64(dst[pos:], uint64(val))
+			} else {
+				pos += putNegativeInt64(dst[pos:], val)
+			}
+		case uint64:
+			var need = 14 + keyLen
+			if need > len(dst)-pos {
+				need = stringHeaderLen(keyLen) + keyLen + uint64WireLen(val)
+				if need > len(dst)-pos {
+					dst = flushAndGrowBuffer(buf, dst, pos, need)
+					pos = 0
+				}
+			}
+
+			pos += putString(dst[pos:], key)
+			pos += putUint64(dst[pos:], val)
+		case float64:
+			var need = 14 + keyLen
+			if need > len(dst)-pos {
+				need = stringHeaderLen(keyLen) + keyLen + 9
+				if need > len(dst)-pos {
+					dst = flushAndGrowBuffer(buf, dst, pos, need)
+					pos = 0
+				}
+			}
+
+			pos += putString(dst[pos:], key)
+			pos += putFloat64(dst[pos:], val)
+		default:
+			if 5+keyLen <= len(dst)-pos {
+				pos += putString(dst[pos:], key)
+				_, _ = buf.Write(dst[:pos])
+			} else {
+				_, _ = buf.Write(dst[:pos])
+				e.writer.writeBufferString(key)
+			}
+
+			pos = 0
+			if err = e.encodeAny(item, depth+1); err != nil {
+				return err
+			}
+
+			if e.writer.state == nil {
+				return ErrUninitialized
+			}
+
+			if e.writer.state.err != nil {
+				return e.writer.state.err
+			}
+
+			if e.writer.state.writer == nil || e.writer.state.bufferWriter != buf {
+				buf = nil
+				dst = nil
+				continue
+			}
+
+			dst = buf.AvailableBuffer()
+			dst = dst[:cap(dst)]
+		}
+	}
+	if buf != nil {
+		_, _ = buf.Write(dst[:pos])
+	}
+
 	return nil
 }
 

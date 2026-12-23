@@ -12,6 +12,7 @@ import (
 const (
 	payloadBufferSize  = 32768
 	batchIntChunkElems = 64
+	batchMapGrowElems  = 64
 )
 
 // NewWriter attaches a Writer to dst without taking ownership or buffering output.
@@ -1173,4 +1174,603 @@ func (w *Writer) encodeBufferStringSlice(value []string) (ok bool) {
 	}
 	_, _ = buf.Write(dst)
 	return true
+}
+
+func mapHeaderLen(count uint32) (n int) {
+	if count <= 15 {
+		return 1
+	}
+
+	if count <= math.MaxUint16 {
+		return 3
+	}
+
+	return 5
+}
+
+func putMapHeader(dst []byte, count uint32) (n int) {
+	if count <= 15 {
+		dst[0] = 0x80 | byte(count)
+		return 1
+	}
+
+	if count <= math.MaxUint16 {
+		dst[0] = 0xde
+		binary.BigEndian.PutUint16(dst[1:3], uint16(count))
+		return 3
+	}
+
+	dst[0] = 0xdf
+	binary.BigEndian.PutUint32(dst[1:5], count)
+	return 5
+}
+
+func stringHeaderLen(length int) (n int) {
+	if length <= 31 {
+		return 1
+	}
+
+	if length <= math.MaxUint8 {
+		return 2
+	}
+
+	if length <= math.MaxUint16 {
+		return 3
+	}
+
+	return 5
+}
+
+func putString(dst []byte, value string) (n int) {
+	var length = len(value)
+	if length <= 31 {
+		dst[0] = 0xa0 | byte(length)
+		n = 1
+	} else if length <= math.MaxUint8 {
+		dst[0], dst[1] = 0xd9, byte(length)
+		n = 2
+	} else if length <= math.MaxUint16 {
+		dst[0] = 0xda
+		binary.BigEndian.PutUint16(dst[1:], uint16(length))
+		n = 3
+	} else {
+		dst[0] = 0xdb
+		binary.BigEndian.PutUint32(dst[1:], uint32(length))
+		n = 5
+	}
+
+	return n + copy(dst[n:], value)
+}
+
+func uint64WireLen(value uint64) (n int) {
+	switch {
+	case value <= 127:
+		return 1
+	case value <= math.MaxUint8:
+		return 2
+	case value <= math.MaxUint16:
+		return 3
+	case value <= math.MaxUint32:
+		return 5
+	default:
+		return 9
+	}
+}
+
+func int64WireLen(value int64) (n int) {
+	if value >= -32 && value <= 127 {
+		return 1
+	}
+
+	if value >= 0 {
+		return uint64WireLen(uint64(value))
+	}
+
+	switch {
+	case value >= math.MinInt8:
+		return 2
+	case value >= math.MinInt16:
+		return 3
+	case value >= math.MinInt32:
+		return 5
+	default:
+		return 9
+	}
+}
+
+func putUint64(dst []byte, value uint64) (n int) {
+	if value <= 127 {
+		dst[0] = byte(value)
+		return 1
+	}
+
+	if value <= math.MaxUint8 {
+		dst[0] = 0xcc
+		dst[1] = byte(value)
+		return 2
+	}
+
+	if value <= math.MaxUint16 {
+		dst[0] = 0xcd
+		binary.BigEndian.PutUint16(dst[1:], uint16(value))
+		return 3
+	}
+
+	if value <= math.MaxUint32 {
+		dst[0] = 0xce
+		binary.BigEndian.PutUint32(dst[1:], uint32(value))
+		return 5
+	}
+
+	dst[0] = 0xcf
+	binary.BigEndian.PutUint64(dst[1:], value)
+	return 9
+}
+
+func putNegativeInt64(dst []byte, value int64) (n int) {
+	if value >= -32 {
+		dst[0] = byte(value)
+		return 1
+	}
+
+	if value >= math.MinInt8 {
+		dst[0] = 0xd0
+		dst[1] = byte(value)
+		return 2
+	}
+
+	if value >= math.MinInt16 {
+		dst[0] = 0xd1
+		binary.BigEndian.PutUint16(dst[1:], uint16(value))
+		return 3
+	}
+
+	if value >= math.MinInt32 {
+		dst[0] = 0xd2
+		binary.BigEndian.PutUint32(dst[1:], uint32(value))
+		return 5
+	}
+
+	dst[0] = 0xd3
+	binary.BigEndian.PutUint64(dst[1:], uint64(value))
+	return 9
+}
+
+func putFloat64(dst []byte, value float64) (n int) {
+	dst[0] = 0xcb
+	binary.BigEndian.PutUint64(dst[1:9], math.Float64bits(value))
+	return 9
+}
+
+func flushAndGrowBuffer(buf *bytes.Buffer, dst []byte, pos int, need int) (next []byte) {
+	_, _ = buf.Write(dst[:pos])
+	buf.Grow(need)
+	next = buf.AvailableBuffer()
+	return next[:cap(next)]
+}
+
+func (w *Writer) writeBufferString(value string) {
+	var buf = w.state.bufferWriter
+	switch {
+	case len(value) <= 31:
+		_ = buf.WriteByte(0xa0 | byte(len(value)))
+	case len(value) <= math.MaxUint8:
+		w.state.scratch[0], w.state.scratch[1] = 0xd9, byte(len(value))
+		_, _ = buf.Write(w.state.scratch[:2])
+	default:
+		w.writeBufferPayloadHeader(uint64(len(value)), true)
+	}
+
+	if len(value) > 0 {
+		_, _ = buf.WriteString(value)
+	}
+}
+
+func (w *Writer) encodeBufferMapStringString(value map[string]string) (err error) {
+	var buf = w.state.bufferWriter
+	if len(value) == 0 {
+		_ = buf.WriteByte(0x80)
+		return nil
+	}
+
+	var (
+		count     = uint32(len(value))
+		headerLen = mapHeaderLen(count)
+		initial   = len(value)
+	)
+
+	if initial > batchMapGrowElems {
+		initial = batchMapGrowElems
+	}
+
+	if buf.Available() < headerLen+initial*2 {
+		buf.Grow(headerLen + initial*24)
+	}
+
+	var (
+		dst = buf.AvailableBuffer()
+		pos = putMapHeader(dst[:headerLen], count)
+	)
+
+	dst = dst[:cap(dst)]
+	for key, item := range value {
+		var (
+			keyLen  = len(key)
+			itemLen = len(item)
+		)
+
+		if uint64(keyLen) > math.MaxUint32 {
+			_, _ = buf.Write(dst[:pos])
+			return ErrOverflow
+		}
+
+		if uint64(itemLen) > math.MaxUint32 {
+			_, _ = buf.Write(dst[:pos])
+			w.writeBufferString(key)
+			return ErrOverflow
+		}
+
+		if keyLen > math.MaxInt-10 || itemLen > math.MaxInt-10-keyLen {
+			_, _ = buf.Write(dst[:pos])
+			w.writeBufferString(key)
+			w.writeBufferString(item)
+			dst = buf.AvailableBuffer()
+			dst = dst[:cap(dst)]
+			pos = 0
+			continue
+		}
+
+		var need = 10 + keyLen + itemLen
+		if need > len(dst)-pos {
+			need = stringHeaderLen(keyLen) + keyLen + stringHeaderLen(itemLen) + itemLen
+			if need > len(dst)-pos {
+				dst = flushAndGrowBuffer(buf, dst, pos, need)
+				pos = 0
+			}
+		}
+
+		pos += putString(dst[pos:], key)
+		pos += putString(dst[pos:], item)
+	}
+	_, _ = buf.Write(dst[:pos])
+	return nil
+}
+
+func (w *Writer) encodeBufferMapStringInt(value map[string]int) (err error) {
+	var buf = w.state.bufferWriter
+	if len(value) == 0 {
+		_ = buf.WriteByte(0x80)
+		return nil
+	}
+
+	var (
+		count     = uint32(len(value))
+		headerLen = mapHeaderLen(count)
+		initial   = len(value)
+	)
+
+	if initial > batchMapGrowElems {
+		initial = batchMapGrowElems
+	}
+
+	if buf.Available() < headerLen+initial*2 {
+		buf.Grow(headerLen + initial*16)
+	}
+
+	var (
+		dst = buf.AvailableBuffer()
+		pos = putMapHeader(dst[:headerLen], count)
+	)
+
+	dst = dst[:cap(dst)]
+	for key, item := range value {
+		var (
+			keyLen = len(key)
+			signed = int64(item)
+		)
+
+		if uint64(keyLen) > math.MaxUint32 {
+			_, _ = buf.Write(dst[:pos])
+			return ErrOverflow
+		}
+
+		if keyLen > math.MaxInt-14 {
+			_, _ = buf.Write(dst[:pos])
+			w.writeBufferString(key)
+			var n int
+			if signed >= 0 {
+				n = putUint64(w.state.scratch[:9], uint64(signed))
+			} else {
+				n = putNegativeInt64(w.state.scratch[:9], signed)
+			}
+
+			_, _ = buf.Write(w.state.scratch[:n])
+			dst = buf.AvailableBuffer()
+			dst = dst[:cap(dst)]
+			pos = 0
+			continue
+		}
+
+		var need = 14 + keyLen
+		if need > len(dst)-pos {
+			need = stringHeaderLen(keyLen) + keyLen + int64WireLen(signed)
+			if need > len(dst)-pos {
+				dst = flushAndGrowBuffer(buf, dst, pos, need)
+				pos = 0
+			}
+		}
+
+		pos += putString(dst[pos:], key)
+		if signed >= 0 {
+			pos += putUint64(dst[pos:], uint64(signed))
+		} else {
+			pos += putNegativeInt64(dst[pos:], signed)
+		}
+	}
+	_, _ = buf.Write(dst[:pos])
+	return nil
+}
+
+func (w *Writer) encodeBufferMapStringInt64(value map[string]int64) (err error) {
+	var buf = w.state.bufferWriter
+	if len(value) == 0 {
+		_ = buf.WriteByte(0x80)
+		return nil
+	}
+
+	var (
+		count     = uint32(len(value))
+		headerLen = mapHeaderLen(count)
+		initial   = len(value)
+	)
+
+	if initial > batchMapGrowElems {
+		initial = batchMapGrowElems
+	}
+
+	if buf.Available() < headerLen+initial*2 {
+		buf.Grow(headerLen + initial*16)
+	}
+
+	var (
+		dst = buf.AvailableBuffer()
+		pos = putMapHeader(dst[:headerLen], count)
+	)
+
+	dst = dst[:cap(dst)]
+	for key, item := range value {
+		var keyLen = len(key)
+		if uint64(keyLen) > math.MaxUint32 {
+			_, _ = buf.Write(dst[:pos])
+			return ErrOverflow
+		}
+
+		if keyLen > math.MaxInt-14 {
+			_, _ = buf.Write(dst[:pos])
+			w.writeBufferString(key)
+			var n int
+			if item >= 0 {
+				n = putUint64(w.state.scratch[:9], uint64(item))
+			} else {
+				n = putNegativeInt64(w.state.scratch[:9], item)
+			}
+
+			_, _ = buf.Write(w.state.scratch[:n])
+			dst = buf.AvailableBuffer()
+			dst = dst[:cap(dst)]
+			pos = 0
+			continue
+		}
+
+		var need = 14 + keyLen
+		if need > len(dst)-pos {
+			need = stringHeaderLen(keyLen) + keyLen + int64WireLen(item)
+			if need > len(dst)-pos {
+				dst = flushAndGrowBuffer(buf, dst, pos, need)
+				pos = 0
+			}
+		}
+
+		pos += putString(dst[pos:], key)
+		if item >= 0 {
+			pos += putUint64(dst[pos:], uint64(item))
+		} else {
+			pos += putNegativeInt64(dst[pos:], item)
+		}
+	}
+	_, _ = buf.Write(dst[:pos])
+	return nil
+}
+
+func (w *Writer) encodeBufferMapStringUint64(value map[string]uint64) (err error) {
+	var buf = w.state.bufferWriter
+	if len(value) == 0 {
+		_ = buf.WriteByte(0x80)
+		return nil
+	}
+
+	var (
+		count     = uint32(len(value))
+		headerLen = mapHeaderLen(count)
+		initial   = len(value)
+	)
+
+	if initial > batchMapGrowElems {
+		initial = batchMapGrowElems
+	}
+
+	if buf.Available() < headerLen+initial*2 {
+		buf.Grow(headerLen + initial*16)
+	}
+
+	var (
+		dst = buf.AvailableBuffer()
+		pos = putMapHeader(dst[:headerLen], count)
+	)
+
+	dst = dst[:cap(dst)]
+	for key, item := range value {
+		var keyLen = len(key)
+		if uint64(keyLen) > math.MaxUint32 {
+			_, _ = buf.Write(dst[:pos])
+			return ErrOverflow
+		}
+
+		if keyLen > math.MaxInt-14 {
+			_, _ = buf.Write(dst[:pos])
+			w.writeBufferString(key)
+			var n = putUint64(w.state.scratch[:9], item)
+			_, _ = buf.Write(w.state.scratch[:n])
+			dst = buf.AvailableBuffer()
+			dst = dst[:cap(dst)]
+			pos = 0
+			continue
+		}
+
+		var need = 14 + keyLen
+		if need > len(dst)-pos {
+			need = stringHeaderLen(keyLen) + keyLen + uint64WireLen(item)
+			if need > len(dst)-pos {
+				dst = flushAndGrowBuffer(buf, dst, pos, need)
+				pos = 0
+			}
+		}
+
+		pos += putString(dst[pos:], key)
+		pos += putUint64(dst[pos:], item)
+	}
+	_, _ = buf.Write(dst[:pos])
+	return nil
+}
+
+func (w *Writer) encodeBufferMapStringFloat64(value map[string]float64) (err error) {
+	var buf = w.state.bufferWriter
+	if len(value) == 0 {
+		_ = buf.WriteByte(0x80)
+		return nil
+	}
+
+	var (
+		count     = uint32(len(value))
+		headerLen = mapHeaderLen(count)
+		initial   = len(value)
+	)
+
+	if initial > batchMapGrowElems {
+		initial = batchMapGrowElems
+	}
+
+	if buf.Available() < headerLen+initial*10 {
+		buf.Grow(headerLen + initial*20)
+	}
+
+	var (
+		dst = buf.AvailableBuffer()
+		pos = putMapHeader(dst[:headerLen], count)
+	)
+
+	dst = dst[:cap(dst)]
+	for key, item := range value {
+		var keyLen = len(key)
+		if uint64(keyLen) > math.MaxUint32 {
+			_, _ = buf.Write(dst[:pos])
+			return ErrOverflow
+		}
+
+		if keyLen > math.MaxInt-14 {
+			_, _ = buf.Write(dst[:pos])
+			w.writeBufferString(key)
+			_ = putFloat64(w.state.scratch[:9], item)
+			_, _ = buf.Write(w.state.scratch[:9])
+			dst = buf.AvailableBuffer()
+			dst = dst[:cap(dst)]
+			pos = 0
+			continue
+		}
+
+		var need = 14 + keyLen
+		if need > len(dst)-pos {
+			need = stringHeaderLen(keyLen) + keyLen + 9
+			if need > len(dst)-pos {
+				dst = flushAndGrowBuffer(buf, dst, pos, need)
+				pos = 0
+			}
+		}
+
+		pos += putString(dst[pos:], key)
+		pos += putFloat64(dst[pos:], item)
+	}
+	_, _ = buf.Write(dst[:pos])
+	return nil
+}
+
+func (w *Writer) encodeBufferMapStringBool(value map[string]bool) (err error) {
+	var buf = w.state.bufferWriter
+	if len(value) == 0 {
+		_ = buf.WriteByte(0x80)
+		return nil
+	}
+
+	var (
+		count     = uint32(len(value))
+		headerLen = mapHeaderLen(count)
+		initial   = len(value)
+	)
+
+	if initial > batchMapGrowElems {
+		initial = batchMapGrowElems
+	}
+
+	if buf.Available() < headerLen+initial*2 {
+		buf.Grow(headerLen + initial*12)
+	}
+
+	var (
+		dst = buf.AvailableBuffer()
+		pos = putMapHeader(dst[:headerLen], count)
+	)
+
+	dst = dst[:cap(dst)]
+	for key, item := range value {
+		var keyLen = len(key)
+		if uint64(keyLen) > math.MaxUint32 {
+			_, _ = buf.Write(dst[:pos])
+			return ErrOverflow
+		}
+
+		if keyLen > math.MaxInt-6 {
+			_, _ = buf.Write(dst[:pos])
+			w.writeBufferString(key)
+			var tag byte = 0xc2
+			if item {
+				tag = 0xc3
+			}
+
+			_ = buf.WriteByte(tag)
+			dst = buf.AvailableBuffer()
+			dst = dst[:cap(dst)]
+			pos = 0
+			continue
+		}
+
+		var need = 6 + keyLen
+		if need > len(dst)-pos {
+			need = stringHeaderLen(keyLen) + keyLen + 1
+			if need > len(dst)-pos {
+				dst = flushAndGrowBuffer(buf, dst, pos, need)
+				pos = 0
+			}
+		}
+
+		pos += putString(dst[pos:], key)
+		var tag byte = 0xc2
+		if item {
+			tag = 0xc3
+		}
+
+		dst[pos] = tag
+		pos++
+	}
+	_, _ = buf.Write(dst[:pos])
+	return nil
 }
