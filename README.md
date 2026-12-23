@@ -1,4 +1,17 @@
-# MessagePack
+# MessagePack &emsp; [![GoDoc][GoDoc Badge]][GoDoc URL] [![Coverage][Coverage Badge]][Coverage URL] [![CI][CI Badge]][CI URL] [![Go Version][Go Version Badge]][Go Version URL] [![MIT licensed][License Badge]][License URL]
+
+[GoDoc Badge]: https://pkg.go.dev/badge/github.com/mojura/messagepack
+[GoDoc URL]: https://pkg.go.dev/github.com/mojura/messagepack
+[Coverage Badge]: https://codecov.io/gh/mojura/messagepack/branch/main/graph/badge.svg
+[Coverage URL]: https://codecov.io/gh/mojura/messagepack
+[CI Badge]: https://github.com/mojura/messagepack/actions/workflows/ci.yml/badge.svg
+[CI URL]: https://github.com/mojura/messagepack/actions/workflows/ci.yml
+[Go Version Badge]: https://img.shields.io/badge/Go-1.27.3+-00ADD8?logo=go&logoColor=white
+[Go Version URL]: go.mod
+[License Badge]: https://img.shields.io/badge/license-MIT-blue.svg
+[License URL]: https://github.com/mojura/messagepack/blob/main/LICENSE
+
+![MessagePack billboard](billboard.webp)
 
 A small, typed MessagePack codec for Go 1.27.3 or later, using only the standard
 library. `Writer` writes typed values to an `io.Writer`; `Reader` reads typed values
@@ -627,3 +640,5 @@ Streaming transfers and bounded Skip are implemented.
 [AGENTS.md](AGENTS.md) permits AI assistance with production code, refactoring,
 documentation, and tests within the requested scope. Human maintainers guide
 design and review. Follow [STYLEGUIDE.md](STYLEGUIDE.md) for all contributions.
+
+![MessagePack footer](footer.webp)
