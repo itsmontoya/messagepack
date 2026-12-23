@@ -79,6 +79,81 @@ func (r *Reader) DecodeNil() (err error) {
 
 // DecodeBool accepts only a boolean; failures return false and may consume input.
 func (r *Reader) DecodeBool() (value bool, err error) {
+	var s = r.state
+	if s != nil && s.err == nil && !s.eof && !s.hasTag && s.reader != nil {
+		if s.kind == readerKindBytesReader {
+			if br, ok := s.reader.(*bytes.Reader); ok {
+				var tag byte
+				if tag, err = br.ReadByte(); err != nil {
+					s.eof = true
+					return false, r.fail(r.sourceError("decode bool", io.EOF))
+				}
+
+				if tag == 0xc2 {
+					return false, nil
+				}
+
+				if tag == 0xc3 {
+					return true, nil
+				}
+
+				return false, r.fail(readTypeError(tag))
+			}
+		} else if s.kind == readerKindBytesBuffer {
+			if bb, ok := s.reader.(*bytes.Buffer); ok {
+				var tag byte
+				if tag, err = bb.ReadByte(); err != nil {
+					s.eof = true
+					return false, r.fail(r.sourceError("decode bool", io.EOF))
+				}
+
+				if tag == 0xc2 {
+					return false, nil
+				}
+
+				if tag == 0xc3 {
+					return true, nil
+				}
+
+				return false, r.fail(readTypeError(tag))
+			}
+		} else {
+			var n int
+			n, err = s.reader.Read(s.scratch[:1])
+			if n == 1 && err == nil {
+				var tag = s.scratch[0]
+				if tag == 0xc2 {
+					return false, nil
+				}
+
+				if tag == 0xc3 {
+					return true, nil
+				}
+
+				return false, r.fail(readTypeError(tag))
+			}
+
+			if _, err = r.readFullContinue("decode bool", s.scratch[:1], false, n, err); err != nil {
+				return false, r.fail(err)
+			}
+
+			var tag = s.scratch[0]
+			if tag == 0xc2 {
+				return false, nil
+			}
+
+			if tag == 0xc3 {
+				return true, nil
+			}
+
+			return false, r.fail(readTypeError(tag))
+		}
+	}
+
+	return r.decodeBoolSlow()
+}
+
+func (r *Reader) decodeBoolSlow() (value bool, err error) {
 	var tag byte
 	if tag, err = r.readTag("decode bool"); err != nil {
 		return false, err
@@ -97,6 +172,76 @@ func (r *Reader) DecodeBool() (value bool, err error) {
 // DecodeInt64 accepts any integer encoding whose value fits int64.
 // A failed operation returns zero and remains terminal until Reset.
 func (r *Reader) DecodeInt64() (value int64, err error) {
+	var s = r.state
+	if s != nil && s.err == nil && !s.eof && !s.hasTag && s.reader != nil {
+		if s.kind == readerKindBytesReader {
+			if br, ok := s.reader.(*bytes.Reader); ok {
+				var tag byte
+				if tag, err = br.ReadByte(); err != nil {
+					s.eof = true
+					return 0, r.fail(r.sourceError("decode int64", io.EOF))
+				}
+
+				if tag <= 0x7f {
+					return int64(tag), nil
+				}
+
+				if tag >= 0xe0 {
+					return int64(int8(tag)), nil
+				}
+
+				return r.decodeTaggedInt64BytesReader(br, tag)
+			}
+		} else if s.kind == readerKindBytesBuffer {
+			if bb, ok := s.reader.(*bytes.Buffer); ok {
+				var (
+					raw  = bb.Bytes()
+					step int
+					fast bool
+				)
+
+				if value, step, fast = decodeInt64Fast(raw); fast {
+					_ = bb.Next(step)
+					return value, nil
+				}
+			}
+		} else {
+			var n int
+			n, err = s.reader.Read(s.scratch[:1])
+			if n == 1 && err == nil {
+				var tag = s.scratch[0]
+				if tag <= 0x7f {
+					return int64(tag), nil
+				}
+
+				if tag >= 0xe0 {
+					return int64(int8(tag)), nil
+				}
+
+				return r.decodeTaggedInt64(tag)
+			}
+
+			if _, err = r.readFullContinue("decode int64", s.scratch[:1], false, n, err); err != nil {
+				return 0, r.fail(err)
+			}
+
+			var tag = s.scratch[0]
+			if tag <= 0x7f {
+				return int64(tag), nil
+			}
+
+			if tag >= 0xe0 {
+				return int64(int8(tag)), nil
+			}
+
+			return r.decodeTaggedInt64(tag)
+		}
+	}
+
+	return r.decodeInt64Slow()
+}
+
+func (r *Reader) decodeInt64Slow() (value int64, err error) {
 	var tag byte
 	if tag, err = r.readTag("decode int64"); err != nil {
 		return 0, err
@@ -108,6 +253,63 @@ func (r *Reader) DecodeInt64() (value int64, err error) {
 
 	if tag >= 0xe0 {
 		return int64(int8(tag)), nil
+	}
+
+	return r.decodeTaggedInt64(tag)
+}
+
+func (r *Reader) decodeTaggedInt64BytesReader(br *bytes.Reader, tag byte) (value int64, err error) {
+	var s = r.state
+	switch tag {
+	case 0xcc:
+		if br.Len() >= 1 {
+			var b byte
+			b, _ = br.ReadByte()
+			return int64(b), nil
+		}
+	case 0xcd:
+		if br.Len() >= 2 {
+			_, _ = br.Read(s.scratch[1:3])
+			return int64(binary.BigEndian.Uint16(s.scratch[1:3])), nil
+		}
+	case 0xce:
+		if br.Len() >= 4 {
+			_, _ = br.Read(s.scratch[1:5])
+			return int64(binary.BigEndian.Uint32(s.scratch[1:5])), nil
+		}
+	case 0xcf:
+		if br.Len() >= 8 {
+			_, _ = br.Read(s.scratch[1:9])
+			var unsigned = binary.BigEndian.Uint64(s.scratch[1:9])
+			if unsigned > math.MaxInt64 {
+				return 0, r.fail(ErrOverflow)
+			}
+
+			return int64(unsigned), nil
+		}
+	case 0xd0:
+		if br.Len() >= 1 {
+			var b byte
+			b, _ = br.ReadByte()
+			return int64(int8(b)), nil
+		}
+	case 0xd1:
+		if br.Len() >= 2 {
+			_, _ = br.Read(s.scratch[1:3])
+			return int64(int16(binary.BigEndian.Uint16(s.scratch[1:3]))), nil
+		}
+	case 0xd2:
+		if br.Len() >= 4 {
+			_, _ = br.Read(s.scratch[1:5])
+			return int64(int32(binary.BigEndian.Uint32(s.scratch[1:5]))), nil
+		}
+	case 0xd3:
+		if br.Len() >= 8 {
+			_, _ = br.Read(s.scratch[1:9])
+			return int64(binary.BigEndian.Uint64(s.scratch[1:9])), nil
+		}
+	default:
+		return 0, r.fail(readTypeError(tag))
 	}
 
 	return r.decodeTaggedInt64(tag)
@@ -176,6 +378,76 @@ func (r *Reader) decodeTaggedInt64(tag byte) (value int64, err error) {
 // DecodeUint64 accepts any nonnegative integer encoding whose value fits uint64.
 // A failed operation returns zero and remains terminal until Reset.
 func (r *Reader) DecodeUint64() (value uint64, err error) {
+	var s = r.state
+	if s != nil && s.err == nil && !s.eof && !s.hasTag && s.reader != nil {
+		if s.kind == readerKindBytesReader {
+			if br, ok := s.reader.(*bytes.Reader); ok {
+				var tag byte
+				if tag, err = br.ReadByte(); err != nil {
+					s.eof = true
+					return 0, r.fail(r.sourceError("decode uint64", io.EOF))
+				}
+
+				if tag <= 0x7f {
+					return uint64(tag), nil
+				}
+
+				if tag >= 0xe0 {
+					return 0, r.fail(ErrOverflow)
+				}
+
+				return r.decodeTaggedUint64BytesReader(br, tag)
+			}
+		} else if s.kind == readerKindBytesBuffer {
+			if bb, ok := s.reader.(*bytes.Buffer); ok {
+				var (
+					raw  = bb.Bytes()
+					step int
+					fast bool
+				)
+
+				if value, step, fast = decodeUint64Fast(raw); fast {
+					_ = bb.Next(step)
+					return value, nil
+				}
+			}
+		} else {
+			var n int
+			n, err = s.reader.Read(s.scratch[:1])
+			if n == 1 && err == nil {
+				var tag = s.scratch[0]
+				if tag <= 0x7f {
+					return uint64(tag), nil
+				}
+
+				if tag >= 0xe0 {
+					return 0, r.fail(ErrOverflow)
+				}
+
+				return r.decodeTaggedUint64(tag)
+			}
+
+			if _, err = r.readFullContinue("decode uint64", s.scratch[:1], false, n, err); err != nil {
+				return 0, r.fail(err)
+			}
+
+			var tag = s.scratch[0]
+			if tag <= 0x7f {
+				return uint64(tag), nil
+			}
+
+			if tag >= 0xe0 {
+				return 0, r.fail(ErrOverflow)
+			}
+
+			return r.decodeTaggedUint64(tag)
+		}
+	}
+
+	return r.decodeUint64Slow()
+}
+
+func (r *Reader) decodeUint64Slow() (value uint64, err error) {
 	var tag byte
 	if tag, err = r.readTag("decode uint64"); err != nil {
 		return 0, err
@@ -187,6 +459,78 @@ func (r *Reader) DecodeUint64() (value uint64, err error) {
 
 	if tag >= 0xe0 {
 		return 0, r.fail(ErrOverflow)
+	}
+
+	return r.decodeTaggedUint64(tag)
+}
+
+func (r *Reader) decodeTaggedUint64BytesReader(br *bytes.Reader, tag byte) (value uint64, err error) {
+	var s = r.state
+	switch tag {
+	case 0xcc:
+		if br.Len() >= 1 {
+			var b byte
+			b, _ = br.ReadByte()
+			return uint64(b), nil
+		}
+	case 0xcd:
+		if br.Len() >= 2 {
+			_, _ = br.Read(s.scratch[1:3])
+			return uint64(binary.BigEndian.Uint16(s.scratch[1:3])), nil
+		}
+	case 0xce:
+		if br.Len() >= 4 {
+			_, _ = br.Read(s.scratch[1:5])
+			return uint64(binary.BigEndian.Uint32(s.scratch[1:5])), nil
+		}
+	case 0xcf:
+		if br.Len() >= 8 {
+			_, _ = br.Read(s.scratch[1:9])
+			return binary.BigEndian.Uint64(s.scratch[1:9]), nil
+		}
+	case 0xd0:
+		if br.Len() >= 1 {
+			var b byte
+			b, _ = br.ReadByte()
+			var signed = int8(b)
+			if signed < 0 {
+				return 0, r.fail(ErrOverflow)
+			}
+
+			return uint64(signed), nil
+		}
+	case 0xd1:
+		if br.Len() >= 2 {
+			_, _ = br.Read(s.scratch[1:3])
+			var signed = int16(binary.BigEndian.Uint16(s.scratch[1:3]))
+			if signed < 0 {
+				return 0, r.fail(ErrOverflow)
+			}
+
+			return uint64(signed), nil
+		}
+	case 0xd2:
+		if br.Len() >= 4 {
+			_, _ = br.Read(s.scratch[1:5])
+			var signed = int32(binary.BigEndian.Uint32(s.scratch[1:5]))
+			if signed < 0 {
+				return 0, r.fail(ErrOverflow)
+			}
+
+			return uint64(signed), nil
+		}
+	case 0xd3:
+		if br.Len() >= 8 {
+			_, _ = br.Read(s.scratch[1:9])
+			var signed = int64(binary.BigEndian.Uint64(s.scratch[1:9]))
+			if signed < 0 {
+				return 0, r.fail(ErrOverflow)
+			}
+
+			return uint64(signed), nil
+		}
+	default:
+		return 0, r.fail(readTypeError(tag))
 	}
 
 	return r.decodeTaggedUint64(tag)
@@ -289,11 +633,83 @@ func (r *Reader) DecodeFloat32() (value float32, err error) {
 // DecodeFloat64 preserves float64 bits or widens float32 with Go's conversion.
 // Widened NaN payload bits are unspecified; failures return positive zero.
 func (r *Reader) DecodeFloat64() (value float64, err error) {
+	var s = r.state
+	if s != nil && s.err == nil && !s.eof && !s.hasTag && s.reader != nil {
+		if s.kind == readerKindBytesReader {
+			if br, ok := s.reader.(*bytes.Reader); ok {
+				var tag byte
+				if tag, err = br.ReadByte(); err != nil {
+					s.eof = true
+					return 0, r.fail(r.sourceError("decode float64", io.EOF))
+				}
+
+				if tag == 0xcb && br.Len() >= 8 {
+					_, _ = br.Read(s.scratch[1:9])
+					return math.Float64frombits(binary.BigEndian.Uint64(s.scratch[1:9])), nil
+				}
+
+				if tag == 0xca && br.Len() >= 4 {
+					_, _ = br.Read(s.scratch[1:5])
+					return float64(math.Float32frombits(binary.BigEndian.Uint32(s.scratch[1:5]))), nil
+				}
+
+				return r.decodeTaggedFloat64(tag)
+			}
+		} else if s.kind == readerKindBytesBuffer {
+			if bb, ok := s.reader.(*bytes.Buffer); ok {
+				var raw = bb.Bytes()
+				if len(raw) >= 9 && raw[0] == 0xcb {
+					_ = bb.Next(9)
+					return math.Float64frombits(binary.BigEndian.Uint64(raw[1:9])), nil
+				}
+
+				if len(raw) >= 5 && raw[0] == 0xca {
+					_ = bb.Next(5)
+					return float64(math.Float32frombits(binary.BigEndian.Uint32(raw[1:5]))), nil
+				}
+			}
+		} else {
+			var n int
+			n, err = s.reader.Read(s.scratch[:1])
+			if n == 1 && err == nil {
+				var tag = s.scratch[0]
+				if tag == 0xcb {
+					n, err = s.reader.Read(s.scratch[1:9])
+					if n == 8 && err == nil {
+						return math.Float64frombits(binary.BigEndian.Uint64(s.scratch[1:9])), nil
+					}
+
+					if _, err = r.readFullContinue("decode float64", s.scratch[1:9], true, n, err); err != nil {
+						return 0, r.fail(err)
+					}
+
+					return math.Float64frombits(binary.BigEndian.Uint64(s.scratch[1:9])), nil
+				}
+
+				return r.decodeTaggedFloat64(tag)
+			}
+
+			if _, err = r.readFullContinue("decode float64", s.scratch[:1], false, n, err); err != nil {
+				return 0, r.fail(err)
+			}
+
+			return r.decodeTaggedFloat64(s.scratch[0])
+		}
+	}
+
+	return r.decodeFloat64Slow()
+}
+
+func (r *Reader) decodeFloat64Slow() (value float64, err error) {
 	var tag byte
 	if tag, err = r.readTag("decode float64"); err != nil {
 		return 0, err
 	}
 
+	return r.decodeTaggedFloat64(tag)
+}
+
+func (r *Reader) decodeTaggedFloat64(tag byte) (value float64, err error) {
 	switch tag {
 	case 0xcb:
 		if err = r.readScalarBody("decode float64", 9); err != nil {
@@ -325,7 +741,63 @@ func (r *Reader) DecodeMapHeader() (count uint32, err error) {
 }
 
 func (r *Reader) readContainerHeader(operation string, isMap bool) (count uint32, err error) {
-	var tag byte
+	var (
+		s   = r.state
+		tag byte
+	)
+
+	if s != nil && s.err == nil && !s.eof && !s.hasTag && s.reader != nil {
+		if s.kind == readerKindBytesReader {
+			if br, ok := s.reader.(*bytes.Reader); ok {
+				if tag, err = br.ReadByte(); err != nil {
+					s.eof = true
+					return 0, r.fail(r.sourceError(operation, io.EOF))
+				}
+
+				if !isMap && tag >= 0x90 && tag <= 0x9f || isMap && tag >= 0x80 && tag <= 0x8f {
+					return uint32(tag & 0x0f), nil
+				}
+
+				return r.readContainerHeaderTagged(operation, isMap, tag)
+			}
+		} else if s.kind == readerKindBytesBuffer {
+			if bb, ok := s.reader.(*bytes.Buffer); ok {
+				if tag, err = bb.ReadByte(); err != nil {
+					s.eof = true
+					return 0, r.fail(r.sourceError(operation, io.EOF))
+				}
+
+				if !isMap && tag >= 0x90 && tag <= 0x9f || isMap && tag >= 0x80 && tag <= 0x8f {
+					return uint32(tag & 0x0f), nil
+				}
+
+				return r.readContainerHeaderTagged(operation, isMap, tag)
+			}
+		} else {
+			var n int
+			n, err = s.reader.Read(s.scratch[:1])
+			if n == 1 && err == nil {
+				tag = s.scratch[0]
+				if !isMap && tag >= 0x90 && tag <= 0x9f || isMap && tag >= 0x80 && tag <= 0x8f {
+					return uint32(tag & 0x0f), nil
+				}
+
+				return r.readContainerHeaderTagged(operation, isMap, tag)
+			}
+
+			if _, err = r.readFullContinue(operation, s.scratch[:1], false, n, err); err != nil {
+				return 0, r.fail(err)
+			}
+
+			tag = s.scratch[0]
+			if !isMap && tag >= 0x90 && tag <= 0x9f || isMap && tag >= 0x80 && tag <= 0x8f {
+				return uint32(tag & 0x0f), nil
+			}
+
+			return r.readContainerHeaderTagged(operation, isMap, tag)
+		}
+	}
+
 	if tag, err = r.readTag(operation); err != nil {
 		return 0, err
 	}
@@ -334,6 +806,10 @@ func (r *Reader) readContainerHeader(operation string, isMap bool) (count uint32
 		return uint32(tag & 0x0f), nil
 	}
 
+	return r.readContainerHeaderTagged(operation, isMap, tag)
+}
+
+func (r *Reader) readContainerHeaderTagged(operation string, isMap bool, tag byte) (count uint32, err error) {
 	switch {
 	case !isMap && tag == 0xdc || isMap && tag == 0xde:
 		if err = r.readScalarBody(operation, 3); err != nil {
@@ -364,9 +840,156 @@ func (r *Reader) DecodeString() (value string, err error) {
 }
 
 func (r *Reader) readStringPayload() (value []byte, err error) {
-	var length uint64
-	if length, err = r.readPayloadHeader("decode string", true); err != nil {
+	var s = r.state
+	if s != nil && s.err == nil && !s.eof && !s.hasTag && s.reader != nil {
+		if s.kind == readerKindBytesReader {
+			if br, ok := s.reader.(*bytes.Reader); ok {
+				var tag byte
+				if tag, err = br.ReadByte(); err != nil {
+					s.eof = true
+					return nil, r.fail(r.sourceError("decode string", io.EOF))
+				}
+
+				if tag >= 0xa0 && tag <= 0xbf {
+					var length = int(tag & 0x1f)
+					if uint64(length) > s.limits.MaxPayloadBytes {
+						return nil, r.fail(ErrLimitExceeded)
+					}
+
+					if length == 0 {
+						return nil, nil
+					}
+
+					if br.Len() < length {
+						_, _ = br.Seek(0, io.SeekEnd)
+						s.eof = true
+						return nil, r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
+					}
+
+					if length <= len(s.scratch) {
+						value = s.scratch[:length]
+					} else {
+						value = r.payloadBuffer(length)
+					}
+
+					_, _ = br.Read(value)
+					return value, nil
+				}
+
+				return r.readStringPayloadTagged(tag)
+			}
+		} else if s.kind == readerKindBytesBuffer {
+			if bb, ok := s.reader.(*bytes.Buffer); ok {
+				var tag byte
+				if tag, err = bb.ReadByte(); err != nil {
+					s.eof = true
+					return nil, r.fail(r.sourceError("decode string", io.EOF))
+				}
+
+				if tag >= 0xa0 && tag <= 0xbf {
+					var length = int(tag & 0x1f)
+					if uint64(length) > s.limits.MaxPayloadBytes {
+						return nil, r.fail(ErrLimitExceeded)
+					}
+
+					if length == 0 {
+						return nil, nil
+					}
+
+					if bb.Len() < length {
+						_ = bb.Next(bb.Len())
+						s.eof = true
+						return nil, r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
+					}
+
+					return bb.Next(length), nil
+				}
+
+				return r.readStringPayloadTagged(tag)
+			}
+		} else {
+			var n int
+			n, err = s.reader.Read(s.scratch[:1])
+			if n == 1 && err == nil {
+				var tag = s.scratch[0]
+				if tag >= 0xa0 && tag <= 0xbf {
+					var length = int(tag & 0x1f)
+					if uint64(length) > s.limits.MaxPayloadBytes {
+						return nil, r.fail(ErrLimitExceeded)
+					}
+
+					if length == 0 {
+						return nil, nil
+					}
+
+					if length <= len(s.scratch) {
+						value = s.scratch[:length]
+					} else {
+						value = r.payloadBuffer(length)
+					}
+
+					n, err = s.reader.Read(value)
+					if n == length && err == nil {
+						return value, nil
+					}
+
+					if _, err = r.readFullContinue("decode string", value, true, n, err); err != nil {
+						return nil, r.fail(err)
+					}
+
+					return value, nil
+				}
+
+				return r.readStringPayloadTagged(tag)
+			}
+
+			if _, err = r.readFullContinue("decode string", s.scratch[:1], false, n, err); err != nil {
+				return nil, r.fail(err)
+			}
+
+			return r.readStringPayloadTagged(s.scratch[0])
+		}
+	}
+
+	return r.readStringPayloadSlow()
+}
+
+func (r *Reader) readStringPayloadSlow() (value []byte, err error) {
+	var tag byte
+	if tag, err = r.readTag("decode string"); err != nil {
 		return nil, err
+	}
+
+	return r.readStringPayloadTagged(tag)
+}
+
+func (r *Reader) readStringPayloadTagged(tag byte) (value []byte, err error) {
+	var length uint64
+	if tag >= 0xa0 && tag <= 0xbf {
+		length = uint64(tag & 0x1f)
+	} else {
+		switch tag {
+		case 0xd9:
+			if err = r.readScalarBody("decode string", 2); err != nil {
+				return nil, err
+			}
+
+			length = uint64(r.state.scratch[1])
+		case 0xda:
+			if err = r.readScalarBody("decode string", 3); err != nil {
+				return nil, err
+			}
+
+			length = uint64(binary.BigEndian.Uint16(r.state.scratch[1:3]))
+		case 0xdb:
+			if err = r.readScalarBody("decode string", 5); err != nil {
+				return nil, err
+			}
+
+			length = uint64(binary.BigEndian.Uint32(r.state.scratch[1:5]))
+		default:
+			return nil, r.fail(readTypeError(tag))
+		}
 	}
 
 	if length > r.state.limits.MaxPayloadBytes {
@@ -994,11 +1617,38 @@ func (r *Reader) peekTag() (tag byte, err error) {
 }
 
 func (r *Reader) readScalarBody(operation string, size int) (err error) {
-	if size <= 1 || size > 9 {
-		return nil
+	var (
+		s   = r.state
+		dst = s.scratch[1:size]
+	)
+
+	if !s.eof {
+		if s.kind != readerKindGeneric {
+			if s.kind == readerKindBytesReader {
+				if br, ok := s.reader.(*bytes.Reader); ok && br.Len() >= len(dst) {
+					_, _ = br.Read(dst)
+					return nil
+				}
+			} else if bb, ok := s.reader.(*bytes.Buffer); ok && bb.Len() >= len(dst) {
+				_, _ = bb.Read(dst)
+				return nil
+			}
+		} else {
+			var n int
+			n, err = s.reader.Read(dst)
+			if n == len(dst) && err == nil {
+				return nil
+			}
+
+			if _, err = r.readFullContinue(operation, dst, true, n, err); err != nil {
+				return r.fail(err)
+			}
+
+			return nil
+		}
 	}
 
-	if _, err = r.readFull(operation, r.state.scratch[1:size], true); err != nil {
+	if _, err = r.readFull(operation, dst, true); err != nil {
 		return r.fail(err)
 	}
 
@@ -2236,6 +2886,310 @@ func decodeFixstrFast(raw []byte, maxPayload uint64) (value string, step int, ok
 	}
 
 	return string(raw[1 : 1+length]), 1 + length, true
+}
+
+func decodeFixstrBytesFast(raw []byte, maxPayload uint64) (value []byte, step int, ok bool) {
+	if len(raw) == 0 {
+		return nil, 0, false
+	}
+
+	var tag = raw[0]
+	if tag < 0xa0 || tag > 0xbf {
+		return nil, 0, false
+	}
+
+	var length = int(tag & 0x1f)
+	if uint64(length) > maxPayload || len(raw)-1 < length {
+		return nil, 0, false
+	}
+
+	return raw[1 : 1+length], 1 + length, true
+}
+
+func decodeMapHeaderFast(raw []byte) (count uint32, step int, ok bool) {
+	if len(raw) == 0 {
+		return 0, 0, false
+	}
+
+	var tag = raw[0]
+	if tag >= 0x80 && tag <= 0x8f {
+		return uint32(tag & 0x0f), 1, true
+	}
+
+	if tag == 0xde && len(raw) >= 3 {
+		return uint32(binary.BigEndian.Uint16(raw[1:3])), 3, true
+	}
+
+	if tag == 0xdf && len(raw) >= 5 {
+		return binary.BigEndian.Uint32(raw[1:5]), 5, true
+	}
+
+	return 0, 0, false
+}
+
+func decodeUint64Fast(raw []byte) (value uint64, step int, ok bool) {
+	if len(raw) == 0 {
+		return 0, 0, false
+	}
+
+	var tag = raw[0]
+	if tag <= 0x7f {
+		return uint64(tag), 1, true
+	}
+
+	return decodeTaggedUint64Fast(tag, raw[1:])
+}
+
+func decodeTaggedUint64Fast(tag byte, raw []byte) (value uint64, step int, ok bool) {
+	switch tag {
+	case 0xcc:
+		if len(raw) >= 1 {
+			return uint64(raw[0]), 2, true
+		}
+	case 0xcd:
+		if len(raw) >= 2 {
+			return uint64(binary.BigEndian.Uint16(raw[:2])), 3, true
+		}
+	case 0xce:
+		if len(raw) >= 4 {
+			return uint64(binary.BigEndian.Uint32(raw[:4])), 5, true
+		}
+	case 0xcf:
+		if len(raw) >= 8 {
+			return binary.BigEndian.Uint64(raw[:8]), 9, true
+		}
+	}
+	return 0, 0, false
+}
+
+func decodeInt64Fast(raw []byte) (value int64, step int, ok bool) {
+	if len(raw) == 0 {
+		return 0, 0, false
+	}
+
+	var tag = raw[0]
+	if tag <= 0x7f {
+		return int64(tag), 1, true
+	}
+
+	if tag >= 0xe0 {
+		return int64(int8(tag)), 1, true
+	}
+
+	if tag >= 0xd0 && tag <= 0xd3 {
+		return decodeTaggedSignedInt64Fast(tag, raw[1:])
+	}
+
+	if tag >= 0xcc && tag <= 0xce {
+		var unsigned uint64
+		if unsigned, step, ok = decodeTaggedUint64Fast(tag, raw[1:]); ok {
+			return int64(unsigned), step, true
+		}
+	}
+
+	return 0, 0, false
+}
+
+func decodeTaggedSignedInt64Fast(tag byte, raw []byte) (value int64, step int, ok bool) {
+	switch tag {
+	case 0xd0:
+		if len(raw) >= 1 {
+			return int64(int8(raw[0])), 2, true
+		}
+	case 0xd1:
+		if len(raw) >= 2 {
+			return int64(int16(binary.BigEndian.Uint16(raw[:2]))), 3, true
+		}
+	case 0xd2:
+		if len(raw) >= 4 {
+			return int64(int32(binary.BigEndian.Uint32(raw[:4]))), 5, true
+		}
+	case 0xd3:
+		if len(raw) >= 8 {
+			return int64(binary.BigEndian.Uint64(raw[:8])), 9, true
+		}
+	}
+	return 0, 0, false
+}
+
+func (r *Reader) readNullableBytes(dst []byte) (value []byte, isNil bool, err error) {
+	var (
+		s   = r.state
+		tag byte
+	)
+
+	if s != nil && s.err == nil && !s.eof && !s.hasTag && s.reader != nil && s.kind == readerKindGeneric {
+		var n int
+		n, err = s.reader.Read(s.scratch[:1])
+		if n == 1 && err == nil {
+			tag = s.scratch[0]
+			if tag == 0xc0 {
+				return nil, true, nil
+			}
+
+			if tag == 0xc4 {
+				n, err = s.reader.Read(s.scratch[1:2])
+				if n == 1 && err == nil {
+					var length = uint64(s.scratch[1])
+					if length > s.limits.MaxPayloadBytes {
+						return nil, false, r.fail(ErrLimitExceeded)
+					}
+
+					if length == 0 {
+						if dst != nil {
+							return dst[:0], false, nil
+						}
+
+						return make([]byte, 0), false, nil
+					}
+
+					if dst != nil && length <= uint64(cap(dst)) {
+						value = dst[:int(length)]
+					} else {
+						value = make([]byte, int(length))
+					}
+
+					n, err = s.reader.Read(value)
+					if n == int(length) && err == nil {
+						return value, false, nil
+					}
+
+					if _, err = r.readFullContinue("decode reflected bytes", value, true, n, err); err != nil {
+						return nil, false, r.fail(err)
+					}
+
+					return value, false, nil
+				}
+
+				if _, err = r.readFullContinue("decode reflected bytes", s.scratch[1:2], true, n, err); err != nil {
+					return nil, false, r.fail(err)
+				}
+
+				return r.readNullableBytesPayload(uint64(s.scratch[1]), dst)
+			}
+
+			return r.readNullableBytesTagged(tag, dst)
+		}
+
+		if _, err = r.readFullContinue("decode reflected bytes", s.scratch[:1], false, n, err); err != nil {
+			return nil, false, r.fail(err)
+		}
+
+		return r.readNullableBytesTagged(s.scratch[0], dst)
+	}
+
+	if tag, err = r.readTag("decode reflected bytes"); err != nil {
+		return nil, false, err
+	}
+
+	return r.readNullableBytesTagged(tag, dst)
+}
+
+func (r *Reader) readNullableBytesTagged(tag byte, dst []byte) (value []byte, isNil bool, err error) {
+	if tag == 0xc0 {
+		return nil, true, nil
+	}
+
+	var length uint64
+	switch tag {
+	case 0xc4:
+		if err = r.readScalarBody("decode reflected bytes", 2); err != nil {
+			return nil, false, err
+		}
+
+		length = uint64(r.state.scratch[1])
+	case 0xc5:
+		if err = r.readScalarBody("decode reflected bytes", 3); err != nil {
+			return nil, false, err
+		}
+
+		length = uint64(binary.BigEndian.Uint16(r.state.scratch[1:3]))
+	case 0xc6:
+		if err = r.readScalarBody("decode reflected bytes", 5); err != nil {
+			return nil, false, err
+		}
+
+		length = uint64(binary.BigEndian.Uint32(r.state.scratch[1:5]))
+	default:
+		return nil, false, r.fail(readTypeError(tag))
+	}
+
+	return r.readNullableBytesPayload(length, dst)
+}
+
+func (r *Reader) readNullableBytesPayload(length uint64, dst []byte) (value []byte, isNil bool, err error) {
+	if length > r.state.limits.MaxPayloadBytes {
+		return nil, false, r.fail(ErrLimitExceeded)
+	}
+
+	if length > uint64(^uint(0)>>1) {
+		return nil, false, r.fail(ErrOverflow)
+	}
+
+	if length == 0 {
+		if dst != nil {
+			return dst[:0], false, nil
+		}
+
+		return make([]byte, 0), false, nil
+	}
+
+	var s = r.state
+	if s.eof {
+		return nil, false, r.fail(r.sourceError("decode reflected bytes", io.ErrUnexpectedEOF))
+	}
+
+	if !s.hasTag && s.kind != readerKindGeneric {
+		if s.kind == readerKindBytesReader {
+			if br, ok := s.reader.(*bytes.Reader); ok {
+				if uint64(br.Len()) < length {
+					_, _ = br.Seek(0, io.SeekEnd)
+					s.eof = true
+					return nil, false, r.fail(r.sourceError("decode reflected bytes", io.ErrUnexpectedEOF))
+				}
+
+				value = r.payloadTarget(false, int(length), dst)
+				_, _ = br.Read(value)
+				return value, false, nil
+			}
+		} else if bb, ok := s.reader.(*bytes.Buffer); ok {
+			if uint64(bb.Len()) < length {
+				_ = bb.Next(bb.Len())
+				s.eof = true
+				return nil, false, r.fail(r.sourceError("decode reflected bytes", io.ErrUnexpectedEOF))
+			}
+
+			value = r.payloadTarget(false, int(length), dst)
+			_, _ = bb.Read(value)
+			return value, false, nil
+		}
+	}
+
+	if dst != nil && length <= uint64(cap(dst)) {
+		value = dst[:int(length)]
+	} else if length <= payloadBufferSize {
+		value = make([]byte, int(length))
+	} else {
+		if value, err = r.readStreamingPayload("decode reflected bytes", int(length)); err != nil {
+			return nil, false, err
+		}
+
+		return value, false, nil
+	}
+
+	for remaining := value; len(remaining) > 0; {
+		var chunk = remaining
+		if len(chunk) > payloadBufferSize {
+			chunk = chunk[:payloadBufferSize]
+		}
+
+		if _, err = r.readFull("decode reflected bytes", chunk, true); err != nil {
+			return nil, false, r.fail(err)
+		}
+
+		remaining = remaining[len(chunk):]
+	}
+	return value, false, nil
 }
 
 func (r *Reader) decodeMapStringInt(dst map[string]int, count uint32) (handled bool, err error) {
