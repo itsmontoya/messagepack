@@ -11,6 +11,7 @@ const (
 	maxInitialSliceCap      = 64
 	maxInitialSliceBytes    = 4096
 	maxInitialMapCap        = 64
+	maxStructGrowHint       = 4096
 )
 
 const (
@@ -89,6 +90,22 @@ func isLeafScalarKind(kind reflect.Kind) (leaf bool) {
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
 		reflect.Float32, reflect.Float64, reflect.String:
 		return true
+	default:
+		return false
+	}
+}
+
+func isEagerEncodeFieldType(typ reflect.Type) (eager bool) {
+	switch typ.Kind() {
+	case reflect.Struct:
+		return true
+	case reflect.Slice:
+		if typ.Elem().Kind() == reflect.Uint8 {
+			return true
+		}
+
+		var kind = concreteSlicePlanKind(typ)
+		return kind != planKindGeneric && kind != planKindSliceAny
 	default:
 		return false
 	}

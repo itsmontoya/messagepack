@@ -4121,3 +4121,288 @@ func TestStructCursorSetLimitsReentrancy(t *testing.T) {
 		}
 	})
 }
+
+func TestStructEncodeCursorParityAndReentrancy(t *testing.T) {
+	t.Run("field name length boundaries fixstr str8 str16 str32", func(t *testing.T) {
+		var lengths = []int{1, 7, 8, 9, 31, 32, 255, 256, 65535, 65536}
+		for _, length := range lengths {
+			var (
+				fieldName  = "F" + strings.Repeat("a", length-1)
+				structType = reflect.StructOf([]reflect.StructField{
+					{Name: fieldName, Type: reflect.TypeFor[uint64]()},
+					{Name: "Tail", Type: reflect.TypeFor[string]()},
+				})
+				instance = reflect.New(structType)
+				fastBuf  bytes.Buffer
+				genBuf   bytes.Buffer
+				err      error
+			)
+
+			instance.Elem().Field(0).SetUint(42)
+			instance.Elem().Field(1).SetString("ok")
+
+			if err = NewEncoder(&fastBuf).Encode(instance.Interface()); err != nil {
+				t.Fatalf("len=%d fast Encode = %v", length, err)
+			}
+
+			if err = NewEncoder(&hotPathStreamWriter{buffer: &genBuf}).Encode(instance.Interface()); err != nil {
+				t.Fatalf("len=%d generic Encode = %v", length, err)
+			}
+
+			if !bytes.Equal(fastBuf.Bytes(), genBuf.Bytes()) {
+				t.Fatalf("len=%d wire mismatch: fast=%d bytes generic=%d bytes", length, fastBuf.Len(), genBuf.Len())
+			}
+		}
+	})
+
+	t.Run("all field kinds addressable and non-addressable", func(t *testing.T) {
+		type emptyNested struct{}
+		type innerRecord struct {
+			Source  string
+			Version uint64
+			Empty   emptyNested
+		}
+		type fullRecord struct {
+			U       uint64
+			U8      uint8
+			I       int64
+			I32     int32
+			F64     float64
+			F32     float32
+			NamedF  safetyNamedFloat32
+			Flag    bool
+			Off     bool
+			Text    string
+			LongTxt string
+			Raw     []byte
+			NilRaw  []byte
+			Strs    []string
+			NilStrs []string
+			EmpStrs []string
+			I64s    []int64
+			Ints    []int
+			U64s    []uint64
+			F64s    []float64
+			Bools   []bool
+			Inner   innerRecord
+			Empty   emptyNested
+		}
+
+		var sample = fullRecord{
+			U:       1<<50 | 9,
+			U8:      200,
+			I:       -100000,
+			I32:     -17,
+			F64:     math.Float64frombits(0x7ff8000000001234),
+			F32:     math.Float32frombits(0x7fc01234),
+			NamedF:  safetyNamedFloat32(math.Float32frombits(0x7fc04321)),
+			Flag:    true,
+			Off:     false,
+			Text:    "short",
+			LongTxt: strings.Repeat("x", 300),
+			Raw:     bytes.Repeat([]byte{0xab}, 70),
+			NilRaw:  nil,
+			Strs:    []string{"prod", "us-west", strings.Repeat("z", 40)},
+			NilStrs: nil,
+			EmpStrs: []string{},
+			I64s:    []int64{-1 << 40, -100, -5, 0, 42, 300, 1 << 40},
+			Ints:    []int{-33, -1, 0, 127, 128, 70000},
+			U64s:    []uint64{0, 127, 255, 65535, 1 << 32},
+			F64s:    []float64{-1.5, 0, 3.25},
+			Bools:   []bool{true, false, true},
+			Inner:   innerRecord{Source: "svc", Version: 7},
+		}
+
+		for _, tc := range []struct {
+			name  string
+			value any
+		}{
+			{name: "pointer", value: &sample},
+			{name: "value", value: sample},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var (
+					fastBuf bytes.Buffer
+					genBuf  bytes.Buffer
+					err     error
+				)
+
+				if err = NewEncoder(&fastBuf).Encode(tc.value); err != nil {
+					t.Fatalf("fast Encode = %v", err)
+				}
+
+				if err = NewEncoder(&hotPathStreamWriter{buffer: &genBuf}).Encode(tc.value); err != nil {
+					t.Fatalf("generic Encode = %v", err)
+				}
+
+				if !bytes.Equal(fastBuf.Bytes(), genBuf.Bytes()) {
+					t.Fatalf("wire mismatch:\nfast=%x\ngen =%x", fastBuf.Bytes(), genBuf.Bytes())
+				}
+			})
+		}
+	})
+
+	t.Run("nested hook reset reentrancy parity", func(t *testing.T) {
+		type innerMiddle struct {
+			Before string
+			Hook   *encoderTestEncodee
+			After  int64
+		}
+		type outerMiddle struct {
+			Head  string
+			Inner innerMiddle
+			Tail  string
+			Tags  []string
+			Count uint64
+		}
+		type innerLast struct {
+			Before string
+			Hook   *encoderTestEncodee
+		}
+		type outerLast struct {
+			Head  string
+			Inner innerLast
+		}
+
+		var makeDest = func(kind string, dst *bytes.Buffer) io.Writer {
+			switch kind {
+			case "buffer":
+				return dst
+			case "generic":
+				return &hotPathStreamWriter{buffer: dst}
+			default:
+				return nil
+			}
+		}
+
+		for _, targetKind := range []string{"buffer", "generic", "nil"} {
+			t.Run("middle_to_"+targetKind, func(t *testing.T) {
+				var (
+					fastFirst  bytes.Buffer
+					fastSecond bytes.Buffer
+					genFirst   bytes.Buffer
+					genSecond  bytes.Buffer
+					makeRecord = func(second *bytes.Buffer) *outerMiddle {
+						return &outerMiddle{
+							Head: "head",
+							Inner: innerMiddle{
+								Before: "before",
+								Hook: &encoderTestEncodee{encode: func(w Writer) (err error) {
+									if err = w.EncodeString("before-reset"); err != nil {
+										return err
+									}
+
+									w.Reset(makeDest(targetKind, second))
+									return nil
+								}},
+								After: 99,
+							},
+							Tail:  "tail",
+							Tags:  []string{"a", "b"},
+							Count: 7,
+						}
+					}
+					fastErr = NewEncoder(&fastFirst).Encode(makeRecord(&fastSecond))
+					genErr  = NewEncoder(&hotPathStreamWriter{buffer: &genFirst}).Encode(makeRecord(&genSecond))
+				)
+
+				if targetKind == "nil" {
+					if !errors.Is(fastErr, ErrUninitialized) || !errors.Is(genErr, ErrUninitialized) {
+						t.Fatalf("reset(nil) err: fast=%v gen=%v, want ErrUninitialized", fastErr, genErr)
+					}
+				} else if fastErr != nil || genErr != nil {
+					t.Fatalf("Encode err: fast=%v gen=%v, want nil", fastErr, genErr)
+				}
+
+				if !bytes.Equal(fastFirst.Bytes(), genFirst.Bytes()) {
+					t.Fatalf("first buffer mismatch:\nfast=%x\ngen =%x", fastFirst.Bytes(), genFirst.Bytes())
+				}
+
+				if !bytes.Equal(fastSecond.Bytes(), genSecond.Bytes()) {
+					t.Fatalf("second buffer mismatch:\nfast=%x\ngen =%x", fastSecond.Bytes(), genSecond.Bytes())
+				}
+			})
+
+			t.Run("last_to_"+targetKind, func(t *testing.T) {
+				var (
+					fastFirst  bytes.Buffer
+					fastSecond bytes.Buffer
+					genFirst   bytes.Buffer
+					genSecond  bytes.Buffer
+					makeRecord = func(second *bytes.Buffer) *outerLast {
+						return &outerLast{
+							Head: "head",
+							Inner: innerLast{
+								Before: "before",
+								Hook: &encoderTestEncodee{encode: func(w Writer) (err error) {
+									if err = w.EncodeInt64(123); err != nil {
+										return err
+									}
+
+									w.Reset(makeDest(targetKind, second))
+									return nil
+								}},
+							},
+						}
+					}
+					fastErr = NewEncoder(&fastFirst).Encode(makeRecord(&fastSecond))
+					genErr  = NewEncoder(&hotPathStreamWriter{buffer: &genFirst}).Encode(makeRecord(&genSecond))
+				)
+
+				if fastErr != nil || genErr != nil {
+					t.Fatalf("last field reset(%s) err: fast=%v gen=%v, want nil", targetKind, fastErr, genErr)
+				}
+
+				if !bytes.Equal(fastFirst.Bytes(), genFirst.Bytes()) {
+					t.Fatalf("first buffer mismatch:\nfast=%x\ngen =%x", fastFirst.Bytes(), genFirst.Bytes())
+				}
+
+				if !bytes.Equal(fastSecond.Bytes(), genSecond.Bytes()) {
+					t.Fatalf("second buffer mismatch:\nfast=%x\ngen =%x", fastSecond.Bytes(), genSecond.Bytes())
+				}
+			})
+		}
+	})
+
+	t.Run("depth limit parity on nested struct and slice fields", func(t *testing.T) {
+		type leafStruct struct {
+			ID uint64
+		}
+		type sliceStruct struct {
+			Tags []string
+		}
+
+		var checkDepth = func(name string, leaf any, wrapDepth int) {
+			t.Helper()
+
+			var root any = leaf
+			for step := 0; step < wrapDepth; step++ {
+				root = []any{root}
+			}
+
+			var (
+				fastBuf bytes.Buffer
+				genBuf  bytes.Buffer
+				fastErr = NewEncoder(&fastBuf).Encode(root)
+				genErr  = NewEncoder(&hotPathStreamWriter{buffer: &genBuf}).Encode(root)
+			)
+
+			if (fastErr == nil) != (genErr == nil) {
+				t.Fatalf("%s err presence mismatch: fast=%v gen=%v", name, fastErr, genErr)
+			}
+
+			if fastErr != nil && !errors.Is(fastErr, ErrLimitExceeded) {
+				t.Fatalf("%s fast err = %v, want ErrLimitExceeded", name, fastErr)
+			}
+
+			if !bytes.Equal(fastBuf.Bytes(), genBuf.Bytes()) {
+				t.Fatalf("%s partial wire mismatch: fast=%d bytes gen=%d bytes", name, fastBuf.Len(), genBuf.Len())
+			}
+		}
+
+		checkDepth("nested_struct_exceed", &leafStruct{ID: 1}, maximumReflectionDepth-2)
+		checkDepth("slice_field_exceed", &sliceStruct{Tags: []string{"x"}}, maximumReflectionDepth-3)
+		checkDepth("slice_field_empty_ok", &sliceStruct{Tags: []string{}}, maximumReflectionDepth-3)
+		checkDepth("slice_field_nil_ok", &sliceStruct{Tags: nil}, maximumReflectionDepth-3)
+	})
+}
