@@ -10,9 +10,12 @@ import (
 )
 
 const (
-	payloadBufferSize  = 32768
-	batchIntChunkElems = 64
-	batchMapGrowElems  = 64
+	payloadBufferSize         = 32768
+	stageInitialSize          = 512
+	stageMaxSize              = 4096
+	batchIntChunkElems        = 64
+	batchMapGrowElems         = 64
+	batchStagingSliceMaxElems = 256
 )
 
 // NewWriter attaches a Writer to dst without taking ownership or buffering output.
@@ -38,6 +41,14 @@ func (w *Writer) Reset(dst io.Writer) {
 	}
 
 	var s = w.state
+	if s.bufferWriter != nil && s.writer != s.bufferWriter {
+		if s.bufferWriter.Len() > 0 && s.writer != nil && s.err == nil {
+			_ = w.flushStaged("reset writer")
+		} else {
+			s.bufferWriter.Reset()
+		}
+	}
+
 	s.writer = dst
 	s.bufferWriter, _ = dst.(*bytes.Buffer)
 	s.err = nil
@@ -60,8 +71,12 @@ func (w *Writer) EncodeNil() (err error) {
 	}
 
 	if buf := s.bufferWriter; buf != nil {
-		_ = buf.WriteByte(0xc0)
-		return nil
+		if buf.Available() >= 1 {
+			_ = buf.WriteByte(0xc0)
+			return nil
+		}
+
+		return w.writeBufferByte("encode nil", 0xc0)
 	}
 
 	if s.writer == nil {
@@ -93,8 +108,12 @@ func (w *Writer) EncodeBool(value bool) (err error) {
 	}
 
 	if buf := s.bufferWriter; buf != nil {
-		_ = buf.WriteByte(tag)
-		return nil
+		if buf.Available() >= 1 {
+			_ = buf.WriteByte(tag)
+			return nil
+		}
+
+		return w.writeBufferByte("encode bool", tag)
 	}
 
 	if s.writer == nil {
@@ -120,8 +139,12 @@ func (w *Writer) EncodeInt64(value int64) (err error) {
 
 	if buf := s.bufferWriter; buf != nil {
 		if value >= -32 && value <= 127 {
-			_ = buf.WriteByte(byte(value))
-			return nil
+			if buf.Available() >= 1 {
+				_ = buf.WriteByte(byte(value))
+				return nil
+			}
+
+			return w.writeBufferByte("encode int64", byte(value))
 		}
 
 		if buf.Available() >= 9 {
@@ -140,8 +163,7 @@ func (w *Writer) EncodeInt64(value int64) (err error) {
 			return nil
 		}
 
-		w.writeBufferInt64(buf, value)
-		return nil
+		return w.writeBufferInt64(buf, value)
 	}
 
 	if s.writer == nil {
@@ -194,8 +216,12 @@ func (w *Writer) EncodeUint64(value uint64) (err error) {
 
 	if buf := s.bufferWriter; buf != nil {
 		if value <= 127 {
-			_ = buf.WriteByte(byte(value))
-			return nil
+			if buf.Available() >= 1 {
+				_ = buf.WriteByte(byte(value))
+				return nil
+			}
+
+			return w.writeBufferByte("encode uint64", byte(value))
 		}
 
 		if buf.Available() >= 9 {
@@ -208,8 +234,7 @@ func (w *Writer) EncodeUint64(value uint64) (err error) {
 			return nil
 		}
 
-		w.writeBufferUint64(buf, value)
-		return nil
+		return w.writeBufferUint64(buf, value)
 	}
 
 	if s.writer == nil {
@@ -269,8 +294,7 @@ func (w *Writer) EncodeFloat32(value float32) (err error) {
 			return nil
 		}
 
-		w.writeBufferFloat32(buf, value)
-		return nil
+		return w.writeBufferFloat32(buf, value)
 	}
 
 	if s.writer == nil {
@@ -303,8 +327,7 @@ func (w *Writer) EncodeFloat64(value float64) (err error) {
 			return nil
 		}
 
-		w.writeBufferFloat64(buf, value)
-		return nil
+		return w.writeBufferFloat64(buf, value)
 	}
 
 	if s.writer == nil {
@@ -331,12 +354,15 @@ func (w *Writer) EncodeArrayHeader(count uint32) (err error) {
 
 	if buf := s.bufferWriter; buf != nil {
 		if count <= 15 {
-			_ = buf.WriteByte(0x90 | byte(count))
-			return nil
+			if buf.Available() >= 1 {
+				_ = buf.WriteByte(0x90 | byte(count))
+				return nil
+			}
+
+			return w.writeBufferByte("encode array header", 0x90|byte(count))
 		}
 
-		w.writeBufferArrayHeader(count)
-		return nil
+		return w.writeBufferArrayHeader(count)
 	}
 
 	if s.writer == nil {
@@ -376,12 +402,15 @@ func (w *Writer) EncodeMapHeader(count uint32) (err error) {
 
 	if buf := s.bufferWriter; buf != nil {
 		if count <= 15 {
-			_ = buf.WriteByte(0x80 | byte(count))
-			return nil
+			if buf.Available() >= 1 {
+				_ = buf.WriteByte(0x80 | byte(count))
+				return nil
+			}
+
+			return w.writeBufferByte("encode map header", 0x80|byte(count))
 		}
 
-		w.writeBufferMapHeader(count)
-		return nil
+		return w.writeBufferMapHeader(count)
 	}
 
 	if s.writer == nil {
@@ -433,8 +462,25 @@ func (w *Writer) EncodeString(value string) (err error) {
 			return nil
 		}
 
-		w.writeBufferString(value)
-		return nil
+		if s.writer != buf {
+			if length > stageMaxSize-5 {
+				if err = w.flushStaged("encode string"); err != nil {
+					return err
+				}
+			} else {
+				if buf.Len() > stageMaxSize-5-length {
+					if err = w.flushStaged("encode string"); err != nil {
+						return err
+					}
+				}
+
+				w.writeBufferString(value)
+				return nil
+			}
+		} else {
+			w.writeBufferString(value)
+			return nil
+		}
 	}
 
 	if s.writer == nil {
@@ -530,12 +576,39 @@ func (w *Writer) EncodeBytes(value []byte) (err error) {
 	}
 
 	if buf := s.bufferWriter; buf != nil {
-		if uint64(len(value)) > math.MaxUint32 {
+		var length = len(value)
+		if uint64(length) > math.MaxUint32 {
 			return ErrOverflow
 		}
 
-		w.writeBufferBytes(buf, value)
-		return nil
+		if length <= math.MaxUint8 && buf.Available() >= 2+length {
+			var dst = buf.AvailableBuffer()[:2+length]
+			dst[0] = 0xc4
+			dst[1] = byte(length)
+			copy(dst[2:], value)
+			_, _ = buf.Write(dst)
+			return nil
+		}
+
+		if s.writer != buf {
+			if length > stageMaxSize-5 {
+				if err = w.flushStaged("encode bytes"); err != nil {
+					return err
+				}
+			} else {
+				if buf.Len() > stageMaxSize-5-length {
+					if err = w.flushStaged("encode bytes"); err != nil {
+						return err
+					}
+				}
+
+				w.writeBufferBytes(buf, value)
+				return nil
+			}
+		} else {
+			w.writeBufferBytes(buf, value)
+			return nil
+		}
 	}
 
 	if s.writer == nil {
@@ -729,7 +802,17 @@ func (w *Writer) encodeFrom(operation string, length uint64, src io.Reader, isSt
 	}
 
 	if w.state.bufferWriter != nil {
-		w.writeBufferPayloadHeader(length, isString)
+		if w.state.writer != w.state.bufferWriter {
+			if err = w.flushStaged(operation); err != nil {
+				return 0, err
+			}
+
+			if err = w.writePayloadHeaderReady(operation, length, isString); err != nil {
+				return 0, err
+			}
+		} else {
+			w.writeBufferPayloadHeader(length, isString)
+		}
 	} else if err = w.writePayloadHeaderReady(operation, length, isString); err != nil {
 		return 0, err
 	}
@@ -754,7 +837,12 @@ func (w *Writer) copyPayloadFrom(operation string, remaining uint64, src io.Read
 
 		read, readErr = src.Read(chunk)
 		if read > 0 {
-			written, err = w.write(operation, chunk[:read])
+			if w.state.bufferWriter != nil && w.state.writer == w.state.bufferWriter {
+				written, _ = w.state.bufferWriter.Write(chunk[:read])
+			} else {
+				written, err = w.writeReady(operation, chunk[:read])
+			}
+
 			n += uint64(written)
 			if err != nil {
 				return n, err
@@ -841,8 +929,7 @@ func (w *Writer) writeByte(operation string, value byte) (err error) {
 	}
 
 	if w.state.bufferWriter != nil {
-		_ = w.state.bufferWriter.WriteByte(value)
-		return nil
+		return w.writeBufferByte(operation, value)
 	}
 
 	w.state.scratch[0] = value
@@ -894,6 +981,64 @@ func (w *Writer) writeReady(operation string, src []byte) (n int, err error) {
 	return n, w.destinationError(operation, err)
 }
 
+func (w *Writer) writeStagedBytes(operation string, data []byte) (err error) {
+	for len(data) > 0 {
+		var size = len(data)
+		if size > payloadBufferSize {
+			size = payloadBufferSize
+		}
+
+		if _, err = w.writeReady(operation, data[:size]); err != nil {
+			return err
+		}
+
+		data = data[size:]
+	}
+	return nil
+}
+
+func (w *Writer) flushStaged(operation string) (err error) {
+	var s = w.state
+	if s == nil || s.bufferWriter == nil || s.writer == s.bufferWriter {
+		return nil
+	}
+
+	var buf = s.bufferWriter
+	if buf.Len() == 0 {
+		return nil
+	}
+
+	if s.err != nil {
+		buf.Reset()
+		return s.err
+	}
+
+	if s.writer == nil {
+		buf.Reset()
+		return ErrUninitialized
+	}
+
+	err = w.writeStagedBytes(operation, buf.Bytes())
+	buf.Reset()
+	return err
+}
+
+func (w *Writer) writeBufferByte(operation string, value byte) (err error) {
+	var (
+		s   = w.state
+		buf = s.bufferWriter
+	)
+
+	if s.writer != buf && buf.Len() >= stageMaxSize {
+		if err = w.flushStaged(operation); err != nil {
+			return err
+		}
+	}
+
+	_ = buf.WriteByte(value)
+	return nil
+}
+
 // writeEncoded emits cached wire fragments using the same bounded output requests.
 func (w *Writer) writeEncoded(src []byte) (err error) {
 	var s = w.state
@@ -906,8 +1051,25 @@ func (w *Writer) writeEncoded(src []byte) (err error) {
 	}
 
 	if buf := s.bufferWriter; buf != nil {
-		_, _ = buf.Write(src)
-		return nil
+		if s.writer != buf {
+			if len(src) > stageMaxSize {
+				if err = w.flushStaged("encode cached prefix"); err != nil {
+					return err
+				}
+			} else {
+				if buf.Len() > stageMaxSize-len(src) {
+					if err = w.flushStaged("encode cached prefix"); err != nil {
+						return err
+					}
+				}
+
+				_, _ = buf.Write(src)
+				return nil
+			}
+		} else {
+			_, _ = buf.Write(src)
+			return nil
+		}
 	}
 
 	if s.writer == nil {
@@ -958,11 +1120,25 @@ func putArrayHeader(dst []byte, count uint32) (n int) {
 	return 5
 }
 
-func (w *Writer) writeBufferArrayHeader(count uint32) {
-	var buf = w.state.bufferWriter
+func (w *Writer) writeBufferArrayHeader(count uint32) (err error) {
+	var (
+		s   = w.state
+		buf = s.bufferWriter
+	)
+
 	if count <= 15 {
-		_ = buf.WriteByte(0x90 | byte(count))
-		return
+		if buf.Available() >= 1 {
+			_ = buf.WriteByte(0x90 | byte(count))
+			return nil
+		}
+
+		return w.writeBufferByte("encode array header", 0x90|byte(count))
+	}
+
+	if s.writer != buf && buf.Available() < 5 && buf.Len() > stageMaxSize-5 {
+		if err = w.flushStaged("encode array header"); err != nil {
+			return err
+		}
 	}
 
 	if buf.Available() >= 5 {
@@ -972,18 +1148,33 @@ func (w *Writer) writeBufferArrayHeader(count uint32) {
 		)
 
 		_, _ = buf.Write(dst[:n])
-		return
+		return nil
 	}
 
-	var n = putArrayHeader(w.state.scratch[:5], count)
-	_, _ = buf.Write(w.state.scratch[:n])
+	var n = putArrayHeader(s.scratch[:5], count)
+	_, _ = buf.Write(s.scratch[:n])
+	return nil
 }
 
-func (w *Writer) writeBufferMapHeader(count uint32) {
-	var buf = w.state.bufferWriter
+func (w *Writer) writeBufferMapHeader(count uint32) (err error) {
+	var (
+		s   = w.state
+		buf = s.bufferWriter
+	)
+
 	if count <= 15 {
-		_ = buf.WriteByte(0x80 | byte(count))
-		return
+		if buf.Available() >= 1 {
+			_ = buf.WriteByte(0x80 | byte(count))
+			return nil
+		}
+
+		return w.writeBufferByte("encode map header", 0x80|byte(count))
+	}
+
+	if s.writer != buf && buf.Available() < 5 && buf.Len() > stageMaxSize-5 {
+		if err = w.flushStaged("encode map header"); err != nil {
+			return err
+		}
 	}
 
 	if buf.Available() >= 5 {
@@ -993,14 +1184,21 @@ func (w *Writer) writeBufferMapHeader(count uint32) {
 		)
 
 		_, _ = buf.Write(dst[:n])
-		return
+		return nil
 	}
 
-	var n = putMapHeader(w.state.scratch[:5], count)
-	_, _ = buf.Write(w.state.scratch[:n])
+	var n = putMapHeader(s.scratch[:5], count)
+	_, _ = buf.Write(s.scratch[:n])
+	return nil
 }
 
-func (w *Writer) writeBufferUint64(buf *bytes.Buffer, value uint64) {
+func (w *Writer) writeBufferUint64(buf *bytes.Buffer, value uint64) (err error) {
+	if w.state.writer != buf && buf.Len() > stageMaxSize-9 {
+		if err = w.flushStaged("encode uint64"); err != nil {
+			return err
+		}
+	}
+
 	if buf.Available() >= 9 {
 		var (
 			dst = buf.AvailableBuffer()[:9]
@@ -1008,14 +1206,21 @@ func (w *Writer) writeBufferUint64(buf *bytes.Buffer, value uint64) {
 		)
 
 		_, _ = buf.Write(dst[:n])
-		return
+		return nil
 	}
 
 	var n = putUint64(w.state.scratch[:9], value)
 	_, _ = buf.Write(w.state.scratch[:n])
+	return nil
 }
 
-func (w *Writer) writeBufferInt64(buf *bytes.Buffer, value int64) {
+func (w *Writer) writeBufferInt64(buf *bytes.Buffer, value int64) (err error) {
+	if w.state.writer != buf && buf.Len() > stageMaxSize-9 {
+		if err = w.flushStaged("encode int64"); err != nil {
+			return err
+		}
+	}
+
 	if buf.Available() >= 9 {
 		var (
 			dst = buf.AvailableBuffer()[:9]
@@ -1029,7 +1234,7 @@ func (w *Writer) writeBufferInt64(buf *bytes.Buffer, value int64) {
 		}
 
 		_, _ = buf.Write(dst[:n])
-		return
+		return nil
 	}
 
 	var n int
@@ -1040,30 +1245,45 @@ func (w *Writer) writeBufferInt64(buf *bytes.Buffer, value int64) {
 	}
 
 	_, _ = buf.Write(w.state.scratch[:n])
+	return nil
 }
 
-func (w *Writer) writeBufferFloat32(buf *bytes.Buffer, value float32) {
+func (w *Writer) writeBufferFloat32(buf *bytes.Buffer, value float32) (err error) {
+	if w.state.writer != buf && buf.Len() > stageMaxSize-5 {
+		if err = w.flushStaged("encode float32"); err != nil {
+			return err
+		}
+	}
+
 	if buf.Available() >= 5 {
 		var dst = buf.AvailableBuffer()[:5]
 		_ = putFloat32(dst, value)
 		_, _ = buf.Write(dst)
-		return
+		return nil
 	}
 
 	_ = putFloat32(w.state.scratch[:5], value)
 	_, _ = buf.Write(w.state.scratch[:5])
+	return nil
 }
 
-func (w *Writer) writeBufferFloat64(buf *bytes.Buffer, value float64) {
+func (w *Writer) writeBufferFloat64(buf *bytes.Buffer, value float64) (err error) {
+	if w.state.writer != buf && buf.Len() > stageMaxSize-9 {
+		if err = w.flushStaged("encode float64"); err != nil {
+			return err
+		}
+	}
+
 	if buf.Available() >= 9 {
 		var dst = buf.AvailableBuffer()[:9]
 		_ = putFloat64(dst, value)
 		_, _ = buf.Write(dst)
-		return
+		return nil
 	}
 
 	_ = putFloat64(w.state.scratch[:9], value)
 	_, _ = buf.Write(w.state.scratch[:9])
+	return nil
 }
 
 func (w *Writer) writeBufferBytes(buf *bytes.Buffer, value []byte) {
@@ -1483,6 +1703,10 @@ func (w *Writer) encodeBufferStringSlice(value []string) (ok bool) {
 		}
 
 		total += headerLen + itemLen
+	}
+
+	if w.state.writer != buf && (total > stageMaxSize || buf.Len() > stageMaxSize-total) {
+		return false
 	}
 
 	buf.Grow(total)

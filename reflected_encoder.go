@@ -186,6 +186,10 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 
 	if depth+1 == maximumReflectionDepth {
 		if hook, ok := value.(Encodee); ok {
+			if err = e.writer.flushStaged("encode value"); err != nil {
+				return err
+			}
+
 			return hook.EncodeMessagePack(e.writer)
 		}
 
@@ -388,6 +392,10 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		return e.encodeMapAnyAny(v, depth)
 	default:
 		if hook, ok := value.(Encodee); ok {
+			if err = e.writer.flushStaged("encode value"); err != nil {
+				return err
+			}
+
 			return hook.EncodeMessagePack(e.writer)
 		}
 
@@ -496,12 +504,20 @@ func (e *reflectedEncoder) encodePlanned(value reflect.Value, plan *reflectionPl
 	default:
 		if (plan.encodeHook || plan.kind == reflect.Interface) && value.CanInterface() {
 			if hook, ok := value.Interface().(Encodee); ok {
+				if err = e.writer.flushStaged("encode cached prefix"); err != nil {
+					return err
+				}
+
 				return hook.EncodeMessagePack(e.writer)
 			}
 		}
 
 		if !e.nonAddressable && plan.encodeAddressHook && value.CanAddr() && value.Addr().CanInterface() {
 			if hook, ok := value.Addr().Interface().(Encodee); ok {
+				if err = e.writer.flushStaged("encode cached prefix"); err != nil {
+					return err
+				}
+
 				return hook.EncodeMessagePack(e.writer)
 			}
 		}
@@ -743,10 +759,16 @@ func (e *reflectedEncoder) encodeBoolSlice(value []bool, depth int) (err error) 
 }
 
 func (e *reflectedEncoder) canBatchLeafSlice(length int, depth int) (ok bool) {
-	return e.writer.state.bufferWriter != nil &&
-		e.writer.state.err == nil &&
-		uint64(length) <= math.MaxUint32 &&
-		(length == 0 || depth+1 < maximumReflectionDepth)
+	var s = e.writer.state
+	if s.bufferWriter == nil || s.err != nil || uint64(length) > math.MaxUint32 || (length > 0 && depth+1 >= maximumReflectionDepth) {
+		return false
+	}
+
+	if s.writer != s.bufferWriter {
+		return length <= batchStagingSliceMaxElems && s.bufferWriter.Len() <= stageMaxSize-batchStagingSliceMaxElems*9-5
+	}
+
+	return true
 }
 
 func (e *reflectedEncoder) encodeAnySlice(value []any, depth int) (err error) {
@@ -771,15 +793,19 @@ func (e *reflectedEncoder) encodeAnySlice(value []any, depth int) (err error) {
 }
 
 func (e *reflectedEncoder) canBatchLeafMap(length int, depth int) (ok bool) {
-	return e.writer.state.bufferWriter != nil &&
-		e.writer.state.err == nil &&
+	var s = e.writer.state
+	return s.bufferWriter != nil &&
+		s.writer == s.bufferWriter &&
+		s.err == nil &&
 		uint64(length) <= math.MaxUint32 &&
 		(length == 0 || depth+1 < maximumReflectionDepth)
 }
 
 func (e *reflectedEncoder) canBatchMapStringAny(length int, depth int) (ok bool) {
-	return e.writer.state.bufferWriter != nil &&
-		e.writer.state.err == nil &&
+	var s = e.writer.state
+	return s.bufferWriter != nil &&
+		s.writer == s.bufferWriter &&
+		s.err == nil &&
 		uint64(length) <= math.MaxUint32 &&
 		(length == 0 || depth+2 < maximumReflectionDepth)
 }
@@ -1394,8 +1420,31 @@ func putFieldPrefix(dst []byte, field *reflectionField) (n int) {
 	return copy(dst, field.prefix)
 }
 
+func (e *reflectedEncoder) flushOrGrowStructBuffer(buf *bytes.Buffer, dst []byte, pos int, need int) (next []byte, err error) {
+	_, _ = buf.Write(dst[:pos])
+	if e.writer.state.writer != buf && (need > stageMaxSize || buf.Len() > stageMaxSize-need) {
+		if err = e.writer.flushStaged("encode value"); err != nil {
+			return nil, err
+		}
+	}
+
+	if buf.Available() < need {
+		buf.Grow(need)
+	}
+
+	next = buf.AvailableBuffer()
+	return next[:cap(next)], nil
+}
+
 func (e *reflectedEncoder) encodeStructBuffer(buf *bytes.Buffer, plan *reflectionPlan, value reflect.Value, depth int) (err error) {
+	var staging = e.writer.state.writer != buf
 	if len(plan.fields) == 0 {
+		if staging && buf.Len() > stageMaxSize-len(plan.prefix) {
+			if err = e.writer.flushStaged("encode value"); err != nil {
+				return err
+			}
+		}
+
 		_, _ = buf.Write(plan.prefix)
 		return nil
 	}
@@ -1404,8 +1453,21 @@ func (e *reflectedEncoder) encodeStructBuffer(buf *bytes.Buffer, plan *reflectio
 		return e.fail(ErrLimitExceeded)
 	}
 
-	if buf.Available() < plan.structGrowHint {
-		buf.Grow(plan.structGrowHint)
+	var growHint = plan.structGrowHint
+	if staging {
+		if growHint > stageMaxSize {
+			growHint = stageMaxSize
+		}
+
+		if buf.Available() < growHint && buf.Len() > stageMaxSize-growHint {
+			if err = e.writer.flushStaged("encode value"); err != nil {
+				return err
+			}
+		}
+	}
+
+	if buf.Available() < growHint {
+		buf.Grow(growHint)
 	}
 
 	var (
@@ -1445,7 +1507,10 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 	var fields = plan.fields
 	if len(fields) == 0 {
 		if len(plan.prefix) > len(dst)-pos {
-			dst = flushAndGrowBuffer(buf, dst, pos, len(plan.prefix))
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, len(plan.prefix)); err != nil {
+				return nil, nil, 0, err
+			}
+
 			pos = 0
 		}
 
@@ -1473,6 +1538,7 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 		return e.revalidateStructBuffer(buf)
 	}
 
+	var staging = e.writer.state.writer != buf
 	for index := range fields {
 		var (
 			field  = &fields[index]
@@ -1489,7 +1555,10 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 			if need > len(dst)-pos {
 				need = len(prefix) + uint64WireLen(v)
 				if need > len(dst)-pos {
-					dst = flushAndGrowBuffer(buf, dst, pos, need)
+					if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, need); err != nil {
+						return nil, nil, 0, err
+					}
+
 					pos = 0
 				}
 			}
@@ -1505,7 +1574,10 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 			if need > len(dst)-pos {
 				need = len(prefix) + int64WireLen(v)
 				if need > len(dst)-pos {
-					dst = flushAndGrowBuffer(buf, dst, pos, need)
+					if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, need); err != nil {
+						return nil, nil, 0, err
+					}
+
 					pos = 0
 				}
 			}
@@ -1526,6 +1598,29 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 				return e.flushPrefixAndOverflow(buf, dst, pos, prefix)
 			}
 
+			if staging && vLen > stageMaxSize-5-len(prefix) {
+				if pos > 0 {
+					_, _ = buf.Write(dst[:pos])
+				}
+
+				if err = e.writer.flushStaged("encode value"); err != nil {
+					return nil, nil, 0, err
+				}
+
+				if err = e.writer.writeEncoded(prefix); err != nil {
+					return nil, nil, 0, err
+				}
+
+				if err = e.writer.EncodeString(v); err != nil {
+					return nil, nil, 0, err
+				}
+
+				dst = buf.AvailableBuffer()
+				dst = dst[:cap(dst)]
+				pos = 0
+				continue
+			}
+
 			if vLen > math.MaxInt-5-len(prefix) {
 				_, _ = buf.Write(dst[:pos])
 				_, _ = buf.Write(prefix)
@@ -1540,7 +1635,10 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 			if need > len(dst)-pos {
 				need = len(prefix) + stringHeaderLen(vLen) + vLen
 				if need > len(dst)-pos {
-					dst = flushAndGrowBuffer(buf, dst, pos, need)
+					if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, need); err != nil {
+						return nil, nil, 0, err
+					}
+
 					pos = 0
 				}
 			}
@@ -1554,7 +1652,10 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 			)
 
 			if need > len(dst)-pos {
-				dst = flushAndGrowBuffer(buf, dst, pos, need)
+				if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, need); err != nil {
+					return nil, nil, 0, err
+				}
+
 				pos = 0
 			}
 
@@ -1573,7 +1674,10 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 			)
 
 			if need > len(dst)-pos {
-				dst = flushAndGrowBuffer(buf, dst, pos, need)
+				if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, need); err != nil {
+					return nil, nil, 0, err
+				}
+
 				pos = 0
 			}
 
@@ -1587,6 +1691,29 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 
 			if uint64(vLen) > math.MaxUint32 {
 				return e.flushPrefixAndOverflow(buf, dst, pos, prefix)
+			}
+
+			if staging && vLen > stageMaxSize-5-len(prefix) {
+				if pos > 0 {
+					_, _ = buf.Write(dst[:pos])
+				}
+
+				if err = e.writer.flushStaged("encode value"); err != nil {
+					return nil, nil, 0, err
+				}
+
+				if err = e.writer.writeEncoded(prefix); err != nil {
+					return nil, nil, 0, err
+				}
+
+				if err = e.writer.EncodeBytes(v); err != nil {
+					return nil, nil, 0, err
+				}
+
+				dst = buf.AvailableBuffer()
+				dst = dst[:cap(dst)]
+				pos = 0
+				continue
 			}
 
 			if vLen > math.MaxInt-5-len(prefix) {
@@ -1603,7 +1730,10 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 			if need > len(dst)-pos {
 				need = len(prefix) + binHeaderLen(vLen) + vLen
 				if need > len(dst)-pos {
-					dst = flushAndGrowBuffer(buf, dst, pos, need)
+					if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, need); err != nil {
+						return nil, nil, 0, err
+					}
+
 					pos = 0
 				}
 			}
@@ -1612,7 +1742,10 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 			pos += putBytes(dst[pos:], v)
 		case planKindStruct:
 			if len(prefix) > len(dst)-pos {
-				dst = flushAndGrowBuffer(buf, dst, pos, len(prefix))
+				if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, len(prefix)); err != nil {
+					return nil, nil, 0, err
+				}
+
 				pos = 0
 			}
 
@@ -1696,7 +1829,11 @@ func (e *reflectedEncoder) encodeStructFieldExtra(
 	field *reflectionField,
 	depth int,
 ) (outBuf *bytes.Buffer, outDst []byte, outPos int, err error) {
-	var prefix = field.prefix
+	var (
+		prefix  = field.prefix
+		staging = e.writer.state.writer != buf
+	)
+
 	switch field.encodeKind {
 	case planKindFloat32:
 		var (
@@ -1714,7 +1851,10 @@ func (e *reflectedEncoder) encodeStructFieldExtra(
 
 		var need = len(prefix) + 5
 		if need > len(dst)-pos {
-			dst = flushAndGrowBuffer(buf, dst, pos, need)
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, need); err != nil {
+				return nil, nil, 0, err
+			}
+
 			pos = 0
 		}
 
@@ -1725,8 +1865,11 @@ func (e *reflectedEncoder) encodeStructFieldExtra(
 		var fieldVal = value.Field(field.index)
 		if fieldVal.CanAddr() {
 			var items = *fieldVal.Addr().Interface().(*[]int64)
-			if items == nil || len(items) == 0 || (depth+2 < maximumReflectionDepth && uint64(len(items)) <= math.MaxUint32) {
-				dst, pos = appendBufferPrefixAndInt64Slice(buf, dst, pos, prefix, items)
+			if (!staging || len(items) <= batchStagingSliceMaxElems) && (items == nil || len(items) == 0 || (depth+2 < maximumReflectionDepth && uint64(len(items)) <= math.MaxUint32)) {
+				if dst, pos, err = e.appendBufferPrefixAndInt64Slice(buf, dst, pos, prefix, items); err != nil {
+					return nil, nil, 0, err
+				}
+
 				return buf, dst, pos, nil
 			}
 		}
@@ -1734,8 +1877,11 @@ func (e *reflectedEncoder) encodeStructFieldExtra(
 		var fieldVal = value.Field(field.index)
 		if fieldVal.CanAddr() {
 			var items = *fieldVal.Addr().Interface().(*[]int)
-			if items == nil || len(items) == 0 || (depth+2 < maximumReflectionDepth && uint64(len(items)) <= math.MaxUint32) {
-				dst, pos = appendBufferPrefixAndIntSlice(buf, dst, pos, prefix, items)
+			if (!staging || len(items) <= batchStagingSliceMaxElems) && (items == nil || len(items) == 0 || (depth+2 < maximumReflectionDepth && uint64(len(items)) <= math.MaxUint32)) {
+				if dst, pos, err = e.appendBufferPrefixAndIntSlice(buf, dst, pos, prefix, items); err != nil {
+					return nil, nil, 0, err
+				}
+
 				return buf, dst, pos, nil
 			}
 		}
@@ -1743,8 +1889,11 @@ func (e *reflectedEncoder) encodeStructFieldExtra(
 		var fieldVal = value.Field(field.index)
 		if fieldVal.CanAddr() {
 			var items = *fieldVal.Addr().Interface().(*[]uint64)
-			if items == nil || len(items) == 0 || (depth+2 < maximumReflectionDepth && uint64(len(items)) <= math.MaxUint32) {
-				dst, pos = appendBufferPrefixAndUint64Slice(buf, dst, pos, prefix, items)
+			if (!staging || len(items) <= batchStagingSliceMaxElems) && (items == nil || len(items) == 0 || (depth+2 < maximumReflectionDepth && uint64(len(items)) <= math.MaxUint32)) {
+				if dst, pos, err = e.appendBufferPrefixAndUint64Slice(buf, dst, pos, prefix, items); err != nil {
+					return nil, nil, 0, err
+				}
+
 				return buf, dst, pos, nil
 			}
 		}
@@ -1752,8 +1901,11 @@ func (e *reflectedEncoder) encodeStructFieldExtra(
 		var fieldVal = value.Field(field.index)
 		if fieldVal.CanAddr() {
 			var items = *fieldVal.Addr().Interface().(*[]float64)
-			if items == nil || len(items) == 0 || (depth+2 < maximumReflectionDepth && uint64(len(items)) <= math.MaxUint32) {
-				dst, pos = appendBufferPrefixAndFloat64Slice(buf, dst, pos, prefix, items)
+			if (!staging || len(items) <= batchStagingSliceMaxElems) && (items == nil || len(items) == 0 || (depth+2 < maximumReflectionDepth && uint64(len(items)) <= math.MaxUint32)) {
+				if dst, pos, err = e.appendBufferPrefixAndFloat64Slice(buf, dst, pos, prefix, items); err != nil {
+					return nil, nil, 0, err
+				}
+
 				return buf, dst, pos, nil
 			}
 		}
@@ -1761,8 +1913,11 @@ func (e *reflectedEncoder) encodeStructFieldExtra(
 		var fieldVal = value.Field(field.index)
 		if fieldVal.CanAddr() {
 			var items = *fieldVal.Addr().Interface().(*[]bool)
-			if items == nil || len(items) == 0 || (depth+2 < maximumReflectionDepth && uint64(len(items)) <= math.MaxUint32) {
-				dst, pos = appendBufferPrefixAndBoolSlice(buf, dst, pos, prefix, items)
+			if (!staging || len(items) <= batchStagingSliceMaxElems) && (items == nil || len(items) == 0 || (depth+2 < maximumReflectionDepth && uint64(len(items)) <= math.MaxUint32)) {
+				if dst, pos, err = e.appendBufferPrefixAndBoolSlice(buf, dst, pos, prefix, items); err != nil {
+					return nil, nil, 0, err
+				}
+
 				return buf, dst, pos, nil
 			}
 		}
@@ -1788,6 +1943,12 @@ func (e *reflectedEncoder) encodeStructFieldFallback(
 			_, _ = buf.Write(dst[:pos])
 		}
 
+		if e.writer.state.writer != buf && buf.Len() > stageMaxSize-len(prefix) {
+			if err = e.writer.flushStaged("encode value"); err != nil {
+				return nil, nil, 0, err
+			}
+		}
+
 		_, _ = buf.Write(prefix)
 	}
 
@@ -1805,16 +1966,26 @@ func (e *reflectedEncoder) appendBufferPrefixAndStringSlice(
 	field *reflectionField,
 	items []string,
 ) (outDst []byte, outPos int, err error) {
-	var prefix = field.prefix
+	var (
+		prefix  = field.prefix
+		staging = e.writer.state.writer != buf
+	)
+
 	if len(prefix) > len(dst)-pos {
-		dst = flushAndGrowBuffer(buf, dst, pos, len(prefix))
+		if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, len(prefix)); err != nil {
+			return nil, 0, err
+		}
+
 		pos = 0
 	}
 
 	pos += putFieldPrefix(dst[pos:], field)
 	if items == nil {
 		if 1 > len(dst)-pos {
-			dst = flushAndGrowBuffer(buf, dst, pos, 1)
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, 1); err != nil {
+				return nil, 0, err
+			}
+
 			pos = 0
 		}
 
@@ -1824,7 +1995,10 @@ func (e *reflectedEncoder) appendBufferPrefixAndStringSlice(
 
 	if len(items) == 0 {
 		if 1 > len(dst)-pos {
-			dst = flushAndGrowBuffer(buf, dst, pos, 1)
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, 1); err != nil {
+				return nil, 0, err
+			}
+
 			pos = 0
 		}
 
@@ -1838,7 +2012,10 @@ func (e *reflectedEncoder) appendBufferPrefixAndStringSlice(
 	)
 
 	if headerLen > len(dst)-pos {
-		dst = flushAndGrowBuffer(buf, dst, pos, headerLen)
+		if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, headerLen); err != nil {
+			return nil, 0, err
+		}
+
 		pos = 0
 	}
 
@@ -1848,6 +2025,25 @@ func (e *reflectedEncoder) appendBufferPrefixAndStringSlice(
 		if uint64(itemLen) > math.MaxUint32 {
 			_, _ = buf.Write(dst[:pos])
 			return nil, 0, ErrOverflow
+		}
+
+		if staging && itemLen > stageMaxSize-5 {
+			if pos > 0 {
+				_, _ = buf.Write(dst[:pos])
+			}
+
+			if err = e.writer.flushStaged("encode value"); err != nil {
+				return nil, 0, err
+			}
+
+			if err = e.writer.EncodeString(item); err != nil {
+				return nil, 0, err
+			}
+
+			dst = buf.AvailableBuffer()
+			dst = dst[:cap(dst)]
+			pos = 0
+			continue
 		}
 
 		if itemLen > math.MaxInt-5 {
@@ -1863,7 +2059,10 @@ func (e *reflectedEncoder) appendBufferPrefixAndStringSlice(
 		if need > len(dst)-pos {
 			need = stringHeaderLen(itemLen) + itemLen
 			if need > len(dst)-pos {
-				dst = flushAndGrowBuffer(buf, dst, pos, need)
+				if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, need); err != nil {
+					return nil, 0, err
+				}
+
 				pos = 0
 			}
 		}
@@ -1873,37 +2072,46 @@ func (e *reflectedEncoder) appendBufferPrefixAndStringSlice(
 	return dst, pos, nil
 }
 
-func appendBufferPrefixAndInt64Slice(
+func (e *reflectedEncoder) appendBufferPrefixAndInt64Slice(
 	buf *bytes.Buffer,
 	dst []byte,
 	pos int,
 	prefix []byte,
 	items []int64,
-) (outDst []byte, outPos int) {
+) (outDst []byte, outPos int, err error) {
 	if len(prefix) > len(dst)-pos {
-		dst = flushAndGrowBuffer(buf, dst, pos, len(prefix))
+		if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, len(prefix)); err != nil {
+			return nil, 0, err
+		}
+
 		pos = 0
 	}
 
 	pos += copy(dst[pos:], prefix)
 	if items == nil {
 		if 1 > len(dst)-pos {
-			dst = flushAndGrowBuffer(buf, dst, pos, 1)
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, 1); err != nil {
+				return nil, 0, err
+			}
+
 			pos = 0
 		}
 
 		dst[pos] = 0xc0
-		return dst, pos + 1
+		return dst, pos + 1, nil
 	}
 
 	if len(items) == 0 {
 		if 1 > len(dst)-pos {
-			dst = flushAndGrowBuffer(buf, dst, pos, 1)
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, 1); err != nil {
+				return nil, 0, err
+			}
+
 			pos = 0
 		}
 
 		dst[pos] = 0x90
-		return dst, pos + 1
+		return dst, pos + 1, nil
 	}
 
 	var (
@@ -1912,7 +2120,10 @@ func appendBufferPrefixAndInt64Slice(
 	)
 
 	if headerLen > len(dst)-pos {
-		dst = flushAndGrowBuffer(buf, dst, pos, headerLen)
+		if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, headerLen); err != nil {
+			return nil, 0, err
+		}
+
 		pos = 0
 	}
 
@@ -1925,7 +2136,10 @@ func appendBufferPrefixAndInt64Slice(
 				remaining = batchIntChunkElems
 			}
 
-			dst = flushAndGrowBuffer(buf, dst, pos, remaining*9)
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, remaining*9); err != nil {
+				return nil, 0, err
+			}
+
 			pos = 0
 			chunk = len(dst) / 9
 		}
@@ -1944,40 +2158,49 @@ func appendBufferPrefixAndInt64Slice(
 		}
 		index = end
 	}
-	return dst, pos
+	return dst, pos, nil
 }
 
-func appendBufferPrefixAndIntSlice(
+func (e *reflectedEncoder) appendBufferPrefixAndIntSlice(
 	buf *bytes.Buffer,
 	dst []byte,
 	pos int,
 	prefix []byte,
 	items []int,
-) (outDst []byte, outPos int) {
+) (outDst []byte, outPos int, err error) {
 	if len(prefix) > len(dst)-pos {
-		dst = flushAndGrowBuffer(buf, dst, pos, len(prefix))
+		if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, len(prefix)); err != nil {
+			return nil, 0, err
+		}
+
 		pos = 0
 	}
 
 	pos += copy(dst[pos:], prefix)
 	if items == nil {
 		if 1 > len(dst)-pos {
-			dst = flushAndGrowBuffer(buf, dst, pos, 1)
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, 1); err != nil {
+				return nil, 0, err
+			}
+
 			pos = 0
 		}
 
 		dst[pos] = 0xc0
-		return dst, pos + 1
+		return dst, pos + 1, nil
 	}
 
 	if len(items) == 0 {
 		if 1 > len(dst)-pos {
-			dst = flushAndGrowBuffer(buf, dst, pos, 1)
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, 1); err != nil {
+				return nil, 0, err
+			}
+
 			pos = 0
 		}
 
 		dst[pos] = 0x90
-		return dst, pos + 1
+		return dst, pos + 1, nil
 	}
 
 	var (
@@ -1986,7 +2209,10 @@ func appendBufferPrefixAndIntSlice(
 	)
 
 	if headerLen > len(dst)-pos {
-		dst = flushAndGrowBuffer(buf, dst, pos, headerLen)
+		if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, headerLen); err != nil {
+			return nil, 0, err
+		}
+
 		pos = 0
 	}
 
@@ -1999,7 +2225,10 @@ func appendBufferPrefixAndIntSlice(
 				remaining = batchIntChunkElems
 			}
 
-			dst = flushAndGrowBuffer(buf, dst, pos, remaining*9)
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, remaining*9); err != nil {
+				return nil, 0, err
+			}
+
 			pos = 0
 			chunk = len(dst) / 9
 		}
@@ -2019,40 +2248,49 @@ func appendBufferPrefixAndIntSlice(
 		}
 		index = end
 	}
-	return dst, pos
+	return dst, pos, nil
 }
 
-func appendBufferPrefixAndUint64Slice(
+func (e *reflectedEncoder) appendBufferPrefixAndUint64Slice(
 	buf *bytes.Buffer,
 	dst []byte,
 	pos int,
 	prefix []byte,
 	items []uint64,
-) (outDst []byte, outPos int) {
+) (outDst []byte, outPos int, err error) {
 	if len(prefix) > len(dst)-pos {
-		dst = flushAndGrowBuffer(buf, dst, pos, len(prefix))
+		if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, len(prefix)); err != nil {
+			return nil, 0, err
+		}
+
 		pos = 0
 	}
 
 	pos += copy(dst[pos:], prefix)
 	if items == nil {
 		if 1 > len(dst)-pos {
-			dst = flushAndGrowBuffer(buf, dst, pos, 1)
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, 1); err != nil {
+				return nil, 0, err
+			}
+
 			pos = 0
 		}
 
 		dst[pos] = 0xc0
-		return dst, pos + 1
+		return dst, pos + 1, nil
 	}
 
 	if len(items) == 0 {
 		if 1 > len(dst)-pos {
-			dst = flushAndGrowBuffer(buf, dst, pos, 1)
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, 1); err != nil {
+				return nil, 0, err
+			}
+
 			pos = 0
 		}
 
 		dst[pos] = 0x90
-		return dst, pos + 1
+		return dst, pos + 1, nil
 	}
 
 	var (
@@ -2061,7 +2299,10 @@ func appendBufferPrefixAndUint64Slice(
 	)
 
 	if headerLen > len(dst)-pos {
-		dst = flushAndGrowBuffer(buf, dst, pos, headerLen)
+		if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, headerLen); err != nil {
+			return nil, 0, err
+		}
+
 		pos = 0
 	}
 
@@ -2074,7 +2315,10 @@ func appendBufferPrefixAndUint64Slice(
 				remaining = batchIntChunkElems
 			}
 
-			dst = flushAndGrowBuffer(buf, dst, pos, remaining*9)
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, remaining*9); err != nil {
+				return nil, 0, err
+			}
+
 			pos = 0
 			chunk = len(dst) / 9
 		}
@@ -2089,40 +2333,49 @@ func appendBufferPrefixAndUint64Slice(
 		}
 		index = end
 	}
-	return dst, pos
+	return dst, pos, nil
 }
 
-func appendBufferPrefixAndFloat64Slice(
+func (e *reflectedEncoder) appendBufferPrefixAndFloat64Slice(
 	buf *bytes.Buffer,
 	dst []byte,
 	pos int,
 	prefix []byte,
 	items []float64,
-) (outDst []byte, outPos int) {
+) (outDst []byte, outPos int, err error) {
 	if len(prefix) > len(dst)-pos {
-		dst = flushAndGrowBuffer(buf, dst, pos, len(prefix))
+		if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, len(prefix)); err != nil {
+			return nil, 0, err
+		}
+
 		pos = 0
 	}
 
 	pos += copy(dst[pos:], prefix)
 	if items == nil {
 		if 1 > len(dst)-pos {
-			dst = flushAndGrowBuffer(buf, dst, pos, 1)
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, 1); err != nil {
+				return nil, 0, err
+			}
+
 			pos = 0
 		}
 
 		dst[pos] = 0xc0
-		return dst, pos + 1
+		return dst, pos + 1, nil
 	}
 
 	if len(items) == 0 {
 		if 1 > len(dst)-pos {
-			dst = flushAndGrowBuffer(buf, dst, pos, 1)
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, 1); err != nil {
+				return nil, 0, err
+			}
+
 			pos = 0
 		}
 
 		dst[pos] = 0x90
-		return dst, pos + 1
+		return dst, pos + 1, nil
 	}
 
 	var (
@@ -2131,7 +2384,10 @@ func appendBufferPrefixAndFloat64Slice(
 	)
 
 	if headerLen > len(dst)-pos {
-		dst = flushAndGrowBuffer(buf, dst, pos, headerLen)
+		if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, headerLen); err != nil {
+			return nil, 0, err
+		}
+
 		pos = 0
 	}
 
@@ -2144,7 +2400,10 @@ func appendBufferPrefixAndFloat64Slice(
 				remaining = batchIntChunkElems
 			}
 
-			dst = flushAndGrowBuffer(buf, dst, pos, remaining*9)
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, remaining*9); err != nil {
+				return nil, 0, err
+			}
+
 			pos = 0
 			chunk = len(dst) / 9
 		}
@@ -2159,40 +2418,49 @@ func appendBufferPrefixAndFloat64Slice(
 		}
 		index = end
 	}
-	return dst, pos
+	return dst, pos, nil
 }
 
-func appendBufferPrefixAndBoolSlice(
+func (e *reflectedEncoder) appendBufferPrefixAndBoolSlice(
 	buf *bytes.Buffer,
 	dst []byte,
 	pos int,
 	prefix []byte,
 	items []bool,
-) (outDst []byte, outPos int) {
+) (outDst []byte, outPos int, err error) {
 	if len(prefix) > len(dst)-pos {
-		dst = flushAndGrowBuffer(buf, dst, pos, len(prefix))
+		if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, len(prefix)); err != nil {
+			return nil, 0, err
+		}
+
 		pos = 0
 	}
 
 	pos += copy(dst[pos:], prefix)
 	if items == nil {
 		if 1 > len(dst)-pos {
-			dst = flushAndGrowBuffer(buf, dst, pos, 1)
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, 1); err != nil {
+				return nil, 0, err
+			}
+
 			pos = 0
 		}
 
 		dst[pos] = 0xc0
-		return dst, pos + 1
+		return dst, pos + 1, nil
 	}
 
 	if len(items) == 0 {
 		if 1 > len(dst)-pos {
-			dst = flushAndGrowBuffer(buf, dst, pos, 1)
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, 1); err != nil {
+				return nil, 0, err
+			}
+
 			pos = 0
 		}
 
 		dst[pos] = 0x90
-		return dst, pos + 1
+		return dst, pos + 1, nil
 	}
 
 	var (
@@ -2201,20 +2469,31 @@ func appendBufferPrefixAndBoolSlice(
 	)
 
 	if headerLen > len(dst)-pos {
-		dst = flushAndGrowBuffer(buf, dst, pos, headerLen)
+		if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, headerLen); err != nil {
+			return nil, 0, err
+		}
+
 		pos = 0
 	}
 
 	pos += putArrayHeader(dst[pos:], count)
+	var chunkLimit = payloadBufferSize
+	if e.writer.state.writer != buf {
+		chunkLimit = stageMaxSize
+	}
+
 	for index := 0; index < len(items); {
 		var avail = len(dst) - pos
 		if avail == 0 {
 			var remaining = len(items) - index
-			if remaining > payloadBufferSize {
-				remaining = payloadBufferSize
+			if remaining > chunkLimit {
+				remaining = chunkLimit
 			}
 
-			dst = flushAndGrowBuffer(buf, dst, pos, remaining)
+			if dst, err = e.flushOrGrowStructBuffer(buf, dst, pos, remaining); err != nil {
+				return nil, 0, err
+			}
+
 			pos = 0
 			avail = len(dst)
 		}
@@ -2235,5 +2514,5 @@ func appendBufferPrefixAndBoolSlice(
 		}
 		index = end
 	}
-	return dst, pos
+	return dst, pos, nil
 }

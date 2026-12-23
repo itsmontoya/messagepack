@@ -3,7 +3,6 @@ package messagepack
 import (
 	"bytes"
 	"encoding/binary"
-	"math"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -231,7 +230,7 @@ func (p *reflectionPlan) initializePrefixes() {
 			p.fields[index].prefix8 = binary.LittleEndian.Uint64(raw[:])
 		}
 
-		if len(encoded) > math.MaxInt-16 {
+		if len(encoded) > stageMaxSize-16 {
 			fastPrefixes = false
 		}
 
