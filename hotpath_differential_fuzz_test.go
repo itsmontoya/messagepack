@@ -198,6 +198,16 @@ func fuzzValuesBitEqual(a any, b any) (equal bool) {
 		}
 
 		return true
+	case reflect.Ptr:
+		if va.IsNil() != vb.IsNil() {
+			return false
+		}
+
+		if va.IsNil() {
+			return true
+		}
+
+		return fuzzValuesBitEqual(va.Elem().Interface(), vb.Elem().Interface())
 	case reflect.Interface:
 		if va.IsNil() != vb.IsNil() {
 			return false
@@ -494,5 +504,406 @@ func FuzzHotPathDifferentialSliceEncode(f *testing.F) {
 		assertSliceEncodeParity(t, "*[]bool", &bools, preConsume)
 		assertSliceEncodeParity(t, "[]string", strs, preConsume)
 		assertSliceEncodeParity(t, "*[]string", &strs, preConsume)
+	})
+}
+
+type differentialNestedStruct struct {
+	Code  int64
+	Label string
+	Ratio float64
+}
+
+type differentialRichStruct struct {
+	ID      int64
+	Count   uint64
+	Name    string
+	Payload []byte
+	Tags    []string
+	Score   float32
+	Ratio   float64
+	Active  bool
+	Nested  differentialNestedStruct
+	OptID   *int64
+	OptName *string
+	OptVal  *float64
+}
+
+func splitMapEntryKeyValue(t *testing.T, label string, entry []byte) (keyWire []byte, valWire []byte) {
+	t.Helper()
+
+	var (
+		src = bytes.NewReader(entry)
+		r   = NewReader(src)
+		err error
+	)
+
+	if _, err = r.DecodeString(); err != nil {
+		t.Fatalf("%s decode entry key failed: %v", label, err)
+	}
+
+	var split = len(entry) - src.Len()
+	return entry[:split], entry[split:]
+}
+
+func isWireMapTag(wire []byte) (isMap bool) {
+	if len(wire) == 0 {
+		return false
+	}
+
+	var tag = wire[0]
+	return (tag >= 0x80 && tag <= 0x8f) || tag == 0xde || tag == 0xdf
+}
+
+func assertMapWireEqual(t *testing.T, label string, fastWire []byte, streamWire []byte) {
+	t.Helper()
+
+	var (
+		fastHeader, fastEntries     = parseSafetyMapWireEntries(t, fastWire)
+		streamHeader, streamEntries = parseSafetyMapWireEntries(t, streamWire)
+	)
+
+	if !bytes.Equal(fastHeader, streamHeader) {
+		t.Fatalf("%s map header mismatch: fast=%x stream=%x", label, fastHeader, streamHeader)
+	}
+
+	if len(fastEntries) != len(streamEntries) {
+		t.Fatalf("%s map entry count mismatch: fast=%d stream=%d", label, len(fastEntries), len(streamEntries))
+	}
+
+	for key, fastEntry := range fastEntries {
+		var streamEntry, ok = streamEntries[key]
+		if !ok {
+			t.Fatalf("%s missing key %q in stream map wire", label, key)
+		}
+
+		if bytes.Equal(fastEntry, streamEntry) {
+			continue
+		}
+
+		var (
+			fastKey, fastVal     = splitMapEntryKeyValue(t, label, fastEntry)
+			streamKey, streamVal = splitMapEntryKeyValue(t, label, streamEntry)
+		)
+
+		if !bytes.Equal(fastKey, streamKey) {
+			t.Fatalf("%s key wire mismatch for %q: fast=%x stream=%x", label, key, fastKey, streamKey)
+		}
+
+		if isWireMapTag(fastVal) && isWireMapTag(streamVal) {
+			assertMapWireEqual(t, label+"["+key+"]", fastVal, streamVal)
+			continue
+		}
+
+		t.Fatalf("%s value wire mismatch for key %q: fast=%x stream=%x", label, key, fastVal, streamVal)
+	}
+}
+
+func assertMapEncodeParity(t *testing.T, label string, value any, preConsume bool) {
+	t.Helper()
+
+	var (
+		fastBuf   bytes.Buffer
+		streamBuf bytes.Buffer
+		streamDst = &hotPathStreamWriter{buffer: &streamBuf}
+		prefix    = ""
+		fastErr   error
+		streamErr error
+	)
+
+	if preConsume {
+		prefix = "prefix:"
+		fastBuf.WriteString("discard-me")
+		_ = fastBuf.Next(len("discard-me"))
+		fastBuf.WriteString(prefix)
+		streamBuf.WriteString(prefix)
+	}
+
+	fastErr = NewEncoder(&fastBuf).Encode(value)
+	streamErr = NewEncoder(streamDst).Encode(value)
+	if fastErr != nil || streamErr != nil {
+		t.Fatalf("%s encode error: fast=%v stream=%v", label, fastErr, streamErr)
+	}
+
+	var (
+		fastRaw   = fastBuf.Bytes()
+		streamRaw = streamBuf.Bytes()
+		prefixLen = len(prefix)
+	)
+
+	if len(fastRaw) < prefixLen || len(streamRaw) < prefixLen ||
+		!bytes.Equal(fastRaw[:prefixLen], streamRaw[:prefixLen]) {
+		t.Fatalf("%s prefix mismatch (preConsume=%v)", label, preConsume)
+	}
+
+	var (
+		fastWire   = fastRaw[prefixLen:]
+		streamWire = streamRaw[prefixLen:]
+	)
+
+	if (len(fastWire) == 1 && fastWire[0] == 0xc0) || (len(streamWire) == 1 && streamWire[0] == 0xc0) {
+		if !bytes.Equal(fastWire, streamWire) {
+			t.Fatalf("%s nil map mismatch: fast=%x stream=%x", label, fastWire, streamWire)
+		}
+
+		return
+	}
+
+	assertMapWireEqual(t, label, fastWire, streamWire)
+}
+
+func FuzzHotPathDifferentialMapEncode(f *testing.F) {
+	var (
+		floatSeed [40]byte
+		largeData = make([]byte, 40*8)
+	)
+
+	binary.BigEndian.PutUint64(floatSeed[0:8], 0x7ff0000000000001)  // signaling NaN
+	binary.BigEndian.PutUint64(floatSeed[8:16], 0x7ff8000000000005) // quiet NaN
+	binary.BigEndian.PutUint64(floatSeed[16:24], math.Float64bits(math.Inf(1)))
+	binary.BigEndian.PutUint64(floatSeed[24:32], math.Float64bits(math.Inf(-1)))
+	binary.BigEndian.PutUint64(floatSeed[32:40], math.Float64bits(math.Copysign(0, -1)))
+	for index := range largeData {
+		largeData[index] = byte(index*29 + 7)
+	}
+
+	f.Add([]byte{}, uint8(0))
+	f.Add([]byte{0x00, 0x7f, 0x80, 0xff}, uint8(1))
+	f.Add(floatSeed[:], uint8(0))
+	f.Add(floatSeed[:], uint8(1))
+	f.Add(largeData, uint8(0))
+	f.Add(largeData, uint8(1))
+
+	f.Fuzz(func(t *testing.T, data []byte, flags uint8) {
+		if len(data) > 4096 {
+			t.Skip()
+		}
+
+		var (
+			preConsume = flags&1 != 0
+			int64s     map[string]int64
+			ints       map[string]int
+			uint64s    map[string]uint64
+			float64s   map[string]float64
+			bools      map[string]bool
+			strs       map[string]string
+			anys       map[string]any
+			words      = len(data) / 8
+		)
+
+		if len(data) > 0 {
+			if words == 0 {
+				words = 1
+			}
+
+			int64s = make(map[string]int64, words)
+			ints = make(map[string]int, words)
+			uint64s = make(map[string]uint64, words)
+			float64s = make(map[string]float64, words+4)
+			bools = make(map[string]bool, words)
+			strs = make(map[string]string, words)
+			anys = make(map[string]any, words+2)
+
+			var nestedMap = make(map[string]any, 3)
+			for index := 0; index < words; index++ {
+				var (
+					chunk [8]byte
+					start = index * 8
+					end   = start + 8
+					key   = fmt.Sprintf("k%d", index)
+				)
+
+				if end > len(data) {
+					end = len(data)
+				}
+
+				copy(chunk[:], data[start:end])
+				var raw = binary.BigEndian.Uint64(chunk[:])
+				int64s[key] = int64(raw)
+				ints[key] = int(raw)
+				uint64s[key] = raw
+				float64s[key] = math.Float64frombits(raw)
+				bools[key] = raw&1 != 0
+				strs[key] = string(data[start:end])
+
+				switch index % 6 {
+				case 0:
+					anys[key] = int64(raw)
+				case 1:
+					anys[key] = raw
+				case 2:
+					anys[key] = math.Float64frombits(raw)
+				case 3:
+					anys[key] = raw&1 != 0
+				case 4:
+					anys[key] = string(data[start:end])
+				default:
+					anys[key] = nil
+				}
+
+				if index < 3 {
+					nestedMap[key] = int64(raw)
+				}
+			}
+
+			float64s["nan"] = math.NaN()
+			float64s["pos_inf"] = math.Inf(1)
+			float64s["neg_inf"] = math.Inf(-1)
+			float64s["neg_zero"] = math.Copysign(0, -1)
+			anys["nested_slice"] = []any{int64(len(data)), "tag", true, nil, math.Copysign(0, -1)}
+			anys["nested_map"] = nestedMap
+		}
+
+		assertMapEncodeParity(t, "map[string]int64", int64s, preConsume)
+		assertMapEncodeParity(t, "map[string]int", ints, preConsume)
+		assertMapEncodeParity(t, "map[string]uint64", uint64s, preConsume)
+		assertMapEncodeParity(t, "map[string]float64", float64s, preConsume)
+		assertMapEncodeParity(t, "map[string]bool", bools, preConsume)
+		assertMapEncodeParity(t, "map[string]string", strs, preConsume)
+		assertMapEncodeParity(t, "map[string]any", anys, preConsume)
+	})
+}
+
+func FuzzHotPathDifferentialStructDecode(f *testing.F) {
+	var (
+		optID   int64 = -77
+		optName       = "grace"
+		optVal        = math.Float64frombits(0x7ff8000000000005)
+		sample        = differentialRichStruct{
+			ID:      42,
+			Count:   1024,
+			Name:    "ada",
+			Payload: []byte{1, 2, 3, 4},
+			Tags:    []string{"alpha", "beta"},
+			Score:   math.Float32frombits(0x7f812345),
+			Ratio:   math.Copysign(0, -1),
+			Active:  true,
+			Nested: differentialNestedStruct{
+				Code:  9,
+				Label: "inner",
+				Ratio: math.Inf(1),
+			},
+			OptID:   &optID,
+			OptName: &optName,
+			OptVal:  &optVal,
+		}
+		structWire bytes.Buffer
+		err        error
+	)
+
+	if err = NewEncoder(&structWire).Encode(&sample); err != nil {
+		f.Fatal(err)
+	}
+
+	var (
+		fullBytes = structWire.Bytes()
+		mixedMap  []byte
+	)
+
+	mixedMap = appendSafetyMapHeader(mixedMap, 7)
+	mixedMap = appendSafetyString(mixedMap, "UnknownField")
+	mixedMap = append(mixedMap, 0x92, 0x01, 0x02)
+	mixedMap = appendSafetyString(mixedMap, "ID")
+	mixedMap = append(mixedMap, 0x05)
+	mixedMap = appendSafetyString(mixedMap, "ID")
+	mixedMap = append(mixedMap, 0x09)
+	mixedMap = appendSafetyString(mixedMap, "OptName")
+	mixedMap = append(mixedMap, 0xc0)
+	mixedMap = appendSafetyString(mixedMap, "Tags")
+	mixedMap = append(mixedMap, 0x92, 0xa1, 'x', 0xa1, 'y')
+	mixedMap = appendSafetyString(mixedMap, "Nested")
+	mixedMap = appendSafetyMapHeader(mixedMap, 1)
+	mixedMap = appendSafetyString(mixedMap, "Label")
+	mixedMap = appendSafetyString(mixedMap, "override")
+	mixedMap = appendSafetyString(mixedMap, "Active")
+	mixedMap = append(mixedMap, 0xc3)
+
+	var (
+		badTagMap []byte
+		seeds     = [][]byte{
+			{},
+			{0xc0},
+			{0xc1},
+			fullBytes,
+			fullBytes[:len(fullBytes)/2],
+			fullBytes[:len(fullBytes)-1],
+			mixedMap,
+		}
+	)
+
+	badTagMap = appendSafetyMapHeader(badTagMap, 1)
+	badTagMap = appendSafetyString(badTagMap, "ID")
+	badTagMap = append(badTagMap, 0xc1)
+	seeds = append(seeds, badTagMap)
+
+	for _, seed := range seeds {
+		f.Add(seed)
+	}
+
+	f.Fuzz(func(t *testing.T, wire []byte) {
+		if len(wire) > 4096 {
+			t.Skip()
+		}
+
+		var limitCases = []ReaderLimits{
+			{MaxPayloadBytes: 4096},
+			{MaxPayloadBytes: 16},
+		}
+
+		for _, limits := range limitCases {
+			var (
+				bufInput    = bytes.NewBuffer(append([]byte(nil), wire...))
+				readerInput = bytes.NewReader(append([]byte(nil), wire...))
+				streamInput = &decoderTestReader{data: append([]byte(nil), wire...), maxRead: 1}
+				decBuf      = NewDecoder(bufInput)
+				decReader   = NewDecoder(readerInput)
+				decStream   = NewDecoder(streamInput)
+				valBuf      differentialRichStruct
+				valReader   differentialRichStruct
+				valStream   differentialRichStruct
+			)
+
+			if err = decBuf.reflected.reader.SetLimits(limits); err != nil {
+				t.Fatal(err)
+			}
+
+			if err = decReader.reflected.reader.SetLimits(limits); err != nil {
+				t.Fatal(err)
+			}
+
+			if err = decStream.reflected.reader.SetLimits(limits); err != nil {
+				t.Fatal(err)
+			}
+
+			var (
+				errBuf    = decBuf.Decode(&valBuf)
+				errReader = decReader.Decode(&valReader)
+				errStream = decStream.Decode(&valStream)
+				clsBuf    = fuzzSentinelClass(errBuf)
+				clsReader = fuzzSentinelClass(errReader)
+				clsStream = fuzzSentinelClass(errStream)
+				remBuf    = bufInput.Len()
+				remReader = readerInput.Len()
+				remStream = len(streamInput.data) - streamInput.position
+			)
+
+			if clsBuf != clsReader || clsBuf != clsStream {
+				t.Fatalf("struct limit=%d sentinel mismatch: buffer=%v(%s) reader=%v(%s) stream=%v(%s)",
+					limits.MaxPayloadBytes, errBuf, clsBuf, errReader, clsReader, errStream, clsStream)
+			}
+
+			if remBuf != remReader || remBuf != remStream {
+				t.Fatalf("struct limit=%d remaining mismatch: buffer=%d reader=%d stream=%d (err=%v)",
+					limits.MaxPayloadBytes, remBuf, remReader, remStream, errBuf)
+			}
+
+			if errBuf != nil {
+				continue
+			}
+
+			if !fuzzValuesBitEqual(valBuf, valReader) || !fuzzValuesBitEqual(valBuf, valStream) {
+				t.Fatalf("struct limit=%d value mismatch: buffer=%#v reader=%#v stream=%#v",
+					limits.MaxPayloadBytes, valBuf, valReader, valStream)
+			}
+		}
 	})
 }
