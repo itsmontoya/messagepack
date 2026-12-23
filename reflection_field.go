@@ -5,6 +5,7 @@ type reflectionField struct {
 	index      int
 	name       string
 	prefix     []byte
+	prefix8    uint64
 	plan       *reflectionPlan
 	encodeKind uint8
 	decodeKind uint8

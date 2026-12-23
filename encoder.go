@@ -1,6 +1,7 @@
 package messagepack
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"reflect"
@@ -21,6 +22,7 @@ func NewEncoder(w io.Writer) (out *Encoder) {
 type Encoder struct {
 	reflected   reflectedEncoder
 	writerState writerState
+	stage       *bytes.Buffer
 	closed      bool
 }
 
@@ -37,6 +39,23 @@ func (e *Encoder) Encode(value any) (err error) {
 	}
 
 	var (
+		s     = e.reflected.writer.state
+		stage *bytes.Buffer
+	)
+
+	if s.bufferWriter == nil {
+		stage = e.stage
+		if stage == nil {
+			stage = bytes.NewBuffer(make([]byte, 0, stageInitialSize))
+			e.stage = stage
+		} else {
+			stage.Reset()
+		}
+
+		s.bufferWriter = stage
+	}
+
+	var (
 		encodee Encodee
 		ok      bool
 	)
@@ -49,6 +68,10 @@ func (e *Encoder) Encode(value any) (err error) {
 			var reflected = reflect.ValueOf(value)
 
 			if reflected.IsValid() && !supportsReflection(reflected.Kind()) {
+				if stage != nil && s.bufferWriter == stage {
+					s.bufferWriter = nil
+				}
+
 				return ErrUnsupportedType
 			}
 
@@ -57,13 +80,45 @@ func (e *Encoder) Encode(value any) (err error) {
 		}
 	}
 
-	if e.reflected.writer.state.err != nil {
-		return e.reflected.writer.state.err
+	if stage != nil && s.bufferWriter == stage {
+		s.bufferWriter = nil
+		if stage.Len() > 0 {
+			var (
+				savedErr = s.err
+				data     = stage.Bytes()
+			)
+
+			if len(data) <= payloadBufferSize {
+				var (
+					n    int
+					wErr error
+				)
+
+				n, wErr = s.writer.Write(data)
+				if wErr != nil || n != len(data) {
+					if savedErr == nil {
+						if wErr == nil {
+							wErr = io.ErrShortWrite
+						}
+
+						_ = e.reflected.writer.destinationError("encode value", wErr)
+					}
+				}
+			} else if flushErr := e.reflected.writer.writeStagedBytes("encode value", data); flushErr != nil && savedErr != nil {
+				s.err = savedErr
+			}
+
+			stage.Reset()
+		}
+	}
+
+	if s.err != nil {
+		return s.err
 	}
 
 	if err != nil {
-		e.reflected.writer.state.err = fmt.Errorf("messagepack: encode value: %w", err)
-		return e.reflected.writer.state.err
+		s.err = fmt.Errorf("messagepack: encode value: %w", err)
+		return s.err
 	}
 
 	return nil
@@ -75,6 +130,7 @@ func (e *Encoder) Close() (err error) {
 	e.closed = true
 	e.reflected.lastType = nil
 	e.reflected.lastPlan = nil
+	e.stage = nil
 	if e.reflected.writer.state == nil {
 		return nil
 	}

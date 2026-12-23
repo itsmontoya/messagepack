@@ -2,6 +2,7 @@ package messagepack
 
 import (
 	"bytes"
+	"encoding/binary"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -32,6 +33,8 @@ type reflectionPlan struct {
 	fields            []reflectionField
 	fieldsByName      map[string]int
 	prefix            []byte
+	structGrowHint    int
+	fastPrefixes      bool
 	encodeErr         error
 	element           *reflectionPlan
 	key               *reflectionPlan
@@ -170,6 +173,9 @@ func (p *reflectionPlan) initializeStruct(hasEncodeHook, hasDecodeHook bool) {
 			childPlan = loadReflectionPlan(field.Type)
 			encodeKind = childPlan.encodeKind
 			decodeKind = childPlan.decodeKind
+		} else if isEagerEncodeFieldType(field.Type) {
+			childPlan = loadReflectionPlan(field.Type)
+			encodeKind = childPlan.encodeKind
 		} else {
 			childPlan = lookupReflectionPlan(field.Type)
 		}
@@ -202,15 +208,61 @@ func (p *reflectionPlan) initializePrefixes() {
 
 	if len(p.fields) == 0 {
 		p.prefix = append([]byte(nil), prefix.Bytes()...)
+		p.fastPrefixes = true
 		return
 	}
+
+	var (
+		hint         int
+		fastPrefixes = true
+	)
 
 	for index := range p.fields {
 		if p.encodeErr = writer.EncodeString(p.fields[index].name); p.encodeErr != nil {
 			return
 		}
 
-		p.fields[index].prefix = append([]byte(nil), prefix.Bytes()...)
+		var encoded = append([]byte(nil), prefix.Bytes()...)
+		p.fields[index].prefix = encoded
+		if len(encoded) <= 8 {
+			var raw [8]byte
+			copy(raw[:], encoded)
+			p.fields[index].prefix8 = binary.LittleEndian.Uint64(raw[:])
+		}
+
+		if len(encoded) > stageMaxSize-16 {
+			fastPrefixes = false
+		}
+
 		prefix.Reset()
+
+		if hint < maxStructGrowHint {
+			var add = len(encoded)
+			switch p.fields[index].encodeKind {
+			case planKindBool:
+				add += 1
+			case planKindFloat32:
+				add += 5
+			case planKindInt, planKindUint, planKindFloat64:
+				add += 9
+			case planKindString, planKindBytes:
+				add += 24
+			case planKindSliceString, planKindSliceInt, planKindSliceInt64,
+				planKindSliceUint64, planKindSliceFloat64, planKindSliceBool:
+				add += 32
+			case planKindStruct:
+				add += p.fields[index].plan.structGrowHint
+			default:
+				add += 8
+			}
+
+			if add >= maxStructGrowHint-hint {
+				hint = maxStructGrowHint
+			} else {
+				hint += add
+			}
+		}
 	}
+	p.structGrowHint = hint
+	p.fastPrefixes = fastPrefixes
 }

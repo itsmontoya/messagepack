@@ -98,6 +98,12 @@ func (v *safetyPtrFloat32Hook) DecodeMessagePack(r Reader) (err error) {
 	return nil
 }
 
+type safetyFuncWriter func(p []byte) (n int, err error)
+
+func (w safetyFuncWriter) Write(p []byte) (n int, err error) {
+	return w(p)
+}
+
 func buildSafetyAnySlice(levels int, leaf any) (out any) {
 	out = leaf
 	for index := 0; index < levels; index++ {
@@ -4119,5 +4125,2737 @@ func TestStructCursorSetLimitsReentrancy(t *testing.T) {
 				}
 			})
 		}
+	})
+}
+
+func TestStructEncodeCursorParityAndReentrancy(t *testing.T) {
+	t.Run("field name length boundaries fixstr str8 str16 str32", func(t *testing.T) {
+		var lengths = []int{1, 7, 8, 9, 31, 32, 255, 256, 65535, 65536}
+		for _, length := range lengths {
+			var (
+				fieldName  = "F" + strings.Repeat("a", length-1)
+				structType = reflect.StructOf([]reflect.StructField{
+					{Name: fieldName, Type: reflect.TypeFor[uint64]()},
+					{Name: "Tail", Type: reflect.TypeFor[string]()},
+				})
+				instance = reflect.New(structType)
+				fastBuf  bytes.Buffer
+				genBuf   bytes.Buffer
+				err      error
+			)
+
+			instance.Elem().Field(0).SetUint(42)
+			instance.Elem().Field(1).SetString("ok")
+
+			if err = NewEncoder(&fastBuf).Encode(instance.Interface()); err != nil {
+				t.Fatalf("len=%d fast Encode = %v", length, err)
+			}
+
+			if err = NewEncoder(&hotPathStreamWriter{buffer: &genBuf}).Encode(instance.Interface()); err != nil {
+				t.Fatalf("len=%d generic Encode = %v", length, err)
+			}
+
+			if !bytes.Equal(fastBuf.Bytes(), genBuf.Bytes()) {
+				t.Fatalf("len=%d wire mismatch: fast=%d bytes generic=%d bytes", length, fastBuf.Len(), genBuf.Len())
+			}
+		}
+	})
+
+	t.Run("all field kinds addressable and non-addressable", func(t *testing.T) {
+		type emptyNested struct{}
+		type innerRecord struct {
+			Source  string
+			Version uint64
+			Empty   emptyNested
+		}
+		type fullRecord struct {
+			U       uint64
+			U8      uint8
+			I       int64
+			I32     int32
+			F64     float64
+			F32     float32
+			NamedF  safetyNamedFloat32
+			Flag    bool
+			Off     bool
+			Text    string
+			LongTxt string
+			Raw     []byte
+			NilRaw  []byte
+			Strs    []string
+			NilStrs []string
+			EmpStrs []string
+			I64s    []int64
+			Ints    []int
+			U64s    []uint64
+			F64s    []float64
+			Bools   []bool
+			Inner   innerRecord
+			Empty   emptyNested
+		}
+
+		var sample = fullRecord{
+			U:       1<<50 | 9,
+			U8:      200,
+			I:       -100000,
+			I32:     -17,
+			F64:     math.Float64frombits(0x7ff8000000001234),
+			F32:     math.Float32frombits(0x7fc01234),
+			NamedF:  safetyNamedFloat32(math.Float32frombits(0x7fc04321)),
+			Flag:    true,
+			Off:     false,
+			Text:    "short",
+			LongTxt: strings.Repeat("x", 300),
+			Raw:     bytes.Repeat([]byte{0xab}, 70),
+			NilRaw:  nil,
+			Strs:    []string{"prod", "us-west", strings.Repeat("z", 40)},
+			NilStrs: nil,
+			EmpStrs: []string{},
+			I64s:    []int64{-1 << 40, -100, -5, 0, 42, 300, 1 << 40},
+			Ints:    []int{-33, -1, 0, 127, 128, 70000},
+			U64s:    []uint64{0, 127, 255, 65535, 1 << 32},
+			F64s:    []float64{-1.5, 0, 3.25},
+			Bools:   []bool{true, false, true},
+			Inner:   innerRecord{Source: "svc", Version: 7},
+		}
+
+		for _, tc := range []struct {
+			name  string
+			value any
+		}{
+			{name: "pointer", value: &sample},
+			{name: "value", value: sample},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var (
+					fastBuf bytes.Buffer
+					genBuf  bytes.Buffer
+					err     error
+				)
+
+				if err = NewEncoder(&fastBuf).Encode(tc.value); err != nil {
+					t.Fatalf("fast Encode = %v", err)
+				}
+
+				if err = NewEncoder(&hotPathStreamWriter{buffer: &genBuf}).Encode(tc.value); err != nil {
+					t.Fatalf("generic Encode = %v", err)
+				}
+
+				if !bytes.Equal(fastBuf.Bytes(), genBuf.Bytes()) {
+					t.Fatalf("wire mismatch:\nfast=%x\ngen =%x", fastBuf.Bytes(), genBuf.Bytes())
+				}
+			})
+		}
+	})
+
+	t.Run("nested hook reset reentrancy parity", func(t *testing.T) {
+		type innerMiddle struct {
+			Before string
+			Hook   *encoderTestEncodee
+			After  int64
+		}
+		type outerMiddle struct {
+			Head  string
+			Inner innerMiddle
+			Tail  string
+			Tags  []string
+			Count uint64
+		}
+		type innerLast struct {
+			Before string
+			Hook   *encoderTestEncodee
+		}
+		type outerLast struct {
+			Head  string
+			Inner innerLast
+		}
+
+		var makeDest = func(kind string, dst *bytes.Buffer) io.Writer {
+			switch kind {
+			case "buffer":
+				return dst
+			case "generic":
+				return &hotPathStreamWriter{buffer: dst}
+			default:
+				return nil
+			}
+		}
+
+		for _, targetKind := range []string{"buffer", "generic", "nil"} {
+			t.Run("middle_to_"+targetKind, func(t *testing.T) {
+				var (
+					fastFirst  bytes.Buffer
+					fastSecond bytes.Buffer
+					genFirst   bytes.Buffer
+					genSecond  bytes.Buffer
+					makeRecord = func(second *bytes.Buffer) *outerMiddle {
+						return &outerMiddle{
+							Head: "head",
+							Inner: innerMiddle{
+								Before: "before",
+								Hook: &encoderTestEncodee{encode: func(w Writer) (err error) {
+									if err = w.EncodeString("before-reset"); err != nil {
+										return err
+									}
+
+									w.Reset(makeDest(targetKind, second))
+									return nil
+								}},
+								After: 99,
+							},
+							Tail:  "tail",
+							Tags:  []string{"a", "b"},
+							Count: 7,
+						}
+					}
+					fastErr = NewEncoder(&fastFirst).Encode(makeRecord(&fastSecond))
+					genErr  = NewEncoder(&hotPathStreamWriter{buffer: &genFirst}).Encode(makeRecord(&genSecond))
+				)
+
+				if targetKind == "nil" {
+					if !errors.Is(fastErr, ErrUninitialized) || !errors.Is(genErr, ErrUninitialized) {
+						t.Fatalf("reset(nil) err: fast=%v gen=%v, want ErrUninitialized", fastErr, genErr)
+					}
+				} else if fastErr != nil || genErr != nil {
+					t.Fatalf("Encode err: fast=%v gen=%v, want nil", fastErr, genErr)
+				}
+
+				if !bytes.Equal(fastFirst.Bytes(), genFirst.Bytes()) {
+					t.Fatalf("first buffer mismatch:\nfast=%x\ngen =%x", fastFirst.Bytes(), genFirst.Bytes())
+				}
+
+				if !bytes.Equal(fastSecond.Bytes(), genSecond.Bytes()) {
+					t.Fatalf("second buffer mismatch:\nfast=%x\ngen =%x", fastSecond.Bytes(), genSecond.Bytes())
+				}
+			})
+
+			t.Run("last_to_"+targetKind, func(t *testing.T) {
+				var (
+					fastFirst  bytes.Buffer
+					fastSecond bytes.Buffer
+					genFirst   bytes.Buffer
+					genSecond  bytes.Buffer
+					makeRecord = func(second *bytes.Buffer) *outerLast {
+						return &outerLast{
+							Head: "head",
+							Inner: innerLast{
+								Before: "before",
+								Hook: &encoderTestEncodee{encode: func(w Writer) (err error) {
+									if err = w.EncodeInt64(123); err != nil {
+										return err
+									}
+
+									w.Reset(makeDest(targetKind, second))
+									return nil
+								}},
+							},
+						}
+					}
+					fastErr = NewEncoder(&fastFirst).Encode(makeRecord(&fastSecond))
+					genErr  = NewEncoder(&hotPathStreamWriter{buffer: &genFirst}).Encode(makeRecord(&genSecond))
+				)
+
+				if fastErr != nil || genErr != nil {
+					t.Fatalf("last field reset(%s) err: fast=%v gen=%v, want nil", targetKind, fastErr, genErr)
+				}
+
+				if !bytes.Equal(fastFirst.Bytes(), genFirst.Bytes()) {
+					t.Fatalf("first buffer mismatch:\nfast=%x\ngen =%x", fastFirst.Bytes(), genFirst.Bytes())
+				}
+
+				if !bytes.Equal(fastSecond.Bytes(), genSecond.Bytes()) {
+					t.Fatalf("second buffer mismatch:\nfast=%x\ngen =%x", fastSecond.Bytes(), genSecond.Bytes())
+				}
+			})
+		}
+	})
+
+	t.Run("depth limit parity on nested struct and slice fields", func(t *testing.T) {
+		type leafStruct struct {
+			ID uint64
+		}
+		type sliceStruct struct {
+			Tags []string
+		}
+
+		var checkDepth = func(name string, leaf any, wrapDepth int) {
+			t.Helper()
+
+			var root any = leaf
+			for step := 0; step < wrapDepth; step++ {
+				root = []any{root}
+			}
+
+			var (
+				fastBuf bytes.Buffer
+				genBuf  bytes.Buffer
+				fastErr = NewEncoder(&fastBuf).Encode(root)
+				genErr  = NewEncoder(&hotPathStreamWriter{buffer: &genBuf}).Encode(root)
+			)
+
+			if (fastErr == nil) != (genErr == nil) {
+				t.Fatalf("%s err presence mismatch: fast=%v gen=%v", name, fastErr, genErr)
+			}
+
+			if fastErr != nil && !errors.Is(fastErr, ErrLimitExceeded) {
+				t.Fatalf("%s fast err = %v, want ErrLimitExceeded", name, fastErr)
+			}
+
+			if !bytes.Equal(fastBuf.Bytes(), genBuf.Bytes()) {
+				t.Fatalf("%s partial wire mismatch: fast=%d bytes gen=%d bytes", name, fastBuf.Len(), genBuf.Len())
+			}
+		}
+
+		checkDepth("nested_struct_exceed", &leafStruct{ID: 1}, maximumReflectionDepth-2)
+		checkDepth("slice_field_exceed", &sliceStruct{Tags: []string{"x"}}, maximumReflectionDepth-3)
+		checkDepth("slice_field_empty_ok", &sliceStruct{Tags: []string{}}, maximumReflectionDepth-3)
+		checkDepth("slice_field_nil_ok", &sliceStruct{Tags: nil}, maximumReflectionDepth-3)
+	})
+}
+
+func assertDynamicValueEqual(t *testing.T, path string, got any, want any) {
+	t.Helper()
+
+	if got == nil || want == nil {
+		if got != nil || want != nil {
+			t.Fatalf("%s: got %#v (%T), want %#v (%T)", path, got, got, want, want)
+		}
+
+		return
+	}
+
+	if reflect.TypeOf(got) != reflect.TypeOf(want) {
+		t.Fatalf("%s: type mismatch got %T (%#v), want %T (%#v)", path, got, got, want, want)
+	}
+
+	switch w := want.(type) {
+	case float32:
+		var g = got.(float32)
+		if math.Float32bits(g) != math.Float32bits(w) {
+			t.Fatalf("%s: float32 bits got %#x, want %#x", path, math.Float32bits(g), math.Float32bits(w))
+		}
+	case float64:
+		var g = got.(float64)
+		if math.Float64bits(g) != math.Float64bits(w) {
+			t.Fatalf("%s: float64 bits got %#x, want %#x", path, math.Float64bits(g), math.Float64bits(w))
+		}
+	case []byte:
+		var g = got.([]byte)
+		if (g == nil) != (w == nil) || !bytes.Equal(g, w) {
+			t.Fatalf("%s: []byte got %#v (nil=%v), want %#v (nil=%v)", path, g, g == nil, w, w == nil)
+		}
+	case []any:
+		var g = got.([]any)
+		if (g == nil) != (w == nil) || len(g) != len(w) {
+			t.Fatalf("%s: []any got len=%d nil=%v, want len=%d nil=%v", path, len(g), g == nil, len(w), w == nil)
+		}
+
+		for index := range w {
+			assertDynamicValueEqual(t, fmt.Sprintf("%s[%d]", path, index), g[index], w[index])
+		}
+	case map[string]any:
+		var g = got.(map[string]any)
+		if (g == nil) != (w == nil) || len(g) != len(w) {
+			t.Fatalf("%s: map[string]any got len=%d nil=%v, want len=%d nil=%v", path, len(g), g == nil, len(w), w == nil)
+		}
+
+		for key, wVal := range w {
+			var (
+				gVal any
+				ok   bool
+			)
+
+			if gVal, ok = g[key]; !ok {
+				t.Fatalf("%s: missing key %q", path, key)
+			}
+
+			assertDynamicValueEqual(t, fmt.Sprintf("%s[%q]", path, key), gVal, wVal)
+		}
+	case map[any]any:
+		var g = got.(map[any]any)
+		if (g == nil) != (w == nil) || len(g) != len(w) {
+			t.Fatalf("%s: map[any]any got len=%d nil=%v, want len=%d nil=%v", path, len(g), g == nil, len(w), w == nil)
+		}
+
+		for key, wVal := range w {
+			var (
+				gVal any
+				ok   bool
+			)
+
+			if gVal, ok = g[key]; !ok {
+				t.Fatalf("%s: missing key %#v", path, key)
+			}
+
+			assertDynamicValueEqual(t, fmt.Sprintf("%s[%#v]", path, key), gVal, wVal)
+		}
+	default:
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: got %#v (%T), want %#v (%T)", path, got, got, want, want)
+		}
+	}
+}
+
+func TestDynamicMapAndSliceAnyParity(t *testing.T) {
+	type wireItem struct {
+		key  []byte
+		val  []byte
+		name string
+	}
+
+	var (
+		encodeFixstr = func(s string) []byte {
+			var out = make([]byte, 1+len(s))
+			out[0] = byte(0xa0 | len(s))
+			copy(out[1:], s)
+			return out
+		}
+		encodeStr8 = func(s string) []byte {
+			var out = make([]byte, 2+len(s))
+			out[0] = 0xd9
+			out[1] = byte(len(s))
+			copy(out[2:], s)
+			return out
+		}
+		encodeStr16 = func(s string) []byte {
+			var out = make([]byte, 3+len(s))
+			out[0] = 0xda
+			binary.BigEndian.PutUint16(out[1:3], uint16(len(s)))
+			copy(out[3:], s)
+			return out
+		}
+		encodeStr32 = func(s string) []byte {
+			var out = make([]byte, 5+len(s))
+			out[0] = 0xdb
+			binary.BigEndian.PutUint32(out[1:5], uint32(len(s)))
+			copy(out[5:], s)
+			return out
+		}
+		encodeBin8 = func(b []byte) []byte {
+			var out = make([]byte, 2+len(b))
+			out[0] = 0xc4
+			out[1] = byte(len(b))
+			copy(out[2:], b)
+			return out
+		}
+		encodeBin16 = func(b []byte) []byte {
+			var out = make([]byte, 3+len(b))
+			out[0] = 0xc5
+			binary.BigEndian.PutUint16(out[1:3], uint16(len(b)))
+			copy(out[3:], b)
+			return out
+		}
+		encodeBin32 = func(b []byte) []byte {
+			var out = make([]byte, 5+len(b))
+			out[0] = 0xc6
+			binary.BigEndian.PutUint32(out[1:5], uint32(len(b)))
+			copy(out[5:], b)
+			return out
+		}
+		encodeFloat32Bits = func(bits uint32) []byte {
+			var out = make([]byte, 5)
+			out[0] = 0xca
+			binary.BigEndian.PutUint32(out[1:5], bits)
+			return out
+		}
+		encodeFloat64Bits = func(bits uint64) []byte {
+			var out = make([]byte, 9)
+			out[0] = 0xcb
+			binary.BigEndian.PutUint64(out[1:9], bits)
+			return out
+		}
+		allTagItems = []wireItem{
+			{name: "posfix_0", key: encodeFixstr("pf0"), val: []byte{0x00}},
+			{name: "posfix_42", key: encodeFixstr("pf42"), val: []byte{0x2a}},
+			{name: "posfix_127", key: encodeFixstr("pf127"), val: []byte{0x7f}},
+			{name: "negfix_m32", key: encodeFixstr("nfm32"), val: []byte{0xe0}},
+			{name: "negfix_m17", key: encodeFixstr("nfm17"), val: []byte{0xef}},
+			{name: "negfix_m1", key: encodeFixstr("nfm1"), val: []byte{0xff}},
+			{name: "uint8_0", key: encodeFixstr("u8_0"), val: []byte{0xcc, 0x00}},
+			{name: "uint8_200", key: encodeFixstr("u8_200"), val: []byte{0xcc, 0xc8}},
+			{name: "uint8_255", key: encodeFixstr("u8_255"), val: []byte{0xcc, 0xff}},
+			{name: "uint16_small", key: encodeFixstr("u16_s"), val: []byte{0xcd, 0x00, 0x2a}},
+			{name: "uint16_40000", key: encodeFixstr("u16_b"), val: []byte{0xcd, 0x9c, 0x40}},
+			{name: "uint32_big", key: encodeFixstr("u32"), val: []byte{0xce, 0x01, 0x00, 0x00, 0x01}},
+			{name: "uint64_max", key: encodeFixstr("u64"), val: []byte{0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}},
+			{name: "int8_m128", key: encodeFixstr("i8_min"), val: []byte{0xd0, 0x80}},
+			{name: "int8_m33", key: encodeFixstr("i8_m33"), val: []byte{0xd0, 0xdf}},
+			{name: "int8_127", key: encodeFixstr("i8_max"), val: []byte{0xd0, 0x7f}},
+			{name: "int16_m1000", key: encodeFixstr("i16"), val: []byte{0xd1, 0xfc, 0x18}},
+			{name: "int32_m100000", key: encodeFixstr("i32"), val: []byte{0xd2, 0xff, 0xfe, 0x79, 0x60}},
+			{name: "int64_min", key: encodeFixstr("i64"), val: []byte{0xd3, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
+			{name: "float32_val", key: encodeFixstr("f32"), val: encodeFloat32Bits(math.Float32bits(-1.25))},
+			{name: "float32_nan", key: encodeFixstr("f32nan"), val: encodeFloat32Bits(0x7fc01234)},
+			{name: "float64_val", key: encodeFixstr("f64"), val: encodeFloat64Bits(math.Float64bits(3.141592653589793))},
+			{name: "float64_nan", key: encodeFixstr("f64nan"), val: encodeFloat64Bits(0x7ff8000000001234)},
+			{name: "bool_false", key: encodeFixstr("bf"), val: []byte{0xc2}},
+			{name: "bool_true", key: encodeFixstr("bt"), val: []byte{0xc3}},
+			{name: "nil_val", key: encodeFixstr("nil"), val: []byte{0xc0}},
+			{name: "fixstr_empty", key: encodeFixstr(""), val: []byte{0xa0}},
+			{name: "fixstr_31", key: encodeFixstr(strings.Repeat("k", 31)), val: encodeFixstr(strings.Repeat("v", 31))},
+			{name: "str8_empty", key: encodeStr8("s8e"), val: []byte{0xd9, 0x00}},
+			{name: "str8_40", key: encodeStr8(strings.Repeat("q", 40)), val: encodeStr8(strings.Repeat("a", 40))},
+			{name: "str16_300", key: encodeStr16(strings.Repeat("m", 300)), val: encodeStr16(strings.Repeat("b", 300))},
+			{name: "str32_300", key: encodeFixstr("s32"), val: encodeStr32(strings.Repeat("c", 300))},
+			{name: "bin8_empty", key: encodeFixstr("b8e"), val: []byte{0xc4, 0x00}},
+			{name: "bin8_data", key: encodeFixstr("b8d"), val: encodeBin8([]byte{0x01, 0x02, 0xfe, 0xff})},
+			{name: "bin8_200", key: encodeFixstr("b8_200"), val: encodeBin8(bytes.Repeat([]byte{0x5a}, 200))},
+			{name: "bin16_empty", key: encodeFixstr("b16e"), val: []byte{0xc5, 0x00, 0x00}},
+			{name: "bin16_300", key: encodeFixstr("b16_300"), val: encodeBin16(bytes.Repeat([]byte{0xa5}, 300))},
+			{name: "bin32_8", key: encodeFixstr("b32"), val: encodeBin32([]byte{1, 2, 3, 4, 5, 6, 7, 8})},
+			{name: "nested_arr_empty", key: encodeFixstr("nae"), val: []byte{0x90}},
+			{name: "nested_arr_mixed", key: encodeFixstr("nam"), val: []byte{0x95, 0x2a, 0xff, 0xc3, 0xc0, 0xa2, 'o', 'k'}},
+			{name: "nested_map_empty", key: encodeFixstr("nme"), val: []byte{0x80}},
+			{name: "nested_map_mixed", key: encodeFixstr("nmm"), val: []byte{0x82, 0xa1, 'a', 0x07, 0x01, 0xc2}},
+		}
+		makeReader = func(kind string, src []byte) io.Reader {
+			switch kind {
+			case "buffer":
+				return bytes.NewBuffer(append([]byte(nil), src...))
+			case "bytes_reader":
+				return bytes.NewReader(append([]byte(nil), src...))
+			default:
+				return &decoderTestReader{data: append([]byte(nil), src...), maxRead: 1}
+			}
+		}
+		readSentinel = func(r io.Reader) (b byte) {
+			var one [1]byte
+			if n, err := r.Read(one[:]); n == 1 && err == nil {
+				return one[0]
+			}
+
+			return 0
+		}
+	)
+
+	t.Run("all wire tags in map[string]any and []any", func(t *testing.T) {
+		var (
+			mapBuf bytes.Buffer
+			arrBuf bytes.Buffer
+		)
+
+		mapBuf.Write([]byte{0xde, byte(len(allTagItems) >> 8), byte(len(allTagItems))})
+		arrBuf.Write([]byte{0xdc, byte(len(allTagItems) >> 8), byte(len(allTagItems))})
+		for _, item := range allTagItems {
+			mapBuf.Write(item.key)
+			mapBuf.Write(item.val)
+			arrBuf.Write(item.val)
+		}
+
+		var (
+			mapWireWithSentinel = append(append([]byte(nil), mapBuf.Bytes()...), 0x7a)
+			arrWireWithSentinel = append(append([]byte(nil), arrBuf.Bytes()...), 0x7a)
+			wantMap             map[string]any
+			wantArr             []any
+			genMapReader        = makeReader("generic", mapWireWithSentinel)
+			genArrReader        = makeReader("generic", arrWireWithSentinel)
+		)
+
+		if err := NewDecoder(genMapReader).Decode(&wantMap); err != nil {
+			t.Fatalf("generic map decode = %v", err)
+		}
+
+		if next := readSentinel(genMapReader); next != 0x7a {
+			t.Fatalf("generic map sentinel = %#x, want 0x7a", next)
+		}
+
+		if err := NewDecoder(genArrReader).Decode(&wantArr); err != nil {
+			t.Fatalf("generic slice decode = %v", err)
+		}
+
+		if next := readSentinel(genArrReader); next != 0x7a {
+			t.Fatalf("generic slice sentinel = %#x, want 0x7a", next)
+		}
+
+		// Verify key dynamic Go types explicitly on wantMap.
+		if _, ok := wantMap["pf42"].(uint64); !ok {
+			t.Fatalf("pf42 type = %T, want uint64", wantMap["pf42"])
+		}
+
+		if _, ok := wantMap["nfm17"].(int64); !ok {
+			t.Fatalf("nfm17 type = %T, want int64", wantMap["nfm17"])
+		}
+
+		if _, ok := wantMap["f32"].(float32); !ok {
+			t.Fatalf("f32 type = %T, want float32", wantMap["f32"])
+		}
+
+		if _, ok := wantMap["f64"].(float64); !ok {
+			t.Fatalf("f64 type = %T, want float64", wantMap["f64"])
+		}
+
+		if b, ok := wantMap["b8e"].([]byte); !ok || b == nil || len(b) != 0 {
+			t.Fatalf("b8e = %#v (nil=%v), want non-nil empty []byte", wantMap["b8e"], b == nil)
+		}
+
+		for _, kind := range []string{"buffer", "bytes_reader"} {
+			var (
+				gotMap    map[string]any
+				gotArr    []any
+				mapReader = makeReader(kind, mapWireWithSentinel)
+				arrReader = makeReader(kind, arrWireWithSentinel)
+			)
+
+			if err := NewDecoder(mapReader).Decode(&gotMap); err != nil {
+				t.Fatalf("%s map decode = %v", kind, err)
+			}
+
+			if next := readSentinel(mapReader); next != 0x7a {
+				t.Fatalf("%s map sentinel = %#x, want 0x7a", kind, next)
+			}
+
+			assertDynamicValueEqual(t, kind+":map", gotMap, wantMap)
+
+			if err := NewDecoder(arrReader).Decode(&gotArr); err != nil {
+				t.Fatalf("%s slice decode = %v", kind, err)
+			}
+
+			if next := readSentinel(arrReader); next != 0x7a {
+				t.Fatalf("%s slice sentinel = %#x, want 0x7a", kind, next)
+			}
+
+			assertDynamicValueEqual(t, kind+":slice", gotArr, wantArr)
+
+			// Verify bin8 slices are owned copies and do not alias reader backing bytes.
+			if bin, ok := gotMap["b8d"].([]byte); ok && len(bin) > 0 {
+				bin[0] ^= 0xff
+				if !bytes.Equal(mapWireWithSentinel[len(mapWireWithSentinel)-1:], []byte{0x7a}) {
+					t.Fatalf("%s sentinel corrupted", kind)
+				}
+			}
+		}
+	})
+
+	t.Run("header forms nil empty and reuse parity", func(t *testing.T) {
+		var (
+			mapCases = []struct {
+				name string
+				wire []byte
+			}{
+				{name: "nil", wire: []byte{0xc0}},
+				{name: "empty_fixmap", wire: []byte{0x80}},
+				{name: "empty_map16", wire: []byte{0xde, 0x00, 0x00}},
+				{name: "empty_map32", wire: []byte{0xdf, 0x00, 0x00, 0x00, 0x00}},
+				{name: "map32_one", wire: []byte{0xdf, 0x00, 0x00, 0x00, 0x01, 0xa1, 'k', 0x2a}},
+			}
+			sliceCases = []struct {
+				name string
+				wire []byte
+			}{
+				{name: "nil", wire: []byte{0xc0}},
+				{name: "empty_fixarray", wire: []byte{0x90}},
+				{name: "empty_array16", wire: []byte{0xdc, 0x00, 0x00}},
+				{name: "empty_array32", wire: []byte{0xdd, 0x00, 0x00, 0x00, 0x00}},
+				{name: "array32_two", wire: []byte{0xdd, 0x00, 0x00, 0x00, 0x02, 0xc0, 0xef}},
+			}
+		)
+
+		for _, tc := range mapCases {
+			t.Run("map/"+tc.name, func(t *testing.T) {
+				var (
+					wire = append(append([]byte(nil), tc.wire...), 0x7a)
+					want = map[string]any{"stale": "old"}
+					genR = makeReader("generic", wire)
+				)
+
+				if err := NewDecoder(genR).Decode(&want); err != nil {
+					t.Fatalf("generic = %v", err)
+				}
+
+				for _, kind := range []string{"buffer", "bytes_reader"} {
+					var (
+						got = map[string]any{"stale": "old"}
+						r   = makeReader(kind, wire)
+					)
+
+					if err := NewDecoder(r).Decode(&got); err != nil {
+						t.Fatalf("%s = %v", kind, err)
+					}
+
+					if next := readSentinel(r); next != 0x7a {
+						t.Fatalf("%s sentinel = %#x, want 0x7a", kind, next)
+					}
+
+					assertDynamicValueEqual(t, kind, got, want)
+				}
+			})
+		}
+
+		for _, tc := range sliceCases {
+			t.Run("slice/"+tc.name, func(t *testing.T) {
+				var (
+					wire = append(append([]byte(nil), tc.wire...), 0x7a)
+					want = []any{"stale0", "stale1", "stale2", "stale3"}
+					genR = makeReader("generic", wire)
+				)
+
+				if err := NewDecoder(genR).Decode(&want); err != nil {
+					t.Fatalf("generic = %v", err)
+				}
+
+				for _, kind := range []string{"buffer", "bytes_reader"} {
+					var (
+						backing = []any{"stale0", "stale1", "stale2", "stale3"}
+						got     = backing
+						r       = makeReader(kind, wire)
+					)
+
+					if err := NewDecoder(r).Decode(&got); err != nil {
+						t.Fatalf("%s = %v", kind, err)
+					}
+
+					if next := readSentinel(r); next != 0x7a {
+						t.Fatalf("%s sentinel = %#x, want 0x7a", kind, next)
+					}
+
+					assertDynamicValueEqual(t, kind, got, want)
+					if tc.name != "nil" {
+						if cap(got) != cap(backing) {
+							t.Fatalf("%s cap = %d, want reused %d", kind, cap(got), cap(backing))
+						}
+
+						for tail := len(got); tail < len(backing); tail++ {
+							if backing[tail] != nil {
+								t.Fatalf("%s backing[%d] = %#v, want cleared nil", kind, tail, backing[tail])
+							}
+						}
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("truncation parity at every prefix", func(t *testing.T) {
+		var (
+			mapWire = func() []byte {
+				var buf bytes.Buffer
+				buf.WriteByte(0x88)
+				buf.Write(encodeFixstr("s"))
+				buf.Write(encodeFixstr("hello"))
+				buf.Write(encodeStr8("long-key-1"))
+				buf.Write(encodeStr8("long-value-1"))
+				buf.Write(encodeFixstr("b"))
+				buf.Write(encodeBin8([]byte{1, 2, 3}))
+				buf.Write(encodeFixstr("f32"))
+				buf.Write(encodeFloat32Bits(math.Float32bits(1.5)))
+				buf.Write(encodeFixstr("f64"))
+				buf.Write(encodeFloat64Bits(math.Float64bits(-2.5)))
+				buf.Write(encodeFixstr("u64"))
+				buf.Write([]byte{0xcf, 0, 0, 0, 1, 0, 0, 0, 2})
+				buf.Write(encodeFixstr("arr"))
+				buf.Write([]byte{0x92, 0x2a, 0xc0})
+				buf.Write(encodeFixstr("n"))
+				buf.WriteByte(0xc0)
+				return buf.Bytes()
+			}()
+			arrWire = func() []byte {
+				var buf bytes.Buffer
+				buf.WriteByte(0x97)
+				buf.Write(encodeFixstr("hello"))
+				buf.Write(encodeStr8("long-value-1"))
+				buf.Write(encodeBin8([]byte{1, 2, 3}))
+				buf.Write(encodeFloat32Bits(math.Float32bits(1.5)))
+				buf.Write(encodeFloat64Bits(math.Float64bits(-2.5)))
+				buf.Write([]byte{0x81, 0xa1, 'k', 0xef})
+				buf.WriteByte(0xc0)
+				return buf.Bytes()
+			}()
+		)
+
+		for prefix := 0; prefix < len(mapWire); prefix++ {
+			var (
+				cut     = mapWire[:prefix]
+				genMap  map[string]any
+				genErr  = NewDecoder(makeReader("generic", cut)).Decode(&genMap)
+				wantEOF = prefix == 0
+			)
+
+			if wantEOF && !errors.Is(genErr, io.EOF) {
+				t.Fatalf("map prefix 0 generic = %v, want io.EOF", genErr)
+			}
+
+			if !wantEOF && !errors.Is(genErr, io.ErrUnexpectedEOF) {
+				t.Fatalf("map prefix %d generic = %v, want io.ErrUnexpectedEOF", prefix, genErr)
+			}
+
+			for _, kind := range []string{"buffer", "bytes_reader"} {
+				var (
+					dst map[string]any
+					dec = NewDecoder(makeReader(kind, cut))
+					err = dec.Decode(&dst)
+				)
+
+				if errors.Is(err, io.EOF) != errors.Is(genErr, io.EOF) ||
+					errors.Is(err, io.ErrUnexpectedEOF) != errors.Is(genErr, io.ErrUnexpectedEOF) {
+					t.Fatalf("map %s prefix %d = %v, generic = %v", kind, prefix, err, genErr)
+				}
+
+				if retryErr := dec.Decode(&dst); retryErr != err {
+					t.Fatalf("map %s prefix %d terminal error = %v, want %v", kind, prefix, retryErr, err)
+				}
+			}
+		}
+
+		for prefix := 0; prefix < len(arrWire); prefix++ {
+			var (
+				cut     = arrWire[:prefix]
+				genArr  []any
+				genErr  = NewDecoder(makeReader("generic", cut)).Decode(&genArr)
+				wantEOF = prefix == 0
+			)
+
+			if wantEOF && !errors.Is(genErr, io.EOF) {
+				t.Fatalf("slice prefix 0 generic = %v, want io.EOF", genErr)
+			}
+
+			if !wantEOF && !errors.Is(genErr, io.ErrUnexpectedEOF) {
+				t.Fatalf("slice prefix %d generic = %v, want io.ErrUnexpectedEOF", prefix, genErr)
+			}
+
+			for _, kind := range []string{"buffer", "bytes_reader"} {
+				var (
+					dst []any
+					dec = NewDecoder(makeReader(kind, cut))
+					err = dec.Decode(&dst)
+				)
+
+				if errors.Is(err, io.EOF) != errors.Is(genErr, io.EOF) ||
+					errors.Is(err, io.ErrUnexpectedEOF) != errors.Is(genErr, io.ErrUnexpectedEOF) {
+					t.Fatalf("slice %s prefix %d = %v, generic = %v", kind, prefix, err, genErr)
+				}
+
+				if retryErr := dec.Decode(&dst); retryErr != err {
+					t.Fatalf("slice %s prefix %d terminal error = %v, want %v", kind, prefix, retryErr, err)
+				}
+			}
+		}
+	})
+
+	t.Run("invalid tags extensions and oversized headers", func(t *testing.T) {
+		var (
+			badTags = []struct {
+				name    string
+				tagWire []byte
+				wantErr error
+			}{
+				{name: "c1", tagWire: []byte{0xc1}, wantErr: ErrInvalidFormat},
+				{name: "ext8", tagWire: []byte{0xc7, 0x01, 0x01, 0x02}, wantErr: ErrUnsupportedType},
+				{name: "ext16", tagWire: []byte{0xc8, 0x00, 0x01, 0x01, 0x02}, wantErr: ErrUnsupportedType},
+				{name: "ext32", tagWire: []byte{0xc9, 0x00, 0x00, 0x00, 0x01, 0x01, 0x02}, wantErr: ErrUnsupportedType},
+				{name: "fixext1", tagWire: []byte{0xd4, 0x01, 0x02}, wantErr: ErrUnsupportedType},
+				{name: "fixext2", tagWire: []byte{0xd5, 0x01, 0x02, 0x03}, wantErr: ErrUnsupportedType},
+				{name: "fixext4", tagWire: []byte{0xd6, 0x01, 1, 2, 3, 4}, wantErr: ErrUnsupportedType},
+				{name: "fixext8", tagWire: []byte{0xd7, 0x01, 1, 2, 3, 4, 5, 6, 7, 8}, wantErr: ErrUnsupportedType},
+				{name: "fixext16", tagWire: []byte{0xd8, 0x01, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, wantErr: ErrUnsupportedType},
+			}
+		)
+
+		for _, tc := range badTags {
+			t.Run("map_value/"+tc.name, func(t *testing.T) {
+				var wire = append([]byte{0x81, 0xa1, 'k'}, tc.tagWire...)
+				for _, kind := range []string{"generic", "buffer", "bytes_reader"} {
+					var dst map[string]any
+					if err := NewDecoder(makeReader(kind, wire)).Decode(&dst); !errors.Is(err, tc.wantErr) {
+						t.Fatalf("%s = %v, want %v", kind, err, tc.wantErr)
+					}
+				}
+			})
+
+			t.Run("slice_elem/"+tc.name, func(t *testing.T) {
+				var wire = append([]byte{0x91}, tc.tagWire...)
+				for _, kind := range []string{"generic", "buffer", "bytes_reader"} {
+					var dst []any
+					if err := NewDecoder(makeReader(kind, wire)).Decode(&dst); !errors.Is(err, tc.wantErr) {
+						t.Fatalf("%s = %v, want %v", kind, err, tc.wantErr)
+					}
+				}
+			})
+		}
+
+		// Header c1 and oversized untrusted container counts.
+		var headerErrorCases = []struct {
+			name    string
+			wire    []byte
+			isMap   bool
+			wantErr error
+		}{
+			{name: "map_c1_header", wire: []byte{0xc1}, isMap: true, wantErr: ErrInvalidFormat},
+			{name: "slice_c1_header", wire: []byte{0xc1}, isMap: false, wantErr: ErrInvalidFormat},
+			{name: "map_c1_key", wire: []byte{0x81, 0xc1, 0x01}, isMap: true, wantErr: ErrInvalidFormat},
+			{name: "map_count_over_visits", wire: []byte{0xdf, 0xff, 0xff, 0xff, 0xff}, isMap: true, wantErr: ErrLimitExceeded},
+			{name: "slice_count_over_visits", wire: []byte{0xdd, 0xff, 0xff, 0xff, 0xff}, isMap: false, wantErr: ErrLimitExceeded},
+			{name: "map_count_over_remaining", wire: []byte{0xdf, 0x00, 0x01, 0x00, 0x00}, isMap: true, wantErr: io.ErrUnexpectedEOF},
+			{name: "slice_count_over_remaining", wire: []byte{0xdd, 0x00, 0x01, 0x00, 0x00}, isMap: false, wantErr: io.ErrUnexpectedEOF},
+		}
+
+		for _, tc := range headerErrorCases {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, kind := range []string{"generic", "buffer", "bytes_reader"} {
+					var err error
+					if tc.isMap {
+						var dst map[string]any
+						err = NewDecoder(makeReader(kind, tc.wire)).Decode(&dst)
+					} else {
+						var dst []any
+						err = NewDecoder(makeReader(kind, tc.wire)).Decode(&dst)
+					}
+
+					if !errors.Is(err, tc.wantErr) {
+						t.Fatalf("%s = %v, want %v", kind, err, tc.wantErr)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("MaxDepth and c1-before-visit boundary parity", func(t *testing.T) {
+		var depthCases = []struct {
+			name    string
+			depth   int
+			wire    []byte
+			isMap   bool
+			wantErr error
+		}{
+			{name: "map_depth254_nil_ok", depth: maximumReflectionDepth - 2, wire: []byte{0x81, 0xa1, 'k', 0xc0}, isMap: true, wantErr: nil},
+			{name: "map_depth254_nonnil_limit", depth: maximumReflectionDepth - 2, wire: []byte{0x81, 0xa1, 'k', 0x2a}, isMap: true, wantErr: ErrLimitExceeded},
+			{name: "map_depth254_c1_before_visit", depth: maximumReflectionDepth - 2, wire: []byte{0x81, 0xa1, 'k', 0xc1}, isMap: true, wantErr: ErrInvalidFormat},
+			{name: "map_depth254_ext_before_visit", depth: maximumReflectionDepth - 2, wire: []byte{0x81, 0xa1, 'k', 0xd4, 0x01, 0x02}, isMap: true, wantErr: ErrUnsupportedType},
+			{name: "map_depth255_nil_limit", depth: maximumReflectionDepth - 1, wire: []byte{0x81, 0xa1, 'k', 0xc0}, isMap: true, wantErr: ErrLimitExceeded},
+			{name: "map_depth255_empty_ok", depth: maximumReflectionDepth - 1, wire: []byte{0x80}, isMap: true, wantErr: nil},
+			{name: "slice_depth254_nil_ok", depth: maximumReflectionDepth - 2, wire: []byte{0x91, 0xc0}, isMap: false, wantErr: nil},
+			{name: "slice_depth254_nonnil_limit", depth: maximumReflectionDepth - 2, wire: []byte{0x91, 0x2a}, isMap: false, wantErr: ErrLimitExceeded},
+			{name: "slice_depth254_c1_before_visit", depth: maximumReflectionDepth - 2, wire: []byte{0x91, 0xc1}, isMap: false, wantErr: ErrInvalidFormat},
+			{name: "slice_depth254_ext_before_visit", depth: maximumReflectionDepth - 2, wire: []byte{0x91, 0xd4, 0x01, 0x02}, isMap: false, wantErr: ErrUnsupportedType},
+			{name: "slice_depth255_nil_limit", depth: maximumReflectionDepth - 1, wire: []byte{0x91, 0xc0}, isMap: false, wantErr: ErrLimitExceeded},
+			{name: "slice_depth255_empty_ok", depth: maximumReflectionDepth - 1, wire: []byte{0x90}, isMap: false, wantErr: nil},
+		}
+
+		for _, tc := range depthCases {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, kind := range []string{"generic", "buffer", "bytes_reader"} {
+					var (
+						dec = NewDecoder(makeReader(kind, tc.wire))
+						err error
+					)
+
+					dec.reflected.remainingVisits = maximumReflectionVisits - 1
+					dec.reflected.started = false
+					if tc.isMap {
+						var dst map[string]any
+						err = dec.reflected.decodeMapStringAny(&dst, tc.depth)
+					} else {
+						var dst []any
+						err = dec.reflected.decodeAnySlice(&dst, tc.depth)
+					}
+
+					if !errors.Is(err, tc.wantErr) {
+						t.Fatalf("%s = %v, want %v", kind, err, tc.wantErr)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("MaxPayloadBytes limit parity", func(t *testing.T) {
+		var limitCases = []struct {
+			name  string
+			wire  []byte
+			isMap bool
+		}{
+			{name: "map_fixstr_key", wire: []byte{0x81, 0xa5, 'h', 'e', 'l', 'l', 'o', 0x01}, isMap: true},
+			{name: "map_str8_key", wire: append(append([]byte{0x81}, encodeStr8("hello")...), 0x01), isMap: true},
+			{name: "map_fixstr_val", wire: []byte{0x81, 0xa1, 'k', 0xa5, 'h', 'e', 'l', 'l', 'o'}, isMap: true},
+			{name: "map_str8_val", wire: append([]byte{0x81, 0xa1, 'k'}, encodeStr8("hello")...), isMap: true},
+			{name: "map_bin8_val", wire: append([]byte{0x81, 0xa1, 'k'}, encodeBin8([]byte("hello"))...), isMap: true},
+			{name: "slice_fixstr", wire: []byte{0x91, 0xa5, 'h', 'e', 'l', 'l', 'o'}, isMap: false},
+			{name: "slice_str8", wire: append([]byte{0x91}, encodeStr8("hello")...), isMap: false},
+			{name: "slice_bin8", wire: append([]byte{0x91}, encodeBin8([]byte("hello"))...), isMap: false},
+		}
+
+		for _, tc := range limitCases {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, kind := range []string{"generic", "buffer", "bytes_reader"} {
+					var (
+						dec = NewDecoder(makeReader(kind, tc.wire))
+						err error
+					)
+
+					if err = dec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 4}); err != nil {
+						t.Fatalf("SetLimits = %v", err)
+					}
+
+					if tc.isMap {
+						var dst map[string]any
+						err = dec.Decode(&dst)
+					} else {
+						var dst []any
+						err = dec.Decode(&dst)
+					}
+
+					if !errors.Is(err, ErrLimitExceeded) {
+						t.Fatalf("%s = %v, want ErrLimitExceeded", kind, err)
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestStringSlabBoundariesAndSafety(t *testing.T) {
+	var makeReader = func(kind string, wire []byte) (r io.Reader) {
+		switch kind {
+		case "buffer":
+			return bytes.NewBuffer(append([]byte(nil), wire...))
+		case "bytes_reader":
+			return bytes.NewReader(wire)
+		default:
+			return &hotPathStreamReader{data: wire}
+		}
+	}
+
+	var makeSizedString = func(prefix string, size int) (out string) {
+		if size == 0 {
+			return ""
+		}
+
+		if len(prefix) >= size {
+			return prefix[:size]
+		}
+
+		return prefix + strings.Repeat("a", size-len(prefix))
+	}
+
+	var sizes = []int{0, 1, 511, 512, 513, 1023, 1024, 2048, 2500}
+
+	t.Run("slice_string_boundaries", func(t *testing.T) {
+		var cases = []struct {
+			name  string
+			items []string
+		}{
+			{name: "single_empty", items: []string{""}},
+			{name: "single_1B", items: []string{"x"}},
+			{name: "single_512B", items: []string{makeSizedString("s512:", 512)}},
+			{name: "single_513B", items: []string{makeSizedString("s513:", 513)}},
+			{name: "all_empty", items: []string{"", "", "", ""}},
+			{
+				name: "exact_slab_2048B",
+				items: []string{
+					makeSizedString("a:", 512),
+					makeSizedString("b:", 512),
+					makeSizedString("c:", 512),
+					makeSizedString("d:", 512),
+				},
+			},
+			{
+				name: "multi_flush_over_2048B",
+				items: []string{
+					"",
+					makeSizedString("s0:", 1),
+					makeSizedString("s1:", 511),
+					makeSizedString("s2:", 512),
+					makeSizedString("s3:", 513),
+					makeSizedString("s4:", 512),
+					makeSizedString("s5:", 512),
+					makeSizedString("s6:", 512),
+					makeSizedString("s7:", 1023),
+					makeSizedString("s8:", 1024),
+					makeSizedString("s9:", 2048),
+					makeSizedString("s10:", 2500),
+					"",
+					makeSizedString("s11:", 512),
+				},
+			},
+		}
+
+		var batchOverflow = make([]string, stringSlabBatch+17)
+		for index := range batchOverflow {
+			if index%9 == 0 {
+				batchOverflow[index] = ""
+			} else if index%13 == 0 {
+				batchOverflow[index] = makeSizedString(fmt.Sprintf("out-%02d:", index), 513)
+			} else {
+				batchOverflow[index] = fmt.Sprintf("item-%03d-payload", index)
+			}
+		}
+
+		cases = append(cases, struct {
+			name  string
+			items []string
+		}{name: "batch_count_wraparound", items: batchOverflow})
+
+		for _, size := range sizes {
+			cases = append(cases, struct {
+				name  string
+				items []string
+			}{
+				name: fmt.Sprintf("pair_%dB", size),
+				items: []string{
+					makeSizedString("first:", size),
+					makeSizedString("second:", size),
+				},
+			})
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var wireBuf bytes.Buffer
+				if err := NewEncoder(&wireBuf).Encode(tc.items); err != nil {
+					t.Fatalf("Encode = %v", err)
+				}
+
+				var wire = wireBuf.Bytes()
+				for _, kind := range []string{"generic", "buffer", "bytes_reader"} {
+					var decoded []string
+					if err := NewDecoder(makeReader(kind, wire)).Decode(&decoded); err != nil {
+						t.Fatalf("%s Decode = %v", kind, err)
+					}
+
+					if !reflect.DeepEqual(decoded, tc.items) {
+						t.Fatalf("%s mismatch: got len=%d, want len=%d", kind, len(decoded), len(tc.items))
+					}
+
+					var reused = make([]string, len(tc.items)+4)
+					for idx := range reused {
+						reused[idx] = "stale"
+					}
+
+					if err := NewDecoder(makeReader(kind, wire)).Decode(&reused); err != nil {
+						t.Fatalf("%s Decode(reused) = %v", kind, err)
+					}
+
+					if !reflect.DeepEqual(reused, tc.items) {
+						t.Fatalf("%s reused mismatch", kind)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("map_string_string_boundaries", func(t *testing.T) {
+		var input = make(map[string]string)
+		for index, size := range sizes {
+			input[makeSizedString(fmt.Sprintf("k%d:", index), size)] = makeSizedString(fmt.Sprintf("v%d:", index), size)
+		}
+
+		for index := 0; index < stringMapSlabBatch+12; index++ {
+			input[fmt.Sprintf("small-k-%02d", index)] = fmt.Sprintf("small-v-%02d-payload", index)
+		}
+
+		input["empty-val"] = ""
+		input[""] = "empty-key-val"
+		input[makeSizedString("k512a:", 512)] = makeSizedString("v512a:", 512)
+		input[makeSizedString("k512b:", 512)] = makeSizedString("v512b:", 512)
+		input[makeSizedString("k513:", 513)] = "short-after-outlier-key"
+		input["short-before-outlier-val"] = makeSizedString("v513:", 513)
+
+		var wireBuf bytes.Buffer
+		if err := NewEncoder(&wireBuf).Encode(input); err != nil {
+			t.Fatalf("Encode = %v", err)
+		}
+
+		var wire = wireBuf.Bytes()
+		for _, kind := range []string{"generic", "buffer", "bytes_reader"} {
+			var decoded map[string]string
+			if err := NewDecoder(makeReader(kind, wire)).Decode(&decoded); err != nil {
+				t.Fatalf("%s Decode = %v", kind, err)
+			}
+
+			if !reflect.DeepEqual(decoded, input) {
+				t.Fatalf("%s mismatch: got %d entries, want %d", kind, len(decoded), len(input))
+			}
+		}
+	})
+
+	t.Run("map_string_int64_boundaries", func(t *testing.T) {
+		var input = make(map[string]int64)
+		for index, size := range sizes {
+			input[makeSizedString(fmt.Sprintf("k%d:", index), size)] = int64(index)*10000 - 500
+		}
+
+		for index := 0; index < stringMapSlabBatch+12; index++ {
+			input[fmt.Sprintf("m-k-%02d", index)] = int64(index) - 16
+		}
+
+		input[makeSizedString("k512x:", 512)] = 1 << 50
+		input[makeSizedString("k512y:", 512)] = -(1 << 50)
+		input[makeSizedString("k512z:", 512)] = 0
+
+		var wireBuf bytes.Buffer
+		if err := NewEncoder(&wireBuf).Encode(input); err != nil {
+			t.Fatalf("Encode = %v", err)
+		}
+
+		var wire = wireBuf.Bytes()
+		for _, kind := range []string{"generic", "buffer", "bytes_reader"} {
+			var decoded map[string]int64
+			if err := NewDecoder(makeReader(kind, wire)).Decode(&decoded); err != nil {
+				t.Fatalf("%s Decode = %v", kind, err)
+			}
+
+			if !reflect.DeepEqual(decoded, input) {
+				t.Fatalf("%s mismatch: got %d entries, want %d", kind, len(decoded), len(input))
+			}
+		}
+	})
+
+	t.Run("map_string_any_and_slice_any_boundaries", func(t *testing.T) {
+		var (
+			mapInput   = make(map[string]any)
+			sliceInput = make([]any, 0, len(sizes)+stringSlabBatch+8)
+		)
+
+		for index, size := range sizes {
+			var key = makeSizedString(fmt.Sprintf("ak%d:", index), size)
+			var val = makeSizedString(fmt.Sprintf("av%d:", index), size)
+			mapInput[key] = val
+			sliceInput = append(sliceInput, val)
+		}
+
+		for index := 0; index < stringMapSlabBatch+10; index++ {
+			var key = fmt.Sprintf("any-%02d", index)
+			switch index % 6 {
+			case 0:
+				mapInput[key] = fmt.Sprintf("str-%02d", index)
+			case 1:
+				mapInput[key] = int64(-100 - index)
+			case 2:
+				mapInput[key] = uint64(index)
+			case 3:
+				mapInput[key] = float64(index) * 0.5
+			case 4:
+				mapInput[key] = index%2 == 0
+			default:
+				mapInput[key] = nil
+			}
+		}
+
+		mapInput["nested_slice"] = []any{"n0", "", makeSizedString("ns:", 512), makeSizedString("no:", 513), uint64(7)}
+		mapInput["nested_map"] = map[any]any{"inner": "ok", uint64(1): true}
+		mapInput["empty_str"] = ""
+		mapInput["bytes"] = []byte{0x01, 0x02, 0x03}
+		mapInput[makeSizedString("ok513:", 513)] = makeSizedString("ov512:", 512)
+		mapInput[makeSizedString("ok512:", 512)] = makeSizedString("ov513:", 513)
+
+		for index := 0; index < stringSlabBatch+5; index++ {
+			if index%5 == 0 {
+				sliceInput = append(sliceInput, "")
+			} else if index%7 == 0 {
+				sliceInput = append(sliceInput, int64(-index))
+			} else {
+				sliceInput = append(sliceInput, fmt.Sprintf("elem-%02d", index))
+			}
+		}
+
+		var (
+			mapWireBuf   bytes.Buffer
+			sliceWireBuf bytes.Buffer
+		)
+
+		if err := NewEncoder(&mapWireBuf).Encode(mapInput); err != nil {
+			t.Fatalf("Encode map = %v", err)
+		}
+
+		if err := NewEncoder(&sliceWireBuf).Encode(sliceInput); err != nil {
+			t.Fatalf("Encode slice = %v", err)
+		}
+
+		var (
+			mapWire   = mapWireBuf.Bytes()
+			sliceWire = sliceWireBuf.Bytes()
+		)
+
+		var (
+			wantMap   map[string]any
+			wantSlice []any
+		)
+
+		if err := NewDecoder(makeReader("generic", mapWire)).Decode(&wantMap); err != nil {
+			t.Fatalf("generic map Decode = %v", err)
+		}
+
+		if err := NewDecoder(makeReader("generic", sliceWire)).Decode(&wantSlice); err != nil {
+			t.Fatalf("generic slice Decode = %v", err)
+		}
+
+		for _, kind := range []string{"buffer", "bytes_reader"} {
+			var (
+				gotMap   map[string]any
+				gotSlice []any
+			)
+
+			if err := NewDecoder(makeReader(kind, mapWire)).Decode(&gotMap); err != nil {
+				t.Fatalf("%s map Decode = %v", kind, err)
+			}
+
+			if !reflect.DeepEqual(gotMap, wantMap) {
+				t.Fatalf("%s map mismatch", kind)
+			}
+
+			if err := NewDecoder(makeReader(kind, sliceWire)).Decode(&gotSlice); err != nil {
+				t.Fatalf("%s slice Decode = %v", kind, err)
+			}
+
+			if !reflect.DeepEqual(gotSlice, wantSlice) {
+				t.Fatalf("%s slice mismatch", kind)
+			}
+		}
+	})
+
+	t.Run("duplicate_map_keys_across_flushes_and_fallbacks", func(t *testing.T) {
+		type kvInt64 struct {
+			key string
+			val int64
+		}
+		type kvString struct {
+			key string
+			val string
+		}
+		type kvAny struct {
+			key string
+			val any
+		}
+
+		var (
+			outlierKey  = makeSizedString("dup-outlier-key:", 513)
+			outlierVal  = makeSizedString("dup-outlier-val:", 513)
+			slabKey512A = makeSizedString("pad-a:", 512)
+			slabKey512B = makeSizedString("pad-b:", 512)
+			slabKey512C = makeSizedString("pad-c:", 512)
+		)
+
+		t.Run("map_string_int64", func(t *testing.T) {
+			var entries = []kvInt64{
+				{key: "dup-same-batch", val: 1},
+				{key: "", val: 10},
+				{key: "dup-across-slab", val: 100},
+				{key: "dup-same-batch", val: 2},
+				{key: outlierKey, val: 500},
+				{key: "", val: 11},
+				{key: slabKey512A, val: 201},
+				{key: slabKey512B, val: 202},
+				{key: slabKey512C, val: 203},
+				{key: "dup-across-slab", val: 101},
+				{key: outlierKey, val: 501},
+			}
+
+			for index := 0; index < stringMapSlabBatch+4; index++ {
+				entries = append(entries, kvInt64{key: fmt.Sprintf("fill-%02d", index), val: int64(index)})
+			}
+
+			entries = append(entries,
+				kvInt64{key: "dup-across-slab", val: 102},
+				kvInt64{key: "", val: 12},
+				kvInt64{key: "dup-same-batch", val: 3},
+			)
+
+			var wireBuf bytes.Buffer
+			var w = NewWriter(&wireBuf)
+			if err := w.EncodeMapHeader(uint32(len(entries))); err != nil {
+				t.Fatalf("EncodeMapHeader = %v", err)
+			}
+
+			for _, entry := range entries {
+				if err := w.EncodeString(entry.key); err != nil {
+					t.Fatalf("EncodeString = %v", err)
+				}
+
+				if err := w.EncodeInt64(entry.val); err != nil {
+					t.Fatalf("EncodeInt64 = %v", err)
+				}
+			}
+
+			var (
+				wire = wireBuf.Bytes()
+				want map[string]int64
+			)
+
+			if err := NewDecoder(makeReader("generic", wire)).Decode(&want); err != nil {
+				t.Fatalf("generic Decode = %v", err)
+			}
+
+			if want["dup-same-batch"] != 3 || want["dup-across-slab"] != 102 || want[""] != 12 || want[outlierKey] != 501 {
+				t.Fatalf("unexpected generic last-write-wins: %#v", want)
+			}
+
+			for _, kind := range []string{"buffer", "bytes_reader"} {
+				var got map[string]int64
+				if err := NewDecoder(makeReader(kind, wire)).Decode(&got); err != nil {
+					t.Fatalf("%s Decode = %v", kind, err)
+				}
+
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s duplicate key mismatch", kind)
+				}
+			}
+		})
+
+		t.Run("map_string_string", func(t *testing.T) {
+			var entries = []kvString{
+				{key: "dup", val: "v1"},
+				{key: "", val: ""},
+				{key: "dup", val: "v2"},
+				{key: outlierKey, val: "ov1"},
+				{key: "dup", val: outlierVal},
+				{key: slabKey512A, val: slabKey512B},
+				{key: slabKey512C, val: "after-flush"},
+				{key: "", val: "empty-final"},
+				{key: outlierKey, val: "ov2"},
+				{key: "dup", val: "v-final"},
+			}
+
+			var wireBuf bytes.Buffer
+			var w = NewWriter(&wireBuf)
+			if err := w.EncodeMapHeader(uint32(len(entries))); err != nil {
+				t.Fatalf("EncodeMapHeader = %v", err)
+			}
+
+			for _, entry := range entries {
+				if err := w.EncodeString(entry.key); err != nil {
+					t.Fatalf("EncodeString(key) = %v", err)
+				}
+
+				if err := w.EncodeString(entry.val); err != nil {
+					t.Fatalf("EncodeString(val) = %v", err)
+				}
+			}
+
+			var (
+				wire = wireBuf.Bytes()
+				want map[string]string
+			)
+
+			if err := NewDecoder(makeReader("generic", wire)).Decode(&want); err != nil {
+				t.Fatalf("generic Decode = %v", err)
+			}
+
+			if want["dup"] != "v-final" || want[""] != "empty-final" || want[outlierKey] != "ov2" {
+				t.Fatalf("unexpected generic last-write-wins: %#v", want)
+			}
+
+			for _, kind := range []string{"buffer", "bytes_reader"} {
+				var got map[string]string
+				if err := NewDecoder(makeReader(kind, wire)).Decode(&got); err != nil {
+					t.Fatalf("%s Decode = %v", kind, err)
+				}
+
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s duplicate key mismatch", kind)
+				}
+			}
+		})
+
+		t.Run("map_string_any", func(t *testing.T) {
+			var entries = []kvAny{
+				{key: "dup", val: "first-str"},
+				{key: "", val: ""},
+				{key: "nested-dup", val: int64(1)},
+				{key: "dup", val: []any{"fallback-list", uint64(2)}},
+				{key: outlierKey, val: "outlier-v1"},
+				{key: slabKey512A, val: slabKey512B},
+				{key: "nested-dup", val: map[any]any{"k": "v"}},
+				{key: "dup", val: outlierVal},
+				{key: "", val: nil},
+				{key: outlierKey, val: int64(-42)},
+				{key: "dup", val: "last-str"},
+				{key: "nested-dup", val: true},
+			}
+
+			var wireBuf bytes.Buffer
+			var w = NewWriter(&wireBuf)
+			var enc = NewEncoder(&wireBuf)
+			if err := w.EncodeMapHeader(uint32(len(entries))); err != nil {
+				t.Fatalf("EncodeMapHeader = %v", err)
+			}
+
+			for _, entry := range entries {
+				if err := w.EncodeString(entry.key); err != nil {
+					t.Fatalf("EncodeString(key) = %v", err)
+				}
+
+				if err := enc.Encode(entry.val); err != nil {
+					t.Fatalf("Encode(val) = %v", err)
+				}
+			}
+
+			var (
+				wire = wireBuf.Bytes()
+				want map[string]any
+			)
+
+			if err := NewDecoder(makeReader("generic", wire)).Decode(&want); err != nil {
+				t.Fatalf("generic Decode = %v", err)
+			}
+
+			if want["dup"] != "last-str" || want["nested-dup"] != true || want[""] != nil || want[outlierKey] != int64(-42) {
+				t.Fatalf("unexpected generic last-write-wins: %#v", want)
+			}
+
+			for _, kind := range []string{"buffer", "bytes_reader"} {
+				var got map[string]any
+				if err := NewDecoder(makeReader(kind, wire)).Decode(&got); err != nil {
+					t.Fatalf("%s Decode = %v", kind, err)
+				}
+
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s duplicate key mismatch: got=%#v want=%#v", kind, got, want)
+				}
+			}
+		})
+	})
+
+	t.Run("immutability_and_zero_aliasing", func(t *testing.T) {
+		var (
+			wantSlice = []string{
+				"",
+				"short",
+				makeSizedString("mid:", 128),
+				makeSizedString("edge:", 512),
+				makeSizedString("out:", 513),
+				makeSizedString("tail:", 40),
+			}
+			wantMapStr = map[string]string{
+				"k1":                        "v1",
+				makeSizedString("k2:", 512): makeSizedString("v2:", 512),
+				makeSizedString("k3:", 513): makeSizedString("v3:", 513),
+				"":                          "empty-key",
+			}
+			wantMapInt = map[string]int64{
+				"alpha":                       1,
+				makeSizedString("k512:", 512): 2,
+				makeSizedString("k513:", 513): 3,
+				"":                            4,
+			}
+			wantMapAny = map[string]any{
+				"s1":                          "val-one",
+				"s2":                          makeSizedString("str8:", 120),
+				makeSizedString("k512:", 512): makeSizedString("v512:", 512),
+				makeSizedString("k513:", 513): makeSizedString("v513:", 513),
+				"num":                         uint64(42),
+				"empty":                       "",
+			}
+		)
+
+		var poison = func(data []byte) {
+			for index := range data {
+				data[index] = 'X'
+			}
+		}
+
+		var encodeCopy = func(value any) (wire []byte) {
+			var buf bytes.Buffer
+			if err := NewEncoder(&buf).Encode(value); err != nil {
+				t.Fatalf("Encode = %v", err)
+			}
+
+			return append([]byte(nil), buf.Bytes()...)
+		}
+
+		for _, mode := range []string{"buffer", "bytes_reader"} {
+			t.Run(mode, func(t *testing.T) {
+				var makePoisonable = func(wire []byte) (backing []byte, src io.Reader) {
+					backing = append([]byte(nil), wire...)
+					if mode == "buffer" {
+						return backing, bytes.NewBuffer(backing)
+					}
+
+					return backing, bytes.NewReader(backing)
+				}
+
+				var (
+					sliceBacking, sliceSrc = makePoisonable(encodeCopy(wantSlice))
+					gotSlice               []string
+				)
+
+				if err := NewDecoder(sliceSrc).Decode(&gotSlice); err != nil {
+					t.Fatalf("Decode slice = %v", err)
+				}
+
+				poison(sliceBacking)
+				if !reflect.DeepEqual(gotSlice, wantSlice) {
+					t.Fatalf("slice aliased source buffer")
+				}
+
+				var (
+					mapStrBacking, mapStrSrc = makePoisonable(encodeCopy(wantMapStr))
+					gotMapStr                map[string]string
+				)
+
+				if err := NewDecoder(mapStrSrc).Decode(&gotMapStr); err != nil {
+					t.Fatalf("Decode map[string]string = %v", err)
+				}
+
+				poison(mapStrBacking)
+				if !reflect.DeepEqual(gotMapStr, wantMapStr) {
+					t.Fatalf("map[string]string aliased source buffer")
+				}
+
+				var (
+					mapIntBacking, mapIntSrc = makePoisonable(encodeCopy(wantMapInt))
+					gotMapInt                map[string]int64
+				)
+
+				if err := NewDecoder(mapIntSrc).Decode(&gotMapInt); err != nil {
+					t.Fatalf("Decode map[string]int64 = %v", err)
+				}
+
+				poison(mapIntBacking)
+				if !reflect.DeepEqual(gotMapInt, wantMapInt) {
+					t.Fatalf("map[string]int64 aliased source buffer")
+				}
+
+				var (
+					mapAnyBacking, mapAnySrc = makePoisonable(encodeCopy(wantMapAny))
+					gotMapAny                map[string]any
+				)
+
+				if err := NewDecoder(mapAnySrc).Decode(&gotMapAny); err != nil {
+					t.Fatalf("Decode map[string]any = %v", err)
+				}
+
+				poison(mapAnyBacking)
+				if !reflect.DeepEqual(gotMapAny, wantMapAny) {
+					t.Fatalf("map[string]any aliased source buffer")
+				}
+			})
+		}
+	})
+}
+
+func TestHotPathStreamingEncoderCoalescing(t *testing.T) {
+	t.Run("wire parity and single write coalescing", func(t *testing.T) {
+		type mixedLargeRecord struct {
+			ID      uint64
+			Label   string
+			BigText string
+			BigBin  []byte
+			Counts  []int64
+			Tags    []string
+			Active  bool
+		}
+
+		var (
+			domain  = newHotPathDomainRecord()
+			message = applicationMessage{
+				ID:      7,
+				Name:    "Ada",
+				Active:  true,
+				Score:   1.5,
+				Payload: []byte{1, 2},
+				Samples: [2]int64{-1, 2},
+			}
+			largeInts = make([]int64, 512)
+			largeTags = []string{"a", strings.Repeat("t", stageMaxSize+64), "z"}
+		)
+
+		for index := range largeInts {
+			largeInts[index] = int64(index)*1000 - 250000
+		}
+
+		var (
+			mixed = mixedLargeRecord{
+				ID:      99,
+				Label:   "header",
+				BigText: strings.Repeat("s", stageMaxSize+128),
+				BigBin:  bytes.Repeat([]byte{0x5a}, payloadBufferSize+77),
+				Counts:  largeInts,
+				Tags:    largeTags,
+				Active:  true,
+			}
+			tests = []struct {
+				name            string
+				value           any
+				wantSingleWrite bool
+				unorderedMap    bool
+			}{
+				{name: "domain struct reflect", value: &domain, wantSingleWrite: true},
+				{name: "typed encodee message", value: &message, wantSingleWrite: true},
+				{name: "empty struct", value: &struct{}{}, wantSingleWrite: true},
+				{name: "small slice int64", value: []int64{-32, -1, 0, 127, 1 << 40}, wantSingleWrite: true},
+				{name: "large slice int64", value: largeInts},
+				{name: "single-key map", value: map[string]int64{"k": -12345}, wantSingleWrite: true},
+				{name: "map string int64", value: newHotPathMapStringInt64(16), wantSingleWrite: true, unorderedMap: true},
+				{name: "map string any", value: newHotPathMapStringAny(), wantSingleWrite: true, unorderedMap: true},
+				{name: "mixed large struct", value: &mixed},
+			}
+		)
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				var (
+					wantBuf bytes.Buffer
+					stream  = &encoderTestWriter{}
+					enc     = NewEncoder(stream)
+					err     error
+				)
+
+				if err = NewEncoder(&wantBuf).Encode(tt.value); err != nil {
+					t.Fatalf("buffer Encode = %v", err)
+				}
+
+				if err = enc.Encode(tt.value); err != nil {
+					t.Fatalf("stream Encode = %v", err)
+				}
+
+				if tt.unorderedMap {
+					if len(stream.data) != wantBuf.Len() {
+						t.Fatalf("stream wire len %d != buffer wire len %d", len(stream.data), wantBuf.Len())
+					}
+
+					var (
+						got  any
+						want any
+					)
+
+					if err = NewDecoder(bytes.NewReader(stream.data)).Decode(&got); err != nil {
+						t.Fatalf("decode stream map = %v", err)
+					}
+
+					if err = NewDecoder(bytes.NewReader(wantBuf.Bytes())).Decode(&want); err != nil {
+						t.Fatalf("decode buffer map = %v", err)
+					}
+
+					if !reflect.DeepEqual(got, want) {
+						t.Fatalf("decoded stream map differs from buffer map")
+					}
+				} else if !bytes.Equal(stream.data, wantBuf.Bytes()) {
+					t.Fatalf("stream wire len %d differs from buffer wire len %d", len(stream.data), wantBuf.Len())
+				}
+
+				if tt.wantSingleWrite && stream.writes != 1 {
+					t.Fatalf("stream writes = %d, want 1", stream.writes)
+				}
+
+				if stream.maxRequest > payloadBufferSize {
+					t.Fatalf("maxRequest = %d, exceeds %d", stream.maxRequest, payloadBufferSize)
+				}
+
+				if stream.flushes != 0 || stream.closes != 0 {
+					t.Fatalf("stream flushed (%d) or closed (%d)", stream.flushes, stream.closes)
+				}
+
+				if enc.reflected.writer.state.bufferWriter != nil {
+					t.Fatal("staging bufferWriter remained attached after Encode")
+				}
+
+				if err = enc.Close(); err != nil {
+					t.Fatalf("Close = %v", err)
+				}
+
+				if enc.stage != nil || enc.reflected.writer.state.buffer != nil {
+					t.Fatal("Close retained stage or payload buffer")
+				}
+			})
+		}
+	})
+
+	t.Run("direct Writer remains immediate and unbuffered", func(t *testing.T) {
+		var (
+			stream = &encoderTestWriter{}
+			w      = NewWriter(stream)
+			err    error
+		)
+
+		if err = w.EncodeMapHeader(1); err != nil || stream.writes != 1 || !bytes.Equal(stream.data, []byte{0x81}) {
+			t.Fatalf("EncodeMapHeader = (%v, %d writes, %x)", err, stream.writes, stream.data)
+		}
+
+		if err = w.EncodeString("k"); err != nil || stream.writes != 3 || !bytes.Equal(stream.data, []byte{0x81, 0xa1, 'k'}) {
+			t.Fatalf("EncodeString = (%v, %d writes, %x)", err, stream.writes, stream.data)
+		}
+
+		if err = w.EncodeInt64(42); err != nil || stream.writes != 4 || !bytes.Equal(stream.data, []byte{0x81, 0xa1, 'k', 0x2a}) {
+			t.Fatalf("EncodeInt64 = (%v, %d writes, %x)", err, stream.writes, stream.data)
+		}
+	})
+
+	t.Run("short write and failing writer", func(t *testing.T) {
+		var (
+			writeErr  = errors.New("test: stream coalesced write failure")
+			customErr = errors.New("test: custom hook failure")
+			domain    = newHotPathDomainRecord()
+			message   = applicationMessage{
+				ID:      7,
+				Name:    "Ada",
+				Active:  true,
+				Score:   1.5,
+				Payload: []byte{1, 2},
+				Samples: [2]int64{-1, 2},
+			}
+			tests = []struct {
+				name    string
+				value   any
+				limit   int
+				limited bool
+				err     error
+				wantErr error
+			}{
+				{name: "reflect short write 1B", value: &domain, limit: 1, limited: true, wantErr: io.ErrShortWrite},
+				{name: "reflect short write 32B", value: &domain, limit: 32, limited: true, wantErr: io.ErrShortWrite},
+				{name: "reflect partial error", value: &domain, limit: 11, limited: true, err: writeErr, wantErr: writeErr},
+				{name: "reflect zero write error", value: &domain, limited: true, err: writeErr, wantErr: writeErr},
+				{name: "encodee short write", value: &message, limit: 5, limited: true, wantErr: io.ErrShortWrite},
+				{name: "encodee partial error", value: &message, limit: 5, limited: true, err: writeErr, wantErr: writeErr},
+			}
+		)
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				var (
+					output = &encoderTestWriter{limit: tt.limit, limited: tt.limited, err: tt.err}
+					enc    = NewEncoder(output)
+					first  = enc.Encode(tt.value)
+					writes = output.writes
+					err    error
+				)
+
+				if !errors.Is(first, tt.wantErr) || first == tt.wantErr {
+					t.Fatalf("Encode = %v, want wrapped %v", first, tt.wantErr)
+				}
+
+				if writes != 1 || len(output.data) != tt.limit {
+					t.Fatalf("writes = %d, accepted = %d, want (1, %d)", writes, len(output.data), tt.limit)
+				}
+
+				if enc.reflected.writer.state.bufferWriter != nil {
+					t.Fatal("staging bufferWriter remained attached after failed Encode")
+				}
+
+				if err = enc.Encode(true); err != first || output.writes != writes {
+					t.Fatalf("terminal Encode = %v, writes %d, want (%v, %d)", err, output.writes, first, writes)
+				}
+
+				if err = enc.Close(); err != first {
+					t.Fatalf("Close = %v, want %v", err, first)
+				}
+			})
+		}
+
+		t.Run("mid-encode flush failure stops huge encodee loop", func(t *testing.T) {
+			var (
+				output = &encoderPayloadWriter{failCall: 2, accept: 4, err: writeErr}
+				enc    = NewEncoder(output)
+				hook   = &encoderTestEncodee{encode: func(w Writer) (err error) {
+					for index := 0; index < 10000; index++ {
+						if err = w.EncodeInt64(int64(index) + 100000); err != nil {
+							return err
+						}
+					}
+					return nil
+				}}
+				first = enc.Encode(hook)
+			)
+
+			if !errors.Is(first, writeErr) || output.writes != 2 {
+				t.Fatalf("mid-encode flush = %v, writes %d, want wrapped %v after 2 writes", first, output.writes, writeErr)
+			}
+
+			if err := enc.Encode(true); err != first || output.writes != 2 {
+				t.Fatalf("post-failure Encode = %v, writes %d", err, output.writes)
+			}
+		})
+
+		t.Run("destination failure takes precedence over hook custom error", func(t *testing.T) {
+			var (
+				output = &encoderTestWriter{limit: 1, limited: true, err: writeErr}
+				enc    = NewEncoder(output)
+				hook   = &encoderTestEncodee{encode: func(w Writer) (err error) {
+					_ = w.EncodeString("staged")
+					return customErr
+				}}
+				first = enc.Encode(hook)
+			)
+
+			if !errors.Is(first, writeErr) || errors.Is(first, customErr) || output.writes != 1 {
+				t.Fatalf("Encode = %v, writes %d, want destination error", first, output.writes)
+			}
+		})
+	})
+
+	t.Run("Encodee hook calling Writer.Reset mid-encode", func(t *testing.T) {
+		t.Run("reset to another streaming io.Writer", func(t *testing.T) {
+			var (
+				firstDst  = &encoderTestWriter{}
+				secondDst = &encoderTestWriter{}
+				enc       = NewEncoder(firstDst)
+				hook      = &encoderTestEncodee{encode: func(w Writer) (err error) {
+					if err = w.EncodeUint64(1); err != nil {
+						return err
+					}
+
+					w.Reset(secondDst)
+					return w.EncodeUint64(2)
+				}}
+				err error
+			)
+
+			if err = enc.Encode(hook); err != nil {
+				t.Fatalf("Encode = %v", err)
+			}
+
+			if !bytes.Equal(firstDst.data, []byte{0x01}) || !bytes.Equal(secondDst.data, []byte{0x02}) {
+				t.Fatalf("first=%x second=%x, want (01, 02)", firstDst.data, secondDst.data)
+			}
+
+			if err = enc.Encode(uint64(3)); err != nil {
+				t.Fatalf("follow-up Encode = %v", err)
+			}
+
+			if !bytes.Equal(firstDst.data, []byte{0x01}) || !bytes.Equal(secondDst.data, []byte{0x02, 0x03}) {
+				t.Fatalf("after follow-up first=%x second=%x, want (01, 0203)", firstDst.data, secondDst.data)
+			}
+		})
+
+		t.Run("reset to bytes.Buffer", func(t *testing.T) {
+			var (
+				firstDst  = &encoderTestWriter{}
+				secondDst bytes.Buffer
+				enc       = NewEncoder(firstDst)
+				hook      = &encoderTestEncodee{encode: func(w Writer) (err error) {
+					if err = w.EncodeUint64(10); err != nil {
+						return err
+					}
+
+					w.Reset(&secondDst)
+					return w.EncodeUint64(20)
+				}}
+				err error
+			)
+
+			if err = enc.Encode(hook); err != nil {
+				t.Fatalf("Encode = %v", err)
+			}
+
+			if !bytes.Equal(firstDst.data, []byte{10}) || !bytes.Equal(secondDst.Bytes(), []byte{20}) {
+				t.Fatalf("first=%x second=%x, want (0a, 14)", firstDst.data, secondDst.Bytes())
+			}
+
+			if enc.reflected.writer.state.bufferWriter != &secondDst {
+				t.Fatal("expected bufferWriter to remain attached to reset bytes.Buffer")
+			}
+
+			if err = enc.Encode(uint64(30)); err != nil {
+				t.Fatalf("follow-up Encode = %v", err)
+			}
+
+			if !bytes.Equal(secondDst.Bytes(), []byte{20, 30}) {
+				t.Fatalf("second=%x, want 141e", secondDst.Bytes())
+			}
+		})
+
+		t.Run("reset to nil", func(t *testing.T) {
+			var (
+				firstDst = &encoderTestWriter{}
+				enc      = NewEncoder(firstDst)
+				hook     = &encoderTestEncodee{encode: func(w Writer) (err error) {
+					if err = w.EncodeUint64(7); err != nil {
+						return err
+					}
+
+					w.Reset(nil)
+					return w.EncodeUint64(8)
+				}}
+				err = enc.Encode(hook)
+			)
+
+			if !errors.Is(err, ErrUninitialized) {
+				t.Fatalf("Encode = %v, want ErrUninitialized", err)
+			}
+
+			if !bytes.Equal(firstDst.data, []byte{7}) {
+				t.Fatalf("first=%x, want 07", firstDst.data)
+			}
+		})
+
+		t.Run("reset to same streaming writer", func(t *testing.T) {
+			var (
+				dst  = &encoderTestWriter{}
+				enc  = NewEncoder(dst)
+				hook = &encoderTestEncodee{encode: func(w Writer) (err error) {
+					if err = w.EncodeUint64(1); err != nil {
+						return err
+					}
+
+					w.Reset(dst)
+					return w.EncodeUint64(2)
+				}}
+				err = enc.Encode(hook)
+			)
+
+			if err != nil || !bytes.Equal(dst.data, []byte{1, 2}) {
+				t.Fatalf("Encode = (%v, %x), want (nil, 0102)", err, dst.data)
+			}
+		})
+
+		t.Run("nested struct Encodee hook calling Reset", func(t *testing.T) {
+			type container struct {
+				Before uint64
+				Mid    *encoderTestEncodee
+				After  uint64
+			}
+
+			var (
+				firstDst  = &encoderTestWriter{}
+				secondDst = &encoderTestWriter{}
+				enc       = NewEncoder(firstDst)
+				value     = container{
+					Before: 1,
+					Mid: &encoderTestEncodee{encode: func(w Writer) (err error) {
+						if err = w.EncodeUint64(2); err != nil {
+							return err
+						}
+
+						w.Reset(secondDst)
+						return nil
+					}},
+					After: 3,
+				}
+				err = enc.Encode(&value)
+			)
+
+			if err != nil {
+				t.Fatalf("Encode = %v", err)
+			}
+
+			var (
+				combined = append(append([]byte(nil), firstDst.data...), secondDst.data...)
+				wantBuf  bytes.Buffer
+			)
+
+			value.Mid = &encoderTestEncodee{encode: func(w Writer) (err error) { return w.EncodeUint64(2) }}
+			if err = NewEncoder(&wantBuf).Encode(&value); err != nil {
+				t.Fatalf("reference Encode = %v", err)
+			}
+
+			if !bytes.Equal(combined, wantBuf.Bytes()) {
+				t.Fatalf("combined wire %x differs from reference %x", combined, wantBuf.Bytes())
+			}
+
+			if len(firstDst.data) == 0 || len(secondDst.data) == 0 {
+				t.Fatalf("expected split across destinations, got first=%d second=%d", len(firstDst.data), len(secondDst.data))
+			}
+		})
+	})
+
+	t.Run("bounded stage memory on huge streams and zero warmed allocations", func(t *testing.T) {
+		var (
+			stream  = &encoderTestWriter{}
+			enc     = NewEncoder(stream)
+			wantBuf bytes.Buffer
+			hook    = &encoderTestEncodee{encode: func(w Writer) (err error) {
+				if err = w.EncodeArrayHeader(5000); err != nil {
+					return err
+				}
+
+				for index := 0; index < 5000; index++ {
+					if err = w.EncodeInt64(int64(index) + 100000); err != nil {
+						return err
+					}
+				}
+				return nil
+			}}
+			err error
+		)
+
+		if err = NewEncoder(&wantBuf).Encode(hook); err != nil {
+			t.Fatalf("reference Encode = %v", err)
+		}
+
+		if err = enc.Encode(hook); err != nil {
+			t.Fatalf("stream Encode = %v", err)
+		}
+
+		if !bytes.Equal(stream.data, wantBuf.Bytes()) {
+			t.Fatal("huge stream wire mismatch")
+		}
+
+		if stream.maxRequest > payloadBufferSize {
+			t.Fatalf("maxRequest = %d, exceeds %d", stream.maxRequest, payloadBufferSize)
+		}
+
+		if enc.stage == nil || enc.stage.Cap() > stageMaxSize*2 {
+			t.Fatalf("stage buffer cap = %d, want bounded <= %d", enc.stage.Cap(), stageMaxSize*2)
+		}
+
+		var (
+			domain  = newHotPathDomainRecord()
+			message = applicationMessage{
+				ID:      7,
+				Name:    "Ada",
+				Active:  true,
+				Score:   1.5,
+				Payload: []byte{1, 2},
+				Samples: [2]int64{-1, 2},
+			}
+			discardEnc = NewEncoder(io.Discard)
+		)
+
+		if err = discardEnc.Encode(&domain); err != nil {
+			t.Fatal(err)
+		}
+
+		if err = discardEnc.Encode(&message); err != nil {
+			t.Fatal(err)
+		}
+
+		var reflectAllocs = testing.AllocsPerRun(100, func() {
+			err = discardEnc.Encode(&domain)
+		})
+		if err != nil || reflectAllocs != 0 {
+			t.Fatalf("warmed streaming reflect Encode = %v, %.0f allocs, want 0", err, reflectAllocs)
+		}
+
+		var typedAllocs = testing.AllocsPerRun(100, func() {
+			err = discardEnc.Encode(&message)
+		})
+		if err != nil || typedAllocs != 0 {
+			t.Fatalf("warmed streaming typed Encode = %v, %.0f allocs, want 0", err, typedAllocs)
+		}
+	})
+}
+
+func TestStreamingReaderNoOverRead(t *testing.T) {
+	type frameStruct struct {
+		ID   int64
+		Name string
+		Tags []string
+	}
+
+	var cases = []struct {
+		name      string
+		frame1    any
+		frame2    any
+		newTarget func() any
+		equal     func(got any, want any) bool
+	}{
+		{
+			name:   "struct",
+			frame1: frameStruct{ID: 1, Name: "alpha", Tags: []string{"a", "b"}},
+			frame2: frameStruct{ID: 2, Name: "beta", Tags: []string{"c"}},
+			newTarget: func() any {
+				return new(frameStruct)
+			},
+			equal: func(got any, want any) bool {
+				return reflect.DeepEqual(*got.(*frameStruct), want.(frameStruct))
+			},
+		},
+		{
+			name:   "map[string]any",
+			frame1: map[string]any{"k": "v", "n": uint64(42)},
+			frame2: map[string]any{"other": true},
+			newTarget: func() any {
+				return new(map[string]any)
+			},
+			equal: func(got any, want any) bool {
+				return reflect.DeepEqual(*got.(*map[string]any), want.(map[string]any))
+			},
+		},
+		{
+			name:   "[]any",
+			frame1: []any{uint64(1), "two", true, nil},
+			frame2: []any{"three", uint64(4)},
+			newTarget: func() any {
+				return new([]any)
+			},
+			equal: func(got any, want any) bool {
+				return reflect.DeepEqual(*got.(*[]any), want.([]any))
+			},
+		},
+		{
+			name:   "[]string",
+			frame1: []string{"one", "two", "three"},
+			frame2: []string{"four", "five"},
+			newTarget: func() any {
+				return new([]string)
+			},
+			equal: func(got any, want any) bool {
+				return reflect.DeepEqual(*got.(*[]string), want.([]string))
+			},
+		},
+		{
+			name:   "[]int64",
+			frame1: []int64{-5, 0, 127, 100000},
+			frame2: []int64{-999999, 42},
+			newTarget: func() any {
+				return new([]int64)
+			},
+			equal: func(got any, want any) bool {
+				return reflect.DeepEqual(*got.(*[]int64), want.([]int64))
+			},
+		},
+		{
+			name:   "map[string]int64",
+			frame1: map[string]int64{"a": -1, "b": 2},
+			frame2: map[string]int64{"c": 3},
+			newTarget: func() any {
+				return new(map[string]int64)
+			},
+			equal: func(got any, want any) bool {
+				return reflect.DeepEqual(*got.(*map[string]int64), want.(map[string]int64))
+			},
+		},
+		{
+			name:   "map[string]string",
+			frame1: map[string]string{"x": "foo", "y": "bar"},
+			frame2: map[string]string{"z": "baz"},
+			newTarget: func() any {
+				return new(map[string]string)
+			},
+			equal: func(got any, want any) bool {
+				return reflect.DeepEqual(*got.(*map[string]string), want.(map[string]string))
+			},
+		},
+	}
+
+	for _, maxRead := range []int{0, 1} {
+		for _, tt := range cases {
+			var label = fmt.Sprintf("%s/maxRead=%d", tt.name, maxRead)
+			t.Run(label, func(t *testing.T) {
+				var (
+					buf1 bytes.Buffer
+					buf2 bytes.Buffer
+					err  error
+				)
+
+				if err = NewEncoder(&buf1).Encode(tt.frame1); err != nil {
+					t.Fatalf("Encode frame1 = %v", err)
+				}
+
+				if err = NewEncoder(&buf2).Encode(tt.frame2); err != nil {
+					t.Fatalf("Encode frame2 = %v", err)
+				}
+
+				var (
+					combined = append(append([]byte(nil), buf1.Bytes()...), buf2.Bytes()...)
+					src      = &decoderTestReader{data: combined, maxRead: maxRead}
+					dec      = NewDecoder(src)
+					got1     = tt.newTarget()
+					got2     = tt.newTarget()
+				)
+
+				if err = dec.Decode(got1); err != nil {
+					t.Fatalf("Decode frame1 = %v", err)
+				}
+
+				if src.position != buf1.Len() {
+					t.Fatalf("over-read/under-read after frame1: position=%d, want %d", src.position, buf1.Len())
+				}
+
+				if !tt.equal(got1, tt.frame1) {
+					t.Fatalf("frame1 mismatch: got %#v, want %#v", got1, tt.frame1)
+				}
+
+				if err = dec.Decode(got2); err != nil {
+					t.Fatalf("Decode frame2 = %v", err)
+				}
+
+				if src.position != len(combined) {
+					t.Fatalf("position after frame2 = %d, want %d", src.position, len(combined))
+				}
+
+				if !tt.equal(got2, tt.frame2) {
+					t.Fatalf("frame2 mismatch: got %#v, want %#v", got2, tt.frame2)
+				}
+			})
+		}
+	}
+}
+
+func TestPinnedStructSizeClasses(t *testing.T) {
+	if reflect.TypeOf(uintptr(0)).Size() != 8 {
+		t.Skip("64-bit size class check")
+	}
+
+	var checks = []struct {
+		name string
+		got  uintptr
+		want uintptr
+	}{
+		{name: "Writer", got: reflect.TypeOf(Writer{}).Size(), want: 8},
+		{name: "writerState", got: reflect.TypeOf(writerState{}).Size(), want: 80},
+		{name: "Reader", got: reflect.TypeOf(Reader{}).Size(), want: 8},
+		{name: "readerState", got: reflect.TypeOf(readerState{}).Size(), want: 112},
+	}
+
+	for _, tt := range checks {
+		if tt.got != tt.want {
+			t.Errorf("%s size = %d bytes, want %d", tt.name, tt.got, tt.want)
+		}
+	}
+}
+
+func TestTier4ExtraAdversarialCases(t *testing.T) {
+	t.Run("multi-element depth-254 invalid tag and extension rejection", func(t *testing.T) {
+		var (
+			mapInvalid = []byte{0x82, 0xa1, 'a', 0x01, 0xa1, 'b', 0xc1}
+			mapExt     = []byte{0x82, 0xa1, 'a', 0x01, 0xa1, 'b', 0xd4, 0x01, 0x02}
+			arrInvalid = []byte{0x92, 0x01, 0xc1}
+			arrExt     = []byte{0x92, 0x01, 0xd4, 0x01, 0x02}
+			cases      = []struct {
+				name      string
+				wire      []byte
+				newTarget func() any
+				wantErr   error
+			}{
+				{
+					name:      "map[string]any multi-element 0xc1",
+					wire:      mapInvalid,
+					newTarget: func() any { return new(map[string]any) },
+					wantErr:   ErrInvalidFormat,
+				},
+				{
+					name:      "map[string]any multi-element fixext1",
+					wire:      mapExt,
+					newTarget: func() any { return new(map[string]any) },
+					wantErr:   ErrUnsupportedType,
+				},
+				{
+					name:      "[]any multi-element 0xc1",
+					wire:      arrInvalid,
+					newTarget: func() any { return new([]any) },
+					wantErr:   ErrInvalidFormat,
+				},
+				{
+					name:      "[]any multi-element fixext1",
+					wire:      arrExt,
+					newTarget: func() any { return new([]any) },
+					wantErr:   ErrUnsupportedType,
+				},
+				{
+					name:      "depth-254 array multi-element 0xc1",
+					wire:      append(buildSafetyNestedArrayWire(126, 0x92), 0x01, 0xc1),
+					newTarget: func() any { return new(any) },
+					wantErr:   ErrInvalidFormat,
+				},
+				{
+					name:      "depth-254 array multi-element fixext1",
+					wire:      append(buildSafetyNestedArrayWire(126, 0x92), 0x01, 0xd4, 0x01, 0x02),
+					newTarget: func() any { return new(any) },
+					wantErr:   ErrUnsupportedType,
+				},
+				{
+					name:      "depth-254 map multi-element 0xc1",
+					wire:      append(buildSafetyNestedMapWire(126, 0x82), 0xa1, 'a', 0x01, 0xa1, 'b', 0xc1),
+					newTarget: func() any { return new(any) },
+					wantErr:   ErrInvalidFormat,
+				},
+				{
+					name:      "depth-254 map multi-element fixext1",
+					wire:      append(buildSafetyNestedMapWire(126, 0x82), 0xa1, 'a', 0x01, 0xa1, 'b', 0xd4, 0x01, 0x02),
+					newTarget: func() any { return new(any) },
+					wantErr:   ErrUnsupportedType,
+				},
+			}
+		)
+
+		for _, tt := range cases {
+			t.Run(tt.name, func(t *testing.T) {
+				var (
+					bufSrc    = bytes.NewBuffer(append([]byte(nil), tt.wire...))
+					readerSrc = bytes.NewReader(append([]byte(nil), tt.wire...))
+					streamSrc = &decoderTestReader{data: append([]byte(nil), tt.wire...), maxRead: 1}
+					errBuf    = NewDecoder(bufSrc).Decode(tt.newTarget())
+					errReader = NewDecoder(readerSrc).Decode(tt.newTarget())
+					errStream = NewDecoder(streamSrc).Decode(tt.newTarget())
+					remBuf    = bufSrc.Len()
+					remReader = readerSrc.Len()
+					remStream = len(streamSrc.data) - streamSrc.position
+				)
+
+				if !errors.Is(errBuf, tt.wantErr) || !errors.Is(errReader, tt.wantErr) || !errors.Is(errStream, tt.wantErr) {
+					t.Fatalf("Decode errors: buf=%v reader=%v stream=%v, want %v", errBuf, errReader, errStream, tt.wantErr)
+				}
+
+				if remBuf != remReader || remBuf != remStream {
+					t.Fatalf("remaining bytes mismatch: buf=%d reader=%d stream=%d", remBuf, remReader, remStream)
+				}
+			})
+		}
+	})
+
+	t.Run("numeric slice bytes.Reader 256B refill boundary", func(t *testing.T) {
+		var buildStraddle = func(tag byte, count int, tail []byte) (wire []byte) {
+			// array16 header (3B) + 27 * 9B = 246B; element 28 is at offset 246..255;
+			// element 29 starts at 255 and straddles the 256B refill boundary.
+			wire = make([]byte, 0, 3+count*9+len(tail))
+			wire = append(wire, 0xdc, byte(count>>8), byte(count))
+			for index := 0; index < 28; index++ {
+				var v [9]byte
+				v[0] = tag
+				binary.BigEndian.PutUint64(v[1:], uint64(0x1000000000000000)+uint64(index))
+				wire = append(wire, v[:]...)
+			}
+
+			wire = append(wire, tail...)
+			return wire
+		}
+
+		t.Run("valid 9-byte int64 uint64 float64 straddling 256B", func(t *testing.T) {
+			var (
+				trailer = []byte{0xa3, 'e', 'n', 'd'}
+				tail    = make([]byte, 0, 2*9+len(trailer))
+				wire    []byte
+			)
+
+			for index := 0; index < 2; index++ {
+				var v [9]byte
+				v[0] = 0xcf
+				binary.BigEndian.PutUint64(v[1:], uint64(0x2000000000000000)+uint64(index))
+				tail = append(tail, v[:]...)
+			}
+
+			tail = append(tail, trailer...)
+			wire = buildStraddle(0xcf, 30, tail)
+
+			var (
+				brI64 = bytes.NewReader(wire)
+				brU64 = bytes.NewReader(wire)
+				gotI  []int64
+				gotU  []uint64
+				err   error
+			)
+
+			if err = NewDecoder(brI64).Decode(&gotI); err != nil {
+				t.Fatalf("Decode []int64 = %v", err)
+			}
+
+			if err = NewDecoder(brU64).Decode(&gotU); err != nil {
+				t.Fatalf("Decode []uint64 = %v", err)
+			}
+
+			if brI64.Len() != len(trailer) || brU64.Len() != len(trailer) {
+				t.Fatalf("br.Len() i64=%d u64=%d, want %d", brI64.Len(), brU64.Len(), len(trailer))
+			}
+
+			if len(gotI) != 30 || len(gotU) != 30 || gotI[28] != 0x2000000000000000 || gotU[29] != 0x2000000000000001 {
+				t.Fatalf("unexpected straddled values: i64[28]=%x u64[29]=%x", gotI[28], gotU[29])
+			}
+
+			var floatTail = make([]byte, 0, 2*9+len(trailer))
+			for index := 0; index < 2; index++ {
+				var v [9]byte
+				v[0] = 0xcb
+				binary.BigEndian.PutUint64(v[1:], math.Float64bits(float64(index)+1.5))
+				floatTail = append(floatTail, v[:]...)
+			}
+
+			floatTail = append(floatTail, trailer...)
+			var floatWire = make([]byte, 0, 3+30*9+len(trailer))
+			floatWire = append(floatWire, 0xdc, 0x00, 30)
+			for index := 0; index < 28; index++ {
+				var v [9]byte
+				v[0] = 0xcb
+				binary.BigEndian.PutUint64(v[1:], math.Float64bits(float64(index)*0.25))
+				floatWire = append(floatWire, v[:]...)
+			}
+
+			floatWire = append(floatWire, floatTail...)
+			var (
+				brF64 = bytes.NewReader(floatWire)
+				gotF  []float64
+			)
+
+			if err = NewDecoder(brF64).Decode(&gotF); err != nil {
+				t.Fatalf("Decode []float64 = %v", err)
+			}
+
+			if brF64.Len() != len(trailer) || len(gotF) != 30 || gotF[28] != 1.5 || gotF[29] != 2.5 {
+				t.Fatalf("[]float64 straddle failed: len=%d br.Len=%d vals=%v", len(gotF), brF64.Len(), gotF[28:])
+			}
+		})
+
+		t.Run("mid-slice 0xc1 overflow and truncation at 256B boundary", func(t *testing.T) {
+			var (
+				overflowTail = []byte{0xcf, 0x80, 0, 0, 0, 0, 0, 0, 0}
+				floatTail    = []byte{0xcb, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0}
+				badTagTail   = []byte{0xc1}
+				fullInt      = buildStraddle(0xcf, 29, overflowTail)
+				fullFloat    = buildStraddle(0xcb, 29, floatTail)
+				cases        = []struct {
+					name      string
+					wire      []byte
+					newTarget func() any
+					wantErr   error
+				}{
+					{
+						name:      "[]int64 0xc1 at refill boundary",
+						wire:      buildStraddle(0xcf, 29, badTagTail),
+						newTarget: func() any { return new([]int64) },
+						wantErr:   ErrInvalidFormat,
+					},
+					{
+						name:      "[]uint64 0xc1 at refill boundary",
+						wire:      buildStraddle(0xcf, 29, badTagTail),
+						newTarget: func() any { return new([]uint64) },
+						wantErr:   ErrInvalidFormat,
+					},
+					{
+						name:      "[]float64 0xc1 at refill boundary",
+						wire:      buildStraddle(0xcb, 29, badTagTail),
+						newTarget: func() any { return new([]float64) },
+						wantErr:   ErrInvalidFormat,
+					},
+					{
+						name:      "[]int64 ErrOverflow straddling 256B",
+						wire:      fullInt,
+						newTarget: func() any { return new([]int64) },
+						wantErr:   ErrOverflow,
+					},
+					{
+						name:      "[]int64 truncated at 256B",
+						wire:      fullInt[:256],
+						newTarget: func() any { return new([]int64) },
+						wantErr:   io.ErrUnexpectedEOF,
+					},
+					{
+						name:      "[]uint64 truncated at 257B",
+						wire:      fullInt[:257],
+						newTarget: func() any { return new([]uint64) },
+						wantErr:   io.ErrUnexpectedEOF,
+					},
+					{
+						name:      "[]float64 truncated at 260B",
+						wire:      fullFloat[:260],
+						newTarget: func() any { return new([]float64) },
+						wantErr:   io.ErrUnexpectedEOF,
+					},
+				}
+			)
+
+			for _, tt := range cases {
+				t.Run(tt.name, func(t *testing.T) {
+					var (
+						bufSrc    = bytes.NewBuffer(append([]byte(nil), tt.wire...))
+						readerSrc = bytes.NewReader(append([]byte(nil), tt.wire...))
+						streamSrc = &decoderTestReader{data: append([]byte(nil), tt.wire...), maxRead: 1}
+						errBuf    = NewDecoder(bufSrc).Decode(tt.newTarget())
+						errReader = NewDecoder(readerSrc).Decode(tt.newTarget())
+						errStream = NewDecoder(streamSrc).Decode(tt.newTarget())
+						remBuf    = bufSrc.Len()
+						remReader = readerSrc.Len()
+						remStream = len(streamSrc.data) - streamSrc.position
+					)
+
+					if !errors.Is(errBuf, tt.wantErr) || !errors.Is(errReader, tt.wantErr) || !errors.Is(errStream, tt.wantErr) {
+						t.Fatalf("Decode errors: buf=%v reader=%v stream=%v, want %v", errBuf, errReader, errStream, tt.wantErr)
+					}
+
+					if remBuf != remReader || remBuf != remStream {
+						t.Fatalf("remaining mismatch: buf=%d reader=%d stream=%d", remBuf, remReader, remStream)
+					}
+				})
+			}
+		})
+	})
+
+	t.Run("[]string buffer encode boundaries and stageMaxSize streaming fallback", func(t *testing.T) {
+		var (
+			lengths = []int{31, 32, 255, 256, 65535, 65536}
+			input   = make([]string, 0, len(lengths)+8)
+		)
+
+		for _, length := range lengths {
+			input = append(input, strings.Repeat("s", length))
+		}
+
+		for index := 0; index < 8; index++ {
+			input = append(input, strings.Repeat("q", stageMaxSize/2+index))
+		}
+
+		var (
+			fastBuf   bytes.Buffer
+			streamBuf bytes.Buffer
+			streamDst = &hotPathStreamWriter{buffer: &streamBuf}
+			got       []string
+			err       error
+		)
+
+		if err = NewEncoder(&fastBuf).Encode(input); err != nil {
+			t.Fatalf("buffer Encode = %v", err)
+		}
+
+		if err = NewEncoder(streamDst).Encode(input); err != nil {
+			t.Fatalf("stream Encode = %v", err)
+		}
+
+		if !bytes.Equal(fastBuf.Bytes(), streamBuf.Bytes()) {
+			t.Fatalf("[]string wire mismatch: fast=%d stream=%d", fastBuf.Len(), streamBuf.Len())
+		}
+
+		if err = NewDecoder(bytes.NewReader(fastBuf.Bytes())).Decode(&got); err != nil {
+			t.Fatalf("Decode []string = %v", err)
+		}
+
+		if !reflect.DeepEqual(got, input) {
+			t.Fatal("[]string roundtrip mismatch")
+		}
+	})
+
+	t.Run("streaming Encoder.Encode edge cases", func(t *testing.T) {
+		type bufferWrapper struct {
+			*bytes.Buffer
+		}
+
+		t.Run("uncomparable funcWriter", func(t *testing.T) {
+			var (
+				dst     bytes.Buffer
+				fastBuf bytes.Buffer
+				fn      = safetyFuncWriter(func(p []byte) (n int, err error) {
+					return dst.Write(p)
+				})
+				payload = map[string]any{"id": int64(7), "tags": []string{"a", "b"}}
+				err     error
+			)
+
+			if err = NewEncoder(&fastBuf).Encode(payload); err != nil {
+				t.Fatalf("buffer Encode = %v", err)
+			}
+
+			if err = NewEncoder(fn).Encode(payload); err != nil {
+				t.Fatalf("funcWriter Encode = %v", err)
+			}
+
+			var (
+				fastMap map[string]any
+				fnMap   map[string]any
+			)
+
+			if err = NewDecoder(bytes.NewReader(fastBuf.Bytes())).Decode(&fastMap); err != nil {
+				t.Fatal(err)
+			}
+
+			if err = NewDecoder(bytes.NewReader(dst.Bytes())).Decode(&fnMap); err != nil {
+				t.Fatal(err)
+			}
+
+			if !reflect.DeepEqual(fastMap, fnMap) {
+				t.Fatalf("funcWriter mismatch: got %#v want %#v", fnMap, fastMap)
+			}
+		})
+
+		t.Run("struct embedded bytes.Buffer wrapper", func(t *testing.T) {
+			var (
+				fastBuf bytes.Buffer
+				wrapBuf bytes.Buffer
+				wrapper = bufferWrapper{Buffer: &wrapBuf}
+				input   = []int64{-1, 0, 1, 1024, math.MaxInt64}
+				err     error
+			)
+
+			if err = NewEncoder(&fastBuf).Encode(input); err != nil {
+				t.Fatal(err)
+			}
+
+			if err = NewEncoder(wrapper).Encode(input); err != nil {
+				t.Fatal(err)
+			}
+
+			if !bytes.Equal(fastBuf.Bytes(), wrapBuf.Bytes()) {
+				t.Fatalf("wrapper wire mismatch: fast=%x wrap=%x", fastBuf.Bytes(), wrapBuf.Bytes())
+			}
+		})
+
+		t.Run("hook calling Encoder.Close", func(t *testing.T) {
+			var (
+				dst  = &encoderTestWriter{}
+				enc  = NewEncoder(dst)
+				hook = &encoderTestEncodee{encode: func(w Writer) (err error) {
+					if err = w.EncodeUint64(1); err != nil {
+						return err
+					}
+
+					if err = enc.Close(); err != nil {
+						return err
+					}
+
+					return w.EncodeUint64(2)
+				}}
+				err = enc.Encode(hook)
+			)
+
+			if err == nil {
+				t.Fatal("expected error after hook called Encoder.Close")
+			}
+		})
+
+		t.Run("reentrant Encoder.Encode", func(t *testing.T) {
+			var (
+				dst  = &encoderTestWriter{}
+				enc  = NewEncoder(dst)
+				hook = &encoderTestEncodee{encode: func(w Writer) (err error) {
+					if err = w.EncodeArrayHeader(2); err != nil {
+						return err
+					}
+
+					if err = w.EncodeUint64(1); err != nil {
+						return err
+					}
+
+					return enc.Encode(uint64(2))
+				}}
+				err = enc.Encode(hook)
+			)
+
+			if err != nil {
+				t.Fatalf("reentrant Encode = %v", err)
+			}
+
+			var got []uint64
+			if err = NewDecoder(bytes.NewReader(dst.data)).Decode(&got); err != nil {
+				t.Fatalf("Decode reentrant output = %v (wire=%x)", err, dst.data)
+			}
+
+			if !reflect.DeepEqual(got, []uint64{1, 2}) {
+				t.Fatalf("reentrant output = %v, want [1 2]", got)
+			}
+		})
+
+		t.Run("nested struct with fastPrefixes=false (>4080B field name)", func(t *testing.T) {
+			var (
+				longName  = strings.Repeat("f", 4100)
+				innerType = reflect.StructOf([]reflect.StructField{
+					{Name: "Long", Type: reflect.TypeOf(int64(0)), Tag: reflect.StructTag(`msgpack:"` + longName + `"`)},
+					{Name: "Short", Type: reflect.TypeOf(""), Tag: reflect.StructTag(`msgpack:"s"`)},
+				})
+				outerType = reflect.StructOf([]reflect.StructField{
+					{Name: "ID", Type: reflect.TypeOf(int64(0)), Tag: reflect.StructTag(`msgpack:"id"`)},
+					{Name: "Inner", Type: innerType, Tag: reflect.StructTag(`msgpack:"inner"`)},
+				})
+				value = reflect.New(outerType).Elem()
+			)
+
+			value.Field(0).SetInt(99)
+			value.Field(1).Field(0).SetInt(12345)
+			value.Field(1).Field(1).SetString("hello")
+
+			var (
+				fastBuf   bytes.Buffer
+				streamBuf bytes.Buffer
+				streamDst = &hotPathStreamWriter{buffer: &streamBuf}
+				err       error
+			)
+
+			if err = NewEncoder(&fastBuf).Encode(value.Addr().Interface()); err != nil {
+				t.Fatalf("buffer Encode = %v", err)
+			}
+
+			if err = NewEncoder(streamDst).Encode(value.Addr().Interface()); err != nil {
+				t.Fatalf("stream Encode = %v", err)
+			}
+
+			if !bytes.Equal(fastBuf.Bytes(), streamBuf.Bytes()) {
+				t.Fatalf("fastPrefixes=false wire mismatch: fast=%d stream=%d", fastBuf.Len(), streamBuf.Len())
+			}
+
+			var decoded = reflect.New(outerType)
+			if err = NewDecoder(bytes.NewReader(fastBuf.Bytes())).Decode(decoded.Interface()); err != nil {
+				t.Fatalf("Decode fastPrefixes=false = %v", err)
+			}
+
+			if decoded.Elem().Field(0).Int() != 99 ||
+				decoded.Elem().Field(1).Field(0).Int() != 12345 ||
+				decoded.Elem().Field(1).Field(1).String() != "hello" {
+				t.Fatalf("decoded mismatch: %+v", decoded.Elem().Interface())
+			}
+		})
 	})
 }
