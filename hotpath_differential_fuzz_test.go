@@ -308,7 +308,11 @@ func FuzzHotPathDifferentialDecode(f *testing.F) {
 				make func() any
 			}{
 				{name: "any", make: func() any { return new(any) }},
+				{name: "[]any", make: func() any { return new([]any) }},
+				{name: "[]string", make: func() any { return new([]string) }},
 				{name: "[]int64", make: func() any { return new([]int64) }},
+				{name: "[]uint64", make: func() any { return new([]uint64) }},
+				{name: "[]float64", make: func() any { return new([]float64) }},
 				{name: "map[string]any", make: func() any { return new(map[string]any) }},
 				{name: "map[string]int", make: func() any { return new(map[string]int) }},
 				{name: "map[string]int64", make: func() any { return new(map[string]int64) }},
@@ -903,6 +907,22 @@ func FuzzHotPathDifferentialStructDecode(f *testing.F) {
 			if !fuzzValuesBitEqual(valBuf, valReader) || !fuzzValuesBitEqual(valBuf, valStream) {
 				t.Fatalf("struct limit=%d value mismatch: buffer=%#v reader=%#v stream=%#v",
 					limits.MaxPayloadBytes, valBuf, valReader, valStream)
+			}
+
+			var (
+				fastEncBuf   bytes.Buffer
+				streamEncBuf bytes.Buffer
+				streamDst    = &hotPathStreamWriter{buffer: &streamEncBuf}
+				fastEncErr   = NewEncoder(&fastEncBuf).Encode(&valBuf)
+				streamEncErr = NewEncoder(streamDst).Encode(&valBuf)
+			)
+
+			if fastEncErr != nil || streamEncErr != nil {
+				t.Fatalf("struct encode error: fast=%v stream=%v", fastEncErr, streamEncErr)
+			}
+
+			if !bytes.Equal(fastEncBuf.Bytes(), streamEncBuf.Bytes()) {
+				t.Fatalf("struct encode wire mismatch: fast=%d bytes stream=%d bytes", fastEncBuf.Len(), streamEncBuf.Len())
 			}
 		}
 	})
