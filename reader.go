@@ -2798,8 +2798,13 @@ func (r *Reader) decodeStringSlice(dst []string) (handled bool, err error) {
 	}
 
 	var s = r.state
-	if s == nil || s.err != nil || s.eof || s.hasTag || s.kind == readerKindGeneric {
+	if s == nil || s.err != nil || s.eof || s.hasTag {
 		return false, nil
+	}
+
+	if s.kind == readerKindGeneric {
+		_, _, err = r.decodeStringSliceGeneric(dst, false, 0, false)
+		return true, err
 	}
 
 	if s.kind == readerKindBytesBuffer {
@@ -2978,6 +2983,304 @@ func (r *Reader) decodeStringSliceReader(br *bytes.Reader, dst []string) (err er
 
 	rewindReaderBuf(br, pos, n)
 	return nil
+}
+
+func (r *Reader) readCoalescedUint64(tag byte, extra int) (value uint64, nextTag byte, hasTag bool, err error) {
+	var s = r.state
+	switch tag {
+	case 0xcc:
+		if err = r.readStreamBytes("decode uint64", s.scratch[:1+extra], true); err != nil {
+			return 0, 0, false, err
+		}
+
+		if extra == 1 {
+			nextTag = s.scratch[1]
+			hasTag = true
+		}
+
+		return uint64(s.scratch[0]), nextTag, hasTag, nil
+	case 0xcd:
+		if err = r.readStreamBytes("decode uint64", s.scratch[:2+extra], true); err != nil {
+			return 0, 0, false, err
+		}
+
+		if extra == 1 {
+			nextTag = s.scratch[2]
+			hasTag = true
+		}
+
+		return uint64(binary.BigEndian.Uint16(s.scratch[:2])), nextTag, hasTag, nil
+	case 0xce:
+		if err = r.readStreamBytes("decode uint64", s.scratch[:4+extra], true); err != nil {
+			return 0, 0, false, err
+		}
+
+		if extra == 1 {
+			nextTag = s.scratch[4]
+			hasTag = true
+		}
+
+		return uint64(binary.BigEndian.Uint32(s.scratch[:4])), nextTag, hasTag, nil
+	case 0xcf:
+		if err = r.readStreamBytes("decode uint64", s.scratch[:8+extra], true); err != nil {
+			return 0, 0, false, err
+		}
+
+		if extra == 1 {
+			nextTag = s.scratch[8]
+			hasTag = true
+		}
+
+		return binary.BigEndian.Uint64(s.scratch[:8]), nextTag, hasTag, nil
+	default:
+		s.tag = tag
+		s.hasTag = true
+		value, err = r.DecodeUint64()
+		return value, 0, false, err
+	}
+}
+
+func (r *Reader) readCoalescedInt64(tag byte, extra int) (value int64, nextTag byte, hasTag bool, err error) {
+	var s = r.state
+	switch tag {
+	case 0xcc:
+		if err = r.readStreamBytes("decode int64", s.scratch[:1+extra], true); err != nil {
+			return 0, 0, false, err
+		}
+
+		if extra == 1 {
+			nextTag = s.scratch[1]
+			hasTag = true
+		}
+
+		return int64(s.scratch[0]), nextTag, hasTag, nil
+	case 0xcd:
+		if err = r.readStreamBytes("decode int64", s.scratch[:2+extra], true); err != nil {
+			return 0, 0, false, err
+		}
+
+		if extra == 1 {
+			nextTag = s.scratch[2]
+			hasTag = true
+		}
+
+		return int64(binary.BigEndian.Uint16(s.scratch[:2])), nextTag, hasTag, nil
+	case 0xce:
+		if err = r.readStreamBytes("decode int64", s.scratch[:4+extra], true); err != nil {
+			return 0, 0, false, err
+		}
+
+		if extra == 1 {
+			nextTag = s.scratch[4]
+			hasTag = true
+		}
+
+		return int64(binary.BigEndian.Uint32(s.scratch[:4])), nextTag, hasTag, nil
+	case 0xcf:
+		if err = r.readStreamBytes("decode int64", s.scratch[:8+extra], true); err != nil {
+			return 0, 0, false, err
+		}
+
+		var unsigned = binary.BigEndian.Uint64(s.scratch[:8])
+		if unsigned > math.MaxInt64 {
+			return 0, 0, false, r.fail(ErrOverflow)
+		}
+
+		if extra == 1 {
+			nextTag = s.scratch[8]
+			hasTag = true
+		}
+
+		return int64(unsigned), nextTag, hasTag, nil
+	case 0xd0:
+		if err = r.readStreamBytes("decode int64", s.scratch[:1+extra], true); err != nil {
+			return 0, 0, false, err
+		}
+
+		if extra == 1 {
+			nextTag = s.scratch[1]
+			hasTag = true
+		}
+
+		return int64(int8(s.scratch[0])), nextTag, hasTag, nil
+	case 0xd1:
+		if err = r.readStreamBytes("decode int64", s.scratch[:2+extra], true); err != nil {
+			return 0, 0, false, err
+		}
+
+		if extra == 1 {
+			nextTag = s.scratch[2]
+			hasTag = true
+		}
+
+		return int64(int16(binary.BigEndian.Uint16(s.scratch[:2]))), nextTag, hasTag, nil
+	case 0xd2:
+		if err = r.readStreamBytes("decode int64", s.scratch[:4+extra], true); err != nil {
+			return 0, 0, false, err
+		}
+
+		if extra == 1 {
+			nextTag = s.scratch[4]
+			hasTag = true
+		}
+
+		return int64(int32(binary.BigEndian.Uint32(s.scratch[:4]))), nextTag, hasTag, nil
+	case 0xd3:
+		if err = r.readStreamBytes("decode int64", s.scratch[:8+extra], true); err != nil {
+			return 0, 0, false, err
+		}
+
+		if extra == 1 {
+			nextTag = s.scratch[8]
+			hasTag = true
+		}
+
+		return int64(binary.BigEndian.Uint64(s.scratch[:8])), nextTag, hasTag, nil
+	default:
+		return 0, 0, false, r.fail(readTypeError(tag))
+	}
+}
+
+func (r *Reader) readStreamBytes(operation string, dst []byte, started bool) (err error) {
+	var s = r.state
+	if !s.eof {
+		var n int
+		n, err = s.reader.Read(dst)
+		if n == len(dst) && err == nil {
+			return nil
+		}
+
+		return r.readStreamBytesSlow(operation, dst, started, n, err)
+	}
+
+	return r.readStreamBytesEOF(operation, started)
+}
+
+func (r *Reader) readStreamBytesSlow(operation string, dst []byte, started bool, n int, readErr error) (err error) {
+	if _, err = r.readFullContinue(operation, dst, started, n, readErr); err != nil {
+		return r.fail(err)
+	}
+
+	return nil
+}
+
+func (r *Reader) readStreamBytesEOF(operation string, started bool) (err error) {
+	if started {
+		return r.fail(r.sourceError(operation, io.ErrUnexpectedEOF))
+	}
+
+	return r.fail(r.sourceError(operation, io.EOF))
+}
+
+func (r *Reader) decodeStringSliceGeneric(dst []string, hasTag bool, nextTag byte, trailingNext bool) (outTag byte, outHasTag bool, err error) {
+	var (
+		s          = r.state
+		maxPayload = s.limits.MaxPayloadBytes
+		slabBuf    = r.payloadBuffer(stringSlabSize)
+		indices    [stringSlabBatch]int
+		ends       [stringSlabBatch]uint16
+		used       int
+		pending    int
+		lastIndex  = len(dst) - 1
+	)
+
+	for index := range dst {
+		var tag byte
+		if hasTag {
+			tag = nextTag
+			hasTag = false
+		} else {
+			if err = r.readStreamBytes("decode string", s.scratch[:1], true); err != nil {
+				return 0, false, err
+			}
+
+			tag = s.scratch[0]
+		}
+
+		var length uint64
+		if tag >= 0xa0 && tag <= 0xbf {
+			length = uint64(tag & 0x1f)
+		} else {
+			switch tag {
+			case 0xd9:
+				if err = r.readStreamBytes("decode string", s.scratch[:1], true); err != nil {
+					return 0, false, err
+				}
+
+				length = uint64(s.scratch[0])
+			case 0xda:
+				if err = r.readStreamBytes("decode string", s.scratch[:2], true); err != nil {
+					return 0, false, err
+				}
+
+				length = uint64(binary.BigEndian.Uint16(s.scratch[:2]))
+			case 0xdb:
+				if err = r.readStreamBytes("decode string", s.scratch[:4], true); err != nil {
+					return 0, false, err
+				}
+
+				length = uint64(binary.BigEndian.Uint32(s.scratch[:4]))
+			default:
+				return 0, false, r.fail(readTypeError(tag))
+			}
+		}
+
+		if length > maxPayload {
+			return 0, false, r.fail(ErrLimitExceeded)
+		}
+
+		if length > uint64(^uint(0)>>1) {
+			return 0, false, r.fail(ErrOverflow)
+		}
+
+		if length == 0 {
+			dst[index] = ""
+			continue
+		}
+
+		if length > stringSlabMaxItem {
+			var buf = make([]byte, int(length))
+			if err = r.readStreamBytes("decode string", buf, true); err != nil {
+				return 0, false, err
+			}
+
+			dst[index] = string(buf)
+			continue
+		}
+
+		var (
+			size  = int(length)
+			extra int
+		)
+
+		if index < lastIndex || trailingNext {
+			extra = 1
+		}
+
+		if pending == len(ends) || used+size+extra > len(slabBuf) {
+			flushStringSliceSlab(dst, slabBuf[:used], indices[:pending], ends[:pending], pending)
+			used = 0
+			pending = 0
+		}
+
+		if err = r.readStreamBytes("decode string", slabBuf[used:used+size+extra], true); err != nil {
+			return 0, false, err
+		}
+
+		used += size
+		indices[pending] = index
+		ends[pending] = uint16(used)
+		pending++
+		if extra == 1 {
+			nextTag = slabBuf[used]
+			hasTag = true
+		}
+	}
+	if pending > 0 {
+		flushStringSliceSlab(dst, slabBuf[:used], indices[:pending], ends[:pending], pending)
+	}
+
+	return nextTag, hasTag, nil
 }
 
 func flushStringSliceSlab(dst []string, slabBuf []byte, indices []int, ends []uint16, pending int) {
