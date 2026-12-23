@@ -2819,8 +2819,8 @@ func TestDecoderCoverageEdgesPass3(t *testing.T) {
 		// Force pending == len(ends) with short fixstr/str8 AND empty str16 (0xda 0x00 0x00).
 		var (
 			count   = stringSlabBatch*2 + 8
-			arrFix  = append([]byte{0xdc, byte(count >> 8), byte(count)})
-			arrS8   = append([]byte{0xdc, byte(count >> 8), byte(count)})
+			arrFix  = []byte{0xdc, byte(count >> 8), byte(count)}
+			arrS8   = []byte{0xdc, byte(count >> 8), byte(count)}
 			empty16 = []byte{0xda, 0x00, 0x00}
 			s40     = strings.Repeat("s", 40)
 			s400    = strings.Repeat("L", 400)
