@@ -2,6 +2,7 @@ package messagepack
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -989,4 +990,765 @@ func TestDecoderPublicMethods(t *testing.T) {
 			t.Fatalf("Decoder method %d = %s, want %s", index, typ.Method(index).Name, name)
 		}
 	}
+}
+
+type (
+	ptrBoolDecodee    bool
+	ptrIntDecodee     int
+	ptrUintDecodee    uint
+	ptrFloat32Decodee float32
+	ptrFloat64Decodee float64
+	ptrStringDecodee  string
+	ptrBytesDecodee   []byte
+	ptrChanDecodee    chan int
+	ptrStructDecodee  struct{ V int }
+)
+
+func (p *ptrBoolDecodee) DecodeMessagePack(r Reader) error {
+	v, err := r.DecodeBool()
+	*p = ptrBoolDecodee(v)
+	return err
+}
+
+func (p *ptrIntDecodee) DecodeMessagePack(r Reader) error {
+	v, err := r.DecodeInt64()
+	*p = ptrIntDecodee(v)
+	return err
+}
+
+func (p *ptrUintDecodee) DecodeMessagePack(r Reader) error {
+	v, err := r.DecodeUint64()
+	*p = ptrUintDecodee(v)
+	return err
+}
+
+func (p *ptrFloat32Decodee) DecodeMessagePack(r Reader) error {
+	v, err := r.DecodeFloat32()
+	*p = ptrFloat32Decodee(v)
+	return err
+}
+
+func (p *ptrFloat64Decodee) DecodeMessagePack(r Reader) error {
+	v, err := r.DecodeFloat64()
+	*p = ptrFloat64Decodee(v)
+	return err
+}
+
+func (p *ptrStringDecodee) DecodeMessagePack(r Reader) error {
+	v, err := r.DecodeString()
+	*p = ptrStringDecodee(v)
+	return err
+}
+
+func (p *ptrBytesDecodee) DecodeMessagePack(r Reader) error {
+	v, err := r.DecodeBytes()
+	*p = ptrBytesDecodee(v)
+	return err
+}
+
+func (p *ptrChanDecodee) DecodeMessagePack(_ Reader) error { return ErrUnsupportedType }
+
+func (p *ptrStructDecodee) DecodeMessagePack(r Reader) error {
+	_, err := r.DecodeMapHeader()
+	return err
+}
+
+type switchReaderHook struct {
+	next io.Reader
+}
+
+func (h *switchReaderHook) DecodeMessagePack(r Reader) error {
+	if h.next != nil {
+		r.Reset(h.next)
+	}
+
+	return r.DecodeNil()
+}
+
+func TestDecoderCoverageEdges(t *testing.T) {
+	t.Run("non-addressable decode fallbacks via reflectedDecoder", func(t *testing.T) {
+		var encode = func(v any) []byte {
+			var buf bytes.Buffer
+			if err := NewEncoder(&buf).Encode(v); err != nil {
+				t.Fatal(err)
+			}
+
+			return buf.Bytes()
+		}
+
+		// Direct calls hit plan.decode helpers that fast-path dispatch skips for addressable values.
+		var (
+			d   = Decoder{reflected: reflectedDecoder{reader: *NewReader(nil), remainingVisits: maximumReflectionVisits}}
+			b   bool
+			i   int
+			u   uint
+			f32 float32
+			f64 float64
+			s   string
+			by  []byte
+			p   *int
+			st  struct{ A int }
+			err error
+		)
+
+		d.reflected.reader.Reset(bytes.NewReader(encode(true)))
+		if err = d.reflected.decodeBool(nil, reflect.ValueOf(&b).Elem(), 0xc3, 0); err != nil || !b {
+			t.Fatalf("decodeBool = (%t, %v)", b, err)
+		}
+
+		d.reflected.reader.Reset(bytes.NewReader(encode(-7)))
+		if err = d.reflected.decodeInt(nil, reflect.ValueOf(&i).Elem(), 0xe9, 0); err != nil || i != -7 {
+			t.Fatalf("decodeInt = (%d, %v)", i, err)
+		}
+
+		d.reflected.reader.Reset(bytes.NewReader(encode(uint64(9))))
+		if err = d.reflected.decodeUint(nil, reflect.ValueOf(&u).Elem(), 0x09, 0); err != nil || u != 9 {
+			t.Fatalf("decodeUint = (%d, %v)", u, err)
+		}
+
+		d.reflected.reader.Reset(bytes.NewReader(encode(float32(1.5))))
+		if err = d.reflected.decodeFloat(nil, reflect.ValueOf(&f32).Elem(), 0xca, 0); err != nil || f32 != 1.5 {
+			t.Fatalf("decodeFloat32 = (%v, %v)", f32, err)
+		}
+
+		d.reflected.reader.Reset(bytes.NewReader(encode(float64(2.5))))
+		if err = d.reflected.decodeFloat(nil, reflect.ValueOf(&f64).Elem(), 0xcb, 0); err != nil || f64 != 2.5 {
+			t.Fatalf("decodeFloat64 = (%v, %v)", f64, err)
+		}
+
+		d.reflected.reader.Reset(bytes.NewReader(encode("hi")))
+		if err = d.reflected.decodeString(nil, reflect.ValueOf(&s).Elem(), 0xa2, 0); err != nil || s != "hi" {
+			t.Fatalf("decodeString = (%q, %v)", s, err)
+		}
+
+		d.reflected.reader.Reset(bytes.NewReader(encode([]byte("xy"))))
+		if err = d.reflected.decodeBytes(nil, reflect.ValueOf(&by).Elem(), 0xc4, 0); err != nil || string(by) != "xy" {
+			t.Fatalf("decodeBytes = (%q, %v)", by, err)
+		}
+
+		if err = d.reflected.decodeUnsupported(nil, reflect.Value{}, 0xc0, 0); !errors.Is(err, ErrUnsupportedType) {
+			t.Fatalf("decodeUnsupported = %v", err)
+		}
+
+		var iv int
+		p = &iv
+		d.reflected.reader.Reset(bytes.NewReader(encode(42)))
+		if err = d.reflected.decodePointer(loadReflectionPlan(reflect.TypeFor[*int]()), reflect.ValueOf(&p).Elem(), 0x2a, 0); err != nil || *p != 42 {
+			t.Fatalf("decodePointer = (%v, %v)", p, err)
+		}
+
+		d.reflected.reader.Reset(bytes.NewReader(encode(map[string]any{"A": 12})))
+		if err = d.reflected.decodeStructPlan(loadReflectionPlan(reflect.TypeFor[struct{ A int }]()), reflect.ValueOf(&st).Elem(), 0x81, 0); err != nil || st.A != 12 {
+			t.Fatalf("decodeStructPlan = (%+v, %v)", st, err)
+		}
+
+		var badF32 = float32(0)
+		setFloat32Value(reflect.ValueOf(&badF32).Elem(), 3.25)
+	})
+
+	t.Run("fixed arrays all scalar element kinds and errors", func(t *testing.T) {
+		type allArrays struct {
+			B   [2]bool
+			I   [2]int
+			I64 [2]int64
+			U   [2]uint
+			U64 [2]uint64
+			F32 [2]float32
+			F64 [2]float64
+			S   [2]string
+			N   [2]struct{ X int }
+		}
+
+		var (
+			in = allArrays{
+				B:   [2]bool{true, false},
+				I:   [2]int{-1, 2},
+				I64: [2]int64{-100, 200},
+				U:   [2]uint{1, 2},
+				U64: [2]uint64{3, 4},
+				F32: [2]float32{1.5, -2.5},
+				F64: [2]float64{3.25, -4.5},
+				S:   [2]string{"a", "b"},
+				N:   [2]struct{ X int }{{X: 1}, {X: 2}},
+			}
+			buf bytes.Buffer
+			out allArrays
+		)
+
+		if err := NewEncoder(&buf).Encode(&in); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := NewDecoder(bytes.NewReader(buf.Bytes())).Decode(&out); err != nil || !reflect.DeepEqual(out, in) {
+			t.Fatalf("allArrays roundtrip = (%+v, %v)", out, err)
+		}
+
+		var wrongLen [3]int
+		if err := NewDecoder(bytes.NewReader([]byte{0x91, 0x01})).Decode(&wrongLen); !errors.Is(err, ErrTypeMismatch) {
+			t.Fatalf("wrongLen err = %v", err)
+		}
+	})
+
+	t.Run("map[string]any single and generic batched all leaf tags", func(t *testing.T) {
+		var (
+			f32bits [4]byte
+			f64bits [8]byte
+			entries = []struct {
+				k   string
+				raw []byte
+			}{
+				{k: "nil", raw: []byte{0xc0}},
+				{k: "pos", raw: []byte{0x07}},
+				{k: "neg", raw: []byte{0xe5}},
+				{k: "bf", raw: []byte{0xc2}},
+				{k: "bt", raw: []byte{0xc3}},
+				{k: "u8", raw: []byte{0xcc, 0xc8}},
+				{k: "u16s", raw: []byte{0xcd, 0x00, 0x42}},
+				{k: "u16", raw: []byte{0xcd, 0x02, 0x00}},
+				{k: "u32", raw: []byte{0xce, 0x00, 0x01, 0x00, 0x00}},
+				{k: "u64", raw: []byte{0xcf, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00}},
+				{k: "i8", raw: []byte{0xd0, 0xfe}},
+				{k: "i16", raw: []byte{0xd1, 0xff, 0x00}},
+				{k: "i32", raw: []byte{0xd2, 0xff, 0xff, 0x00, 0x00}},
+				{k: "i64", raw: []byte{0xd3, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00}},
+				{k: "es", raw: []byte{0xa0}},
+				{k: "fs", raw: appendSafetyString(nil, "hi")},
+				{k: "s8", raw: appendSafetyString(nil, strings.Repeat("a", 40))},
+				{k: "s16", raw: appendSafetyString(nil, strings.Repeat("b", 300))},
+				{k: "bin", raw: []byte{0xc4, 0x02, 0xde, 0xad}},
+				{k: "arr", raw: []byte{0x92, 0x01, 0x02}},
+				{k: "map", raw: []byte{0x81, 0xa1, 'x', 0x09}},
+			}
+		)
+
+		binary.BigEndian.PutUint32(f32bits[:], math.Float32bits(1.5))
+		binary.BigEndian.PutUint64(f64bits[:], math.Float64bits(2.5))
+		entries = append(entries,
+			struct {
+				k   string
+				raw []byte
+			}{k: "f32", raw: append([]byte{0xca}, f32bits[:]...)},
+			struct {
+				k   string
+				raw []byte
+			}{k: "f64", raw: append([]byte{0xcb}, f64bits[:]...)},
+		)
+
+		// Single-entry maps across buffer, reader, and generic backends.
+		for _, entry := range entries {
+			var wire = appendSafetyMapHeader(nil, 1)
+			wire = appendSafetyString(wire, entry.k)
+			wire = append(wire, entry.raw...)
+			for _, mode := range []string{"buffer", "reader", "generic"} {
+				var out map[string]any
+				var dec *Decoder
+				switch mode {
+				case "buffer":
+					dec = NewDecoder(bytes.NewBuffer(append([]byte(nil), wire...)))
+				case "reader":
+					dec = NewDecoder(bytes.NewReader(wire))
+				default:
+					dec = NewDecoder(&decoderTestReader{data: wire, maxRead: 2})
+				}
+
+				if err := dec.Decode(&out); err != nil || len(out) != 1 {
+					t.Fatalf("single %s/%s = (%+v, %v)", mode, entry.k, out, err)
+				}
+			}
+		}
+
+		// Large multi-entry map (> stringMapSlabBatch) across all 3 backends including outlier key & nested containers.
+		var bigEntries = append(entries,
+			struct {
+				k   string
+				raw []byte
+			}{k: strings.Repeat("O", stringSlabMaxItem+12), raw: []byte{0x01}},
+			struct {
+				k   string
+				raw []byte
+			}{k: "extra0", raw: []byte{0xa0}},
+		)
+		for len(bigEntries) < stringMapSlabBatch+6 {
+			bigEntries = append(bigEntries, struct {
+				k   string
+				raw []byte
+			}{k: fmt.Sprintf("pad-%02d", len(bigEntries)), raw: []byte{0x01}})
+		}
+
+		var wire = appendSafetyMapHeader(nil, uint32(len(bigEntries)))
+		for _, entry := range bigEntries {
+			wire = appendSafetyString(wire, entry.k)
+			wire = append(wire, entry.raw...)
+		}
+
+		for _, mode := range []string{"buffer", "reader", "generic"} {
+			var (
+				out map[string]any
+				dec *Decoder
+			)
+
+			switch mode {
+			case "buffer":
+				dec = NewDecoder(bytes.NewBuffer(append([]byte(nil), wire...)))
+			case "reader":
+				dec = NewDecoder(bytes.NewReader(wire))
+			default:
+				dec = NewDecoder(&decoderTestReader{data: wire, maxRead: 3})
+			}
+
+			if err := dec.Decode(&out); err != nil || len(out) != len(bigEntries) {
+				t.Fatalf("batched %s = (len %d, %v)", mode, len(out), err)
+			}
+		}
+
+		// []any across all leaf tags on buffer, reader, and generic.
+		var arrWire = []byte{0xdc, 0x00, byte(len(entries))}
+		for _, entry := range entries {
+			arrWire = append(arrWire, entry.raw...)
+		}
+
+		for _, mode := range []string{"buffer", "reader", "generic"} {
+			var (
+				out []any
+				dec *Decoder
+			)
+
+			switch mode {
+			case "buffer":
+				dec = NewDecoder(bytes.NewBuffer(append([]byte(nil), arrWire...)))
+			case "reader":
+				dec = NewDecoder(bytes.NewReader(arrWire))
+			default:
+				dec = NewDecoder(&decoderTestReader{data: arrWire, maxRead: 2})
+			}
+
+			if err := dec.Decode(&out); err != nil || len(out) != len(entries) {
+				t.Fatalf("[]any %s = (len %d, %v)", mode, len(out), err)
+			}
+		}
+
+		// Generic map[string]any limit and invalid tag rejections.
+		var overStr8 = appendSafetyMapHeader(nil, 2)
+		overStr8 = appendSafetyString(overStr8, "a")
+		overStr8 = appendSafetyString(overStr8, strings.Repeat("x", 40))
+		overStr8 = appendSafetyString(overStr8, "b")
+		overStr8 = append(overStr8, 0x01)
+		var ldec = NewDecoder(&decoderTestReader{data: overStr8})
+		_ = ldec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 5})
+		var mout map[string]any
+		if err := ldec.Decode(&mout); !errors.Is(err, ErrLimitExceeded) {
+			t.Fatalf("generic map[string]any str8 limit err = %v", err)
+		}
+
+		var badTag = appendSafetyMapHeader(nil, 2)
+		badTag = appendSafetyString(badTag, "a")
+		badTag = append(badTag, 0xc1)
+		badTag = appendSafetyString(badTag, "b")
+		badTag = append(badTag, 0x01)
+		if err := NewDecoder(&decoderTestReader{data: badTag}).Decode(&mout); !errors.Is(err, ErrInvalidFormat) {
+			t.Fatalf("generic map[string]any 0xc1 err = %v", err)
+		}
+	})
+
+	t.Run("struct remaining scalar slow and hook reentrancy", func(t *testing.T) {
+		type slowStruct struct {
+			Hook switchReaderHook
+			U64  uint64
+			I64  int64
+			U    uint
+			I    int
+			F32  float32
+			F64  float64
+			B    bool
+			S    string
+			Tags []string
+		}
+
+		var (
+			tail bytes.Buffer
+			enc  = NewEncoder(&tail)
+		)
+
+		_ = enc.Encode(nil)
+		var wire = appendSafetyMapHeader(nil, 11)
+		wire = appendSafetyString(wire, "Hook")
+		wire = append(wire, 0xc0)
+		wire = appendSafetyString(wire, "Unknown")
+		wire = append(wire, 0x01)
+		wire = appendSafetyString(wire, "U64")
+		wire = append(wire, 0x05)
+		wire = appendSafetyString(wire, "I64")
+		wire = append(wire, 0xe1)
+		wire = appendSafetyString(wire, "U")
+		wire = append(wire, 0x06)
+		wire = appendSafetyString(wire, "I")
+		wire = append(wire, 0xe2)
+		var f32b [4]byte
+		var f64b [8]byte
+		binary.BigEndian.PutUint32(f32b[:], math.Float32bits(1.5))
+		binary.BigEndian.PutUint64(f64b[:], math.Float64bits(2.5))
+		wire = appendSafetyString(wire, "F32")
+		wire = append(append(wire, 0xca), f32b[:]...)
+		wire = appendSafetyString(wire, "F64")
+		wire = append(append(wire, 0xcb), f64b[:]...)
+		wire = appendSafetyString(wire, "B")
+		wire = append(wire, 0xc3)
+		wire = appendSafetyString(wire, "S")
+		wire = appendSafetyString(wire, "done")
+		wire = appendSafetyString(wire, "Tags")
+		wire = append(wire, 0x92)
+		wire = appendSafetyString(wire, "x")
+		wire = appendSafetyString(wire, "y")
+
+		// Run on buffer, reader, and generic (hook switches reader mid-struct!).
+		var target slowStruct
+		if err := NewDecoder(bytes.NewBuffer(append([]byte(nil), wire...))).Decode(&target); err != nil {
+			t.Fatalf("buffer slowStruct = %v", err)
+		}
+
+		if err := NewDecoder(bytes.NewReader(wire)).Decode(&target); err != nil {
+			t.Fatalf("reader slowStruct = %v", err)
+		}
+
+		if err := NewDecoder(&decoderTestReader{data: wire, maxRead: 2}).Decode(&target); err != nil {
+			t.Fatalf("generic slowStruct = %v", err)
+		}
+
+		// Re-entrancy via hook resetting reader.
+		target.Hook.next = bytes.NewReader([]byte{0xc0})
+		var hookWire = appendSafetyMapHeader(nil, 1)
+		hookWire = appendSafetyString(hookWire, "Hook")
+		hookWire = append(hookWire, 0xc0)
+		if err := NewDecoder(&decoderTestReader{data: hookWire}).Decode(&target); err != nil {
+			t.Fatalf("hook reset struct = %v", err)
+		}
+	})
+
+	t.Run("decodeConcrete nil pointers, overflow checks, and all types", func(t *testing.T) {
+		var (
+			encode = func(v any) []byte {
+				var buf bytes.Buffer
+				if err := NewEncoder(&buf).Encode(v); err != nil {
+					t.Fatal(err)
+				}
+
+				return buf.Bytes()
+			}
+			b    bool
+			i    int
+			i8   int8
+			i16  int16
+			i32  int32
+			i64  int64
+			u    uint
+			u8   uint8
+			u16  uint16
+			u32  uint32
+			u64  uint64
+			up   uintptr
+			f32  float32
+			f64  float64
+			s    string
+			by   []byte
+			ss   []string
+			si   []int
+			si6  []int64
+			su6  []uint64
+			sf6  []float64
+			sb   []bool
+			sa   []any
+			mss  map[string]string
+			msi  map[string]int
+			msi6 map[string]int64
+			msu6 map[string]uint64
+			msf6 map[string]float64
+			msb  map[string]bool
+			msa  map[string]any
+			maa  map[any]any
+			anyV any
+		)
+
+		for _, tc := range []struct {
+			in  any
+			dst any
+		}{
+			{true, &b}, {-1, &i}, {int8(-2), &i8}, {int16(-300), &i16}, {int32(-40000), &i32}, {int64(-1 << 40), &i64},
+			{uint(1), &u}, {uint8(200), &u8}, {uint16(40000), &u16}, {uint32(1 << 24), &u32}, {uint64(1 << 40), &u64}, {uintptr(7), &up},
+			{float32(1.5), &f32}, {float64(2.5), &f64}, {"hi", &s}, {[]byte("b"), &by},
+			{[]string{"a"}, &ss}, {[]int{1}, &si}, {[]int64{2}, &si6}, {[]uint64{3}, &su6}, {[]float64{1.5}, &sf6}, {[]bool{true}, &sb}, {[]any{1}, &sa},
+			{map[string]string{"a": "b"}, &mss}, {map[string]int{"a": 1}, &msi}, {map[string]int64{"a": 2}, &msi6},
+			{map[string]uint64{"a": 3}, &msu6}, {map[string]float64{"a": 1.5}, &msf6}, {map[string]bool{"a": true}, &msb},
+			{map[string]any{"a": "v"}, &msa}, {map[any]any{1: "v"}, &maa}, {nil, &anyV},
+		} {
+			var wire = encode(tc.in)
+			if err := NewDecoder(bytes.NewReader(wire)).Decode(tc.dst); err != nil {
+				t.Fatalf("Decode(%T) = %v", tc.dst, err)
+			}
+		}
+
+		// Overflow checks on concrete narrowing pointers.
+		for _, tc := range []struct {
+			in  any
+			dst any
+		}{
+			{int64(200), &i8}, {int64(40000), &i16}, {int64(1 << 40), &i32},
+			{uint64(300), &u8}, {uint64(70000), &u16}, {uint64(1 << 40), &u32},
+		} {
+			if err := NewDecoder(bytes.NewReader(encode(tc.in))).Decode(tc.dst); !errors.Is(err, ErrOverflow) {
+				t.Fatalf("overflow Decode(%T) = %v, want ErrOverflow", tc.dst, err)
+			}
+		}
+
+		// Typed nil pointers fall through decodeConcrete cleanly.
+		for _, nilDst := range []any{
+			(*bool)(nil), (*int)(nil), (*int8)(nil), (*int16)(nil), (*int32)(nil), (*int64)(nil),
+			(*uint)(nil), (*uint8)(nil), (*uint16)(nil), (*uint32)(nil), (*uint64)(nil), (*uintptr)(nil),
+			(*float32)(nil), (*float64)(nil), (*string)(nil), (*[]byte)(nil),
+			(*[]string)(nil), (*[]int)(nil), (*[]int64)(nil), (*[]uint64)(nil), (*[]float64)(nil), (*[]bool)(nil), (*[]any)(nil),
+			(*map[string]string)(nil), (*map[string]int)(nil), (*map[string]int64)(nil),
+			(*map[string]uint64)(nil), (*map[string]float64)(nil), (*map[string]bool)(nil),
+			(*map[string]any)(nil), (*map[any]any)(nil), (*any)(nil),
+		} {
+			if err := NewDecoder(bytes.NewReader([]byte{0xc0})).Decode(nilDst); err == nil {
+				t.Fatalf("expected error decoding into typed nil %T", nilDst)
+			}
+		}
+
+		// Non-nil *any target falls through decodeConcrete.
+		var preset any = int64(0)
+		if err := NewDecoder(bytes.NewReader(encode(int64(77)))).Decode(&preset); err != nil {
+			t.Fatalf("preset *any = %v", err)
+		}
+
+		// Struct decoding generic fallback with nil map, unknown fields, and nested concrete fields.
+		type richStruct struct {
+			hidden int
+			SS     []string
+			SI     []int
+			SI6    []int64
+			SU6    []uint64
+			SF6    []float64
+			SB     []bool
+			SA     []any
+			MSS    map[string]string
+			MSI    map[string]int
+			MSI6   map[string]int64
+			MSU6   map[string]uint64
+			MSF6   map[string]float64
+			MSB    map[string]bool
+			MSA    map[string]any
+			MAA    map[any]any
+			F32    float32
+		}
+
+		var rs = richStruct{
+			SS: []string{"a", "b"}, SI: []int{1}, SI6: []int64{2}, SU6: []uint64{3}, SF6: []float64{1.5},
+			SB: []bool{true}, SA: []any{1, "x"},
+			MSS: map[string]string{"k": "v"}, MSI: map[string]int{"k": 1}, MSI6: map[string]int64{"k": 2},
+			MSU6: map[string]uint64{"k": 3}, MSF6: map[string]float64{"k": 1.5}, MSB: map[string]bool{"k": true},
+			MSA: map[string]any{"k": "v"}, MAA: map[any]any{1: "v"}, F32: 1.5,
+		}
+		_ = rs.hidden
+		var wire = encode(&rs)
+		for _, mode := range []string{"buffer", "reader", "generic"} {
+			var out richStruct
+			var dec *Decoder
+			switch mode {
+			case "buffer":
+				dec = NewDecoder(bytes.NewBuffer(append([]byte(nil), wire...)))
+			case "reader":
+				dec = NewDecoder(bytes.NewReader(wire))
+			default:
+				dec = NewDecoder(&decoderTestReader{data: wire, maxRead: 3})
+			}
+
+			if err := dec.Decode(&out); err != nil {
+				t.Fatalf("richStruct %s = %v", mode, err)
+			}
+		}
+
+		// Named map decode + map[int]string generic map + invalid key.
+		type namedMap map[int]string
+		var nm namedMap
+		if err := NewDecoder(bytes.NewReader(encode(map[int]string{1: "one", 2: "two"}))).Decode(&nm); err != nil || nm[1] != "one" {
+			t.Fatalf("namedMap = (%+v, %v)", nm, err)
+		}
+
+		if err := NewDecoder(bytes.NewReader([]byte{0xc0})).Decode(&nm); err != nil || nm != nil {
+			t.Fatalf("nil namedMap = (%+v, %v)", nm, err)
+		}
+
+		if err := NewDecoder(bytes.NewReader([]byte{0x80})).Decode(&nm); err != nil || len(nm) != 0 {
+			t.Fatalf("empty namedMap = (%+v, %v)", nm, err)
+		}
+
+		// Decode into nil *struct pointer (decodePointerFast).
+		type node struct {
+			V int
+			N *node
+		}
+
+		var np *node
+		var nwire = encode(&node{V: 1, N: &node{V: 2}})
+		if err := NewDecoder(bytes.NewReader(nwire)).Decode(&np); err != nil || np == nil || np.N == nil || np.N.V != 2 {
+			t.Fatalf("node ptr decode = (%+v, %v)", np, err)
+		}
+
+		// decodeStruct with non-addressable or nil struct payload.
+		var emptyNode node
+		if err := NewDecoder(bytes.NewReader([]byte{0x80})).Decode(&emptyNode); err != nil {
+			t.Fatalf("empty node = %v", err)
+		}
+
+		// decodeMapStringAnyGenericBatched slab overflow (near 1024B).
+		var slabWire = appendSafetyMapHeader(nil, 4)
+		slabWire = appendSafetyString(slabWire, strings.Repeat("a", 400))
+		slabWire = appendSafetyString(slabWire, strings.Repeat("b", 400))
+		slabWire = appendSafetyString(slabWire, strings.Repeat("c", 400))
+		slabWire = appendSafetyString(slabWire, strings.Repeat("d", 400))
+		slabWire = appendSafetyString(slabWire, strings.Repeat("e", 512))
+		slabWire = appendSafetyString(slabWire, strings.Repeat("f", 512))
+		slabWire = appendSafetyString(slabWire, "tail")
+		slabWire = append(slabWire, 0x01)
+		for _, mode := range []string{"buffer", "reader", "generic"} {
+			var out map[string]any
+			var dec *Decoder
+			switch mode {
+			case "buffer":
+				dec = NewDecoder(bytes.NewBuffer(append([]byte(nil), slabWire...)))
+			case "reader":
+				dec = NewDecoder(bytes.NewReader(slabWire))
+			default:
+				dec = NewDecoder(&decoderTestReader{data: slabWire, maxRead: 7})
+			}
+
+			if err := dec.Decode(&out); err != nil || len(out) != 4 {
+				t.Fatalf("slab overflow map[string]any %s = (len %d, %v)", mode, len(out), err)
+			}
+		}
+
+		// decodeMapStringAnyGenericBatched & Reader/Buffer str8 value slab-move.
+		var str8Wire = appendSafetyMapHeader(nil, 5)
+		str8Wire = appendSafetyString(str8Wire, strings.Repeat("k", 250))
+		str8Wire = appendSafetyString(str8Wire, strings.Repeat("v", 240))
+		str8Wire = appendSafetyString(str8Wire, strings.Repeat("m", 250))
+		str8Wire = appendSafetyString(str8Wire, strings.Repeat("w", 240))
+		str8Wire = appendSafetyString(str8Wire, strings.Repeat("n", 250))
+		str8Wire = appendSafetyString(str8Wire, strings.Repeat("x", 240))
+		str8Wire = appendSafetyString(str8Wire, "last")
+		str8Wire = append(str8Wire, 0xd9, 0x00)
+		str8Wire = appendSafetyString(str8Wire, "end")
+		str8Wire = append(str8Wire, 0x01)
+		for _, mode := range []string{"buffer", "reader", "generic"} {
+			var out map[string]any
+			var dec *Decoder
+			switch mode {
+			case "buffer":
+				dec = NewDecoder(bytes.NewBuffer(append([]byte(nil), str8Wire...)))
+			case "reader":
+				dec = NewDecoder(bytes.NewReader(str8Wire))
+			default:
+				dec = NewDecoder(&decoderTestReader{data: str8Wire, maxRead: 7})
+			}
+
+			if err := dec.Decode(&out); err != nil || len(out) != 5 {
+				t.Fatalf("str8 slab map[string]any %s = (len %d, %v)", mode, len(out), err)
+			}
+		}
+
+		// Error & boundary coverage for map[string]any generic batched & []any.
+		var truncMaps = [][]byte{
+			appendSafetyMapHeader(nil, 2),
+			{0x82, 0xa1, 'a'},
+			{0x82, 0xa1, 'a', 0xcc},
+			{0x82, 0xa1, 'a', 0xcd, 0x01},
+			{0x82, 0xa1, 'a', 0xce, 0x01, 0x02},
+			{0x82, 0xa1, 'a', 0xcf, 0x01, 0x02},
+			{0x82, 0xa1, 'a', 0xd0},
+			{0x82, 0xa1, 'a', 0xd1, 0x01},
+			{0x82, 0xa1, 'a', 0xd2, 0x01, 0x02},
+			{0x82, 0xa1, 'a', 0xd3, 0x01, 0x02},
+			{0x82, 0xa1, 'a', 0xca, 0x01, 0x02},
+			{0x82, 0xa1, 'a', 0xcb, 0x01, 0x02},
+			{0x82, 0xa1, 'a', 0xd9},
+			{0x82, 0xa1, 'a', 0xd9, 0x03, 'x'},
+			{0x82, 0xa1, 'a', 0xa3, 'x'},
+		}
+		for idx, w := range truncMaps {
+			var out map[string]any
+			if err := NewDecoder(&decoderTestReader{data: w}).Decode(&out); err == nil {
+				t.Fatalf("truncMaps[%d] expected error", idx)
+			}
+
+			if err := NewDecoder(bytes.NewReader(w)).Decode(&out); err == nil {
+				t.Fatalf("reader truncMaps[%d] expected error", idx)
+			}
+
+			if err := NewDecoder(bytes.NewBuffer(append([]byte(nil), w...))).Decode(&out); err == nil {
+				t.Fatalf("buffer truncMaps[%d] expected error", idx)
+			}
+		}
+
+		// []any slab flush boundary on buffer and reader.
+		var bigAnySlice = []byte{0xdc, 0x00, 0x06}
+		bigAnySlice = appendSafetyString(bigAnySlice, strings.Repeat("a", 500))
+		bigAnySlice = appendSafetyString(bigAnySlice, strings.Repeat("b", 500))
+		bigAnySlice = appendSafetyString(bigAnySlice, strings.Repeat("c", 500))
+		bigAnySlice = appendSafetyString(bigAnySlice, strings.Repeat("d", 500))
+		bigAnySlice = appendSafetyString(bigAnySlice, strings.Repeat("e", 500))
+		bigAnySlice = appendSafetyString(bigAnySlice, strings.Repeat("f", stringSlabMaxItem+20))
+		for _, mode := range []string{"buffer", "reader", "generic"} {
+			var out []any
+			var dec *Decoder
+			switch mode {
+			case "buffer":
+				dec = NewDecoder(bytes.NewBuffer(append([]byte(nil), bigAnySlice...)))
+			case "reader":
+				dec = NewDecoder(bytes.NewReader(bigAnySlice))
+			default:
+				dec = NewDecoder(&decoderTestReader{data: bigAnySlice, maxRead: 7})
+			}
+
+			if err := dec.Decode(&out); err != nil || len(out) != 6 {
+				t.Fatalf("bigAnySlice %s = (len %d, %v)", mode, len(out), err)
+			}
+		}
+
+		// Non-nil interface and depth boundary on decodeStruct / decodeFixedArray.
+		type wrapped struct {
+			S string
+		}
+		var (
+			iface any = &wrapped{}
+			wbuf  bytes.Buffer
+		)
+
+		_ = NewEncoder(&wbuf).Encode(&wrapped{S: "ok"})
+		if err := NewDecoder(bytes.NewReader(wbuf.Bytes())).Decode(&iface); err != nil {
+			t.Fatalf("non-nil interface decode = %v", err)
+		}
+
+		// Generic struct with []string nil, empty, and reused slice.
+		type withTags struct {
+			Tags []string
+		}
+		var wt = withTags{Tags: []string{"old1", "old2", "old3"}}
+		for _, tagsWire := range [][]byte{
+			{0x81, 0xa4, 'T', 'a', 'g', 's', 0xc0},
+			{0x81, 0xa4, 'T', 'a', 'g', 's', 0x90},
+			{0x81, 0xa4, 'T', 'a', 'g', 's', 0x91, 0xa1, 'n'},
+		} {
+			if err := NewDecoder(&decoderTestReader{data: tagsWire, maxRead: 2}).Decode(&wt); err != nil {
+				t.Fatalf("withTags generic = %v", err)
+			}
+
+			if err := NewDecoder(bytes.NewReader(tagsWire)).Decode(&wt); err != nil {
+				t.Fatalf("withTags reader = %v", err)
+			}
+
+			if err := NewDecoder(bytes.NewBuffer(append([]byte(nil), tagsWire...))).Decode(&wt); err != nil {
+				t.Fatalf("withTags buffer = %v", err)
+			}
+		}
+	})
 }
