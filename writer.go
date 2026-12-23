@@ -923,51 +923,6 @@ func (w *Writer) ready() (err error) {
 	return nil
 }
 
-func (w *Writer) writeByte(operation string, value byte) (err error) {
-	if err = w.ready(); err != nil {
-		return err
-	}
-
-	if w.state.bufferWriter != nil {
-		return w.writeBufferByte(operation, value)
-	}
-
-	w.state.scratch[0] = value
-	var n int
-	n, err = w.state.writer.Write(w.state.scratch[:1])
-	if err == nil && n == 1 {
-		return nil
-	}
-
-	if err == nil {
-		err = io.ErrShortWrite
-	}
-
-	return w.destinationError(operation, err)
-}
-
-func (w *Writer) write(operation string, src []byte) (n int, err error) {
-	if err = w.ready(); err != nil {
-		return 0, err
-	}
-
-	if w.state.bufferWriter != nil {
-		n, _ = w.state.bufferWriter.Write(src)
-		return n, nil
-	}
-
-	n, err = w.state.writer.Write(src)
-	if err == nil && n == len(src) {
-		return n, nil
-	}
-
-	if err == nil {
-		err = io.ErrShortWrite
-	}
-
-	return n, w.destinationError(operation, err)
-}
-
 func (w *Writer) writeReady(operation string, src []byte) (n int, err error) {
 	n, err = w.state.writer.Write(src)
 	if err == nil && n == len(src) {
