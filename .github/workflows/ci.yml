@@ -47,6 +47,6 @@ jobs:
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          slug: mojura/kura
+          slug: itsmontoya/MessagePack
           files: ./coverage.out
           verbose: true
