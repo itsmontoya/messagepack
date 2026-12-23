@@ -1674,9 +1674,27 @@ func (w *Writer) encodeBufferStringSlice(value []string) (ok bool) {
 
 	var (
 		count = uint32(len(value))
-		total = arrayHeaderLen(count)
+		avail = buf.AvailableBuffer()
 	)
 
+	avail = avail[:cap(avail)]
+	if w.state.writer != buf {
+		if buf.Len() >= stageMaxSize {
+			return false
+		}
+
+		var stageRem = stageMaxSize - buf.Len()
+		if len(avail) > stageRem {
+			avail = avail[:stageRem]
+		}
+	}
+
+	if written, fitted := encodeStringSliceInto(avail, count, value); fitted {
+		_, _ = buf.Write(avail[:written])
+		return true
+	}
+
+	var total = arrayHeaderLen(count)
 	for _, item := range value {
 		var (
 			itemLen   = len(item)
@@ -1710,35 +1728,66 @@ func (w *Writer) encodeBufferStringSlice(value []string) (ok bool) {
 	}
 
 	buf.Grow(total)
-	var (
-		dst = buf.AvailableBuffer()[:total]
-		pos = putArrayHeader(dst, count)
-	)
-
-	for _, item := range value {
-		var itemLen = len(item)
-		switch {
-		case itemLen <= 31:
-			dst[pos] = 0xa0 | byte(itemLen)
-			pos++
-		case itemLen <= math.MaxUint8:
-			dst[pos] = 0xd9
-			dst[pos+1] = byte(itemLen)
-			pos += 2
-		case itemLen <= math.MaxUint16:
-			dst[pos] = 0xda
-			binary.BigEndian.PutUint16(dst[pos+1:pos+3], uint16(itemLen))
-			pos += 3
-		default:
-			dst[pos] = 0xdb
-			binary.BigEndian.PutUint32(dst[pos+1:pos+5], uint32(itemLen))
-			pos += 5
-		}
-
-		pos += copy(dst[pos:], item)
-	}
+	var dst = buf.AvailableBuffer()[:total]
+	_, _ = encodeStringSliceInto(dst, count, value)
 	_, _ = buf.Write(dst)
 	return true
+}
+
+func encodeStringSliceInto(dst []byte, count uint32, value []string) (written int, ok bool) {
+	var headerLen = arrayHeaderLen(count)
+	if len(dst) < headerLen {
+		return 0, false
+	}
+
+	var rem = dst[putArrayHeader(dst, count):]
+	for _, item := range value {
+		var itemLen = len(item)
+		if itemLen <= 31 {
+			if len(rem) <= itemLen {
+				return 0, false
+			}
+
+			rem[0] = 0xa0 | byte(itemLen)
+			copy(rem[1:], item)
+			rem = rem[1+itemLen:]
+			continue
+		}
+
+		if itemLen <= math.MaxUint8 {
+			if len(rem) < 2+itemLen {
+				return 0, false
+			}
+
+			rem[0] = 0xd9
+			rem[1] = byte(itemLen)
+			copy(rem[2:], item)
+			rem = rem[2+itemLen:]
+			continue
+		}
+
+		if itemLen <= math.MaxUint16 {
+			if len(rem) < 3+itemLen {
+				return 0, false
+			}
+
+			rem[0] = 0xda
+			binary.BigEndian.PutUint16(rem[1:3], uint16(itemLen))
+			copy(rem[3:], item)
+			rem = rem[3+itemLen:]
+			continue
+		}
+
+		if uint64(itemLen) > math.MaxUint32 || len(rem) < 5 || itemLen > len(rem)-5 {
+			return 0, false
+		}
+
+		rem[0] = 0xdb
+		binary.BigEndian.PutUint32(rem[1:5], uint32(itemLen))
+		copy(rem[5:], item)
+		rem = rem[5+itemLen:]
+	}
+	return len(dst) - len(rem), true
 }
 
 func mapHeaderLen(count uint32) (n int) {
