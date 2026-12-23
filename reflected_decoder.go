@@ -3971,13 +3971,18 @@ func (d *reflectedDecoder) decodeStructPlan(plan *reflectionPlan, value reflect.
 
 func (d *reflectedDecoder) decodeStruct(value reflect.Value, fields []reflectionField, fieldsByName map[string]int, depth int) (err error) {
 	var s = d.reader.state
-	if s != nil && s.err == nil && !s.eof && !s.hasTag && s.kind != readerKindGeneric {
+	if s != nil && s.err == nil && !s.eof && !s.hasTag && s.reader != nil {
 		if s.kind == readerKindBytesReader {
 			if br, ok := s.reader.(*bytes.Reader); ok {
 				return d.decodeStructReader(value, fields, fieldsByName, depth, br)
 			}
-		} else if bb, ok := s.reader.(*bytes.Buffer); ok {
-			return d.decodeStructBuffer(value, fields, fieldsByName, depth, bb)
+		} else if s.kind == readerKindBytesBuffer {
+			if bb, ok := s.reader.(*bytes.Buffer); ok {
+				return d.decodeStructBuffer(value, fields, fieldsByName, depth, bb)
+			}
+		} else {
+			_, _, err = d.decodeStructGeneric(value, fields, fieldsByName, depth, false, 0, false)
+			return err
 		}
 	}
 
@@ -4156,6 +4161,463 @@ func (d *reflectedDecoder) decodeStruct(value reflect.Value, fields []reflection
 	return nil
 }
 
+func (d *reflectedDecoder) decodeStructGeneric(value reflect.Value, fields []reflectionField, fieldsByName map[string]int, depth int, hasTag bool, nextTag byte, trailingNext bool) (outTag byte, outHasTag bool, err error) {
+	var (
+		s          = d.reader.state
+		src        = s.reader
+		maxPayload = s.limits.MaxPayloadBytes
+		count      uint32
+		tag        byte
+	)
+
+	if hasTag {
+		tag = nextTag
+		hasTag = false
+	} else {
+		if err = d.reader.readStreamBytes("decode map header", s.scratch[:1], false); err != nil {
+			return 0, false, err
+		}
+
+		tag = s.scratch[0]
+	}
+
+	if tag >= 0x80 && tag <= 0x8f {
+		count = uint32(tag & 0x0f)
+	} else if tag == 0xde {
+		if err = d.reader.readStreamBytes("decode map header", s.scratch[:2], true); err != nil {
+			return 0, false, err
+		}
+
+		count = uint32(binary.BigEndian.Uint16(s.scratch[:2]))
+	} else if tag == 0xdf {
+		if err = d.reader.readStreamBytes("decode map header", s.scratch[:4], true); err != nil {
+			return 0, false, err
+		}
+
+		count = binary.BigEndian.Uint32(s.scratch[:4])
+	} else {
+		return 0, false, d.reader.fail(readTypeError(tag))
+	}
+
+	d.started = true
+	if uint64(count)*2 > d.remainingVisits {
+		return 0, false, d.reader.fail(ErrLimitExceeded)
+	}
+
+	if count > 0 && depth+1 == maximumReflectionDepth {
+		return 0, false, d.reader.fail(ErrLimitExceeded)
+	}
+
+	for index := uint32(0); index < count; index++ {
+		if d.remainingVisits == 0 {
+			return 0, false, d.reader.fail(ErrLimitExceeded)
+		}
+
+		d.remainingVisits--
+		var (
+			keyTag    byte
+			name      []byte
+			valTag    byte
+			hasValTag bool
+			hasMore   = index+1 < count || trailingNext
+			extra     int
+		)
+
+		if hasMore {
+			extra = 1
+		}
+
+		if hasTag {
+			keyTag = nextTag
+			hasTag = false
+		} else {
+			if err = d.reader.readStreamBytes("decode string", s.scratch[:1], true); err != nil {
+				return 0, false, err
+			}
+
+			keyTag = s.scratch[0]
+		}
+
+		if keyTag >= 0xa0 && keyTag <= 0xbf {
+			var keyLen = int(keyTag & 0x1f)
+			if uint64(keyLen) > maxPayload {
+				return 0, false, d.reader.fail(ErrLimitExceeded)
+			}
+
+			var keyBuf []byte
+			if keyLen+1 <= len(s.scratch) {
+				keyBuf = s.scratch[:keyLen+1]
+			} else {
+				keyBuf = d.reader.payloadBuffer(keyLen + 1)
+			}
+
+			if err = d.reader.readStreamBytes("decode string", keyBuf, true); err != nil {
+				return 0, false, err
+			}
+
+			name = keyBuf[:keyLen]
+			valTag = keyBuf[keyLen]
+			hasValTag = true
+		} else {
+			s.tag = keyTag
+			s.hasTag = true
+			if name, err = d.reader.readStringPayload(); err != nil {
+				return 0, false, err
+			}
+		}
+
+		var field *reflectionField
+		if int(index) < len(fields) && string(name) == fields[index].name {
+			field = &fields[index]
+		} else if fieldIndex, found := fieldsByName[string(name)]; found {
+			field = &fields[fieldIndex]
+		}
+
+		if field == nil {
+			if d.remainingVisits == 0 {
+				return 0, false, d.reader.fail(ErrLimitExceeded)
+			}
+
+			d.remainingVisits--
+			if hasValTag {
+				s.tag = valTag
+				s.hasTag = true
+			}
+
+			if err = d.reader.Skip(); err != nil {
+				return 0, false, err
+			}
+
+			hasTag = false
+			continue
+		}
+
+		if field.decodeKind != planKindGeneric {
+			if d.remainingVisits == 0 {
+				return 0, false, d.reader.fail(ErrLimitExceeded)
+			}
+
+			d.remainingVisits--
+			if !hasValTag {
+				if err = d.reader.readStreamBytes("decode field", s.scratch[:1], true); err != nil {
+					return 0, false, err
+				}
+
+				valTag = s.scratch[0]
+			}
+
+			switch field.decodeKind {
+			case planKindUint64:
+				if valTag <= 0x7f {
+					value.Field(field.index).SetUint(uint64(valTag))
+					continue
+				}
+
+				if valTag >= 0xe0 {
+					return 0, false, d.reader.fail(ErrOverflow)
+				}
+
+				var decoded uint64
+				if decoded, nextTag, hasTag, err = d.reader.readCoalescedUint64(valTag, extra); err != nil {
+					return 0, false, err
+				}
+
+				value.Field(field.index).SetUint(decoded)
+				continue
+			case planKindInt64:
+				if valTag <= 0x7f {
+					value.Field(field.index).SetInt(int64(valTag))
+					continue
+				}
+
+				if valTag >= 0xe0 {
+					value.Field(field.index).SetInt(int64(int8(valTag)))
+					continue
+				}
+
+				var decoded int64
+				if decoded, nextTag, hasTag, err = d.reader.readCoalescedInt64(valTag, extra); err != nil {
+					return 0, false, err
+				}
+
+				value.Field(field.index).SetInt(decoded)
+				continue
+			case planKindUint:
+				var decoded uint64
+				if valTag <= 0x7f {
+					decoded = uint64(valTag)
+				} else if valTag >= 0xe0 {
+					return 0, false, d.reader.fail(ErrOverflow)
+				} else if decoded, nextTag, hasTag, err = d.reader.readCoalescedUint64(valTag, 0); err != nil {
+					return 0, false, err
+				}
+
+				var target = value.Field(field.index)
+				if target.OverflowUint(decoded) {
+					return 0, false, d.reader.fail(ErrOverflow)
+				}
+
+				target.SetUint(decoded)
+				continue
+			case planKindInt:
+				var decoded int64
+				if valTag <= 0x7f {
+					decoded = int64(valTag)
+				} else if valTag >= 0xe0 {
+					decoded = int64(int8(valTag))
+				} else if decoded, nextTag, hasTag, err = d.reader.readCoalescedInt64(valTag, 0); err != nil {
+					return 0, false, err
+				}
+
+				var target = value.Field(field.index)
+				if target.OverflowInt(decoded) {
+					return 0, false, d.reader.fail(ErrOverflow)
+				}
+
+				target.SetInt(decoded)
+				continue
+			case planKindBool:
+				if valTag == 0xc2 || valTag == 0xc3 {
+					value.Field(field.index).SetBool(valTag == 0xc3)
+					continue
+				}
+
+				return 0, false, d.reader.fail(readTypeError(valTag))
+			case planKindFloat64:
+				if valTag == 0xcb {
+					if err = d.reader.readStreamBytes("decode float64", s.scratch[:8+extra], true); err != nil {
+						return 0, false, err
+					}
+
+					value.Field(field.index).SetFloat(math.Float64frombits(binary.BigEndian.Uint64(s.scratch[:8])))
+					if extra == 1 {
+						nextTag = s.scratch[8]
+						hasTag = true
+					}
+
+					continue
+				}
+
+				if valTag == 0xca {
+					if err = d.reader.readStreamBytes("decode float64", s.scratch[:4+extra], true); err != nil {
+						return 0, false, err
+					}
+
+					value.Field(field.index).SetFloat(float64(math.Float32frombits(binary.BigEndian.Uint32(s.scratch[:4]))))
+					if extra == 1 {
+						nextTag = s.scratch[4]
+						hasTag = true
+					}
+
+					continue
+				}
+
+				return 0, false, d.reader.fail(readTypeError(valTag))
+			case planKindFloat32:
+				if valTag != 0xca {
+					return 0, false, d.reader.fail(readTypeError(valTag))
+				}
+
+				if err = d.reader.readStreamBytes("decode float32", s.scratch[:4+extra], true); err != nil {
+					return 0, false, err
+				}
+
+				setFloat32Value(value.Field(field.index), math.Float32frombits(binary.BigEndian.Uint32(s.scratch[:4])))
+				if extra == 1 {
+					nextTag = s.scratch[4]
+					hasTag = true
+				}
+
+				continue
+			case planKindString:
+				var length int
+				if valTag >= 0xa0 && valTag <= 0xbf {
+					length = int(valTag & 0x1f)
+				} else if valTag == 0xd9 {
+					if err = d.reader.readStreamBytes("decode string", s.scratch[:1], true); err != nil {
+						return 0, false, err
+					}
+
+					length = int(s.scratch[0])
+				} else {
+					s.tag = valTag
+					s.hasTag = true
+					var decoded string
+					if decoded, err = d.reader.DecodeString(); err != nil {
+						return 0, false, err
+					}
+
+					value.Field(field.index).SetString(decoded)
+					continue
+				}
+
+				if uint64(length) > maxPayload {
+					return 0, false, d.reader.fail(ErrLimitExceeded)
+				}
+
+				if length == 0 {
+					value.Field(field.index).SetString("")
+					continue
+				}
+
+				var valBuf []byte
+				if length+extra <= len(s.scratch) {
+					valBuf = s.scratch[:length+extra]
+				} else {
+					valBuf = d.reader.payloadBuffer(length + extra)
+				}
+
+				if err = d.reader.readStreamBytes("decode string", valBuf, true); err != nil {
+					return 0, false, err
+				}
+
+				value.Field(field.index).SetString(string(valBuf[:length]))
+				if extra == 1 {
+					nextTag = valBuf[length]
+					hasTag = true
+				}
+
+				continue
+			}
+		}
+
+		var childPlan = field.plan
+		if !childPlan.initialized.Load() {
+			childPlan.once.Do(childPlan.initialize)
+		}
+
+		if childPlan.decodeKind == planKindStruct {
+			if err = d.visit(depth + 1); err != nil {
+				return 0, false, err
+			}
+
+			if nextTag, hasTag, err = d.decodeStructGeneric(value.Field(field.index), childPlan.fields, childPlan.fieldsByName, depth+1, hasValTag, valTag, hasMore); err != nil {
+				return 0, false, err
+			}
+
+			s = d.reader.state
+			if s.err != nil {
+				return 0, false, s.err
+			}
+
+			if s.kind != readerKindGeneric || s.reader != src || s.hasTag || s.eof {
+				return 0, false, d.decodeStructRemaining(value, fields, fieldsByName, depth, index+1, count)
+			}
+
+			maxPayload = s.limits.MaxPayloadBytes
+			continue
+		}
+
+		if childPlan.decodeKind == planKindSliceString {
+			var target = value.Field(field.index)
+			if target.CanAddr() {
+				if err = d.visit(depth + 1); err != nil {
+					return 0, false, err
+				}
+
+				if nextTag, hasTag, err = d.decodeStringSliceGenericField(target.Addr().Interface().(*[]string), depth+1, hasValTag, valTag, hasMore); err != nil {
+					return 0, false, err
+				}
+
+				continue
+			}
+		}
+
+		if hasValTag {
+			s.tag = valTag
+			s.hasTag = true
+		}
+
+		if err = d.decodePlanned(value.Field(field.index), childPlan, depth+1); err != nil {
+			return 0, false, err
+		}
+
+		s = d.reader.state
+		if s.err != nil {
+			return 0, false, s.err
+		}
+
+		if s.kind != readerKindGeneric || s.reader != src || s.hasTag || s.eof {
+			return 0, false, d.decodeStructRemaining(value, fields, fieldsByName, depth, index+1, count)
+		}
+
+		maxPayload = s.limits.MaxPayloadBytes
+		hasTag = false
+	}
+	return nextTag, hasTag, nil
+}
+
+func (d *reflectedDecoder) decodeStringSliceGenericField(dst *[]string, depth int, hasTag bool, tag byte, trailingNext bool) (outTag byte, outHasTag bool, err error) {
+	var s = d.reader.state
+	if !hasTag {
+		if err = d.reader.readStreamBytes("decode array header", s.scratch[:1], true); err != nil {
+			return 0, false, err
+		}
+
+		tag = s.scratch[0]
+	}
+
+	if tag == 0xc0 {
+		*dst = nil
+		return 0, false, nil
+	}
+
+	if tag < 0x90 || tag > 0x9f {
+		s.tag = tag
+		s.hasTag = true
+		if err = d.decodeStringSlice(dst, depth); err != nil {
+			return 0, false, err
+		}
+
+		return 0, false, nil
+	}
+
+	var count = uint32(tag & 0x0f)
+	if uint64(count) > d.remainingVisits {
+		return 0, false, d.reader.fail(ErrLimitExceeded)
+	}
+
+	if count == 0 {
+		if *dst != nil {
+			clear(*dst)
+			*dst = (*dst)[:0]
+			return 0, false, nil
+		}
+
+		*dst = make([]string, 0)
+		return 0, false, nil
+	}
+
+	if depth+1 == maximumReflectionDepth {
+		return 0, false, d.reader.fail(ErrLimitExceeded)
+	}
+
+	d.remainingVisits -= uint64(count)
+	var (
+		existing = *dst
+		oldLen   = len(existing)
+		reused   = cap(existing) >= int(count)
+		decoded  []string
+	)
+
+	if reused {
+		decoded = existing[:int(count)]
+	} else {
+		decoded = make([]string, int(count))
+	}
+
+	if outTag, outHasTag, err = d.reader.decodeStringSliceGeneric(decoded, false, 0, trailingNext); err != nil {
+		return 0, false, err
+	}
+
+	if reused && int(count) < oldLen {
+		clear(existing[int(count):oldLen])
+	}
+
+	*dst = decoded
+	return outTag, outHasTag, nil
+}
+
 func (d *reflectedDecoder) decodeStructRemaining(value reflect.Value, fields []reflectionField, fieldsByName map[string]int, depth int, start uint32, count uint32) (err error) {
 	for index := start; index < count; index++ {
 		if d.remainingVisits == 0 {
@@ -4299,10 +4761,11 @@ func (d *reflectedDecoder) decodeStructBuffer(value reflect.Value, fields []refl
 
 func (d *reflectedDecoder) decodeStructBufferCursor(value reflect.Value, fields []reflectionField, fieldsByName map[string]int, depth int, bb *bytes.Buffer, raw []byte, pos int) (nextRaw []byte, nextPos int, err error) {
 	var (
-		count      uint32
-		step       int
-		ok         bool
-		maxPayload = d.reader.state.limits.MaxPayloadBytes
+		count        uint32
+		step         int
+		ok           bool
+		maxPayload   = d.reader.state.limits.MaxPayloadBytes
+		checkPrefix8 = maxPayload >= 7
 	)
 
 	if count, step, ok = decodeMapHeaderFast(raw[pos:]); ok {
@@ -4335,24 +4798,34 @@ func (d *reflectedDecoder) decodeStructBufferCursor(value reflect.Value, fields 
 		}
 
 		d.remainingVisits--
-		var name []byte
-		if name, step, ok = decodeFixstrBytesFast(raw[pos:], maxPayload); ok {
-			pos += step
-		} else {
-			_ = bb.Next(pos)
-			if name, err = d.reader.readStringPayload(); err != nil {
-				return nil, 0, err
+		var field *reflectionField
+		if checkPrefix8 && int(index) < len(fields) {
+			var candidate = &fields[index]
+			if candidate.keyMask != 0 && len(raw)-pos >= 8 && (binary.LittleEndian.Uint64(raw[pos:])&candidate.keyMask) == candidate.keyPrefix8 {
+				field = candidate
+				pos += int(candidate.keyLen)
 			}
-
-			raw = bb.Bytes()
-			pos = 0
 		}
 
-		var field *reflectionField
-		if int(index) < len(fields) && string(name) == fields[index].name {
-			field = &fields[index]
-		} else if fieldIndex, found := fieldsByName[string(name)]; found {
-			field = &fields[fieldIndex]
+		if field == nil {
+			var name []byte
+			if name, step, ok = decodeFixstrBytesFast(raw[pos:], maxPayload); ok {
+				pos += step
+			} else {
+				_ = bb.Next(pos)
+				if name, err = d.reader.readStringPayload(); err != nil {
+					return nil, 0, err
+				}
+
+				raw = bb.Bytes()
+				pos = 0
+			}
+
+			if int(index) < len(fields) && string(name) == fields[index].name {
+				field = &fields[index]
+			} else if fieldIndex, found := fieldsByName[string(name)]; found {
+				field = &fields[fieldIndex]
+			}
 		}
 
 		if field == nil {
@@ -4570,6 +5043,7 @@ func (d *reflectedDecoder) decodeStructBufferCursor(value reflect.Value, fields 
 			}
 
 			maxPayload = s.limits.MaxPayloadBytes
+			checkPrefix8 = maxPayload >= 7
 			continue
 		}
 
@@ -4604,6 +5078,7 @@ func (d *reflectedDecoder) decodeStructBufferCursor(value reflect.Value, fields 
 		}
 
 		maxPayload = s.limits.MaxPayloadBytes
+		checkPrefix8 = maxPayload >= 7
 		raw = bb.Bytes()
 		pos = 0
 	}
@@ -4758,10 +5233,11 @@ func (d *reflectedDecoder) decodeStructReader(value reflect.Value, fields []refl
 
 func (d *reflectedDecoder) decodeStructReaderCursor(value reflect.Value, fields []reflectionField, fieldsByName map[string]int, depth int, br *bytes.Reader, buf *[256]byte, pos int, n int) (nextPos int, nextN int, err error) {
 	var (
-		count      uint32
-		step       int
-		ok         bool
-		maxPayload = d.reader.state.limits.MaxPayloadBytes
+		count        uint32
+		step         int
+		ok           bool
+		maxPayload   = d.reader.state.limits.MaxPayloadBytes
+		checkPrefix8 = maxPayload >= 7
 	)
 
 	if n-pos < 5 && br.Len() > 0 {
@@ -4801,23 +5277,33 @@ func (d *reflectedDecoder) decodeStructReaderCursor(value reflect.Value, fields 
 			pos, n = refillReaderBuf(br, buf, pos, n)
 		}
 
-		var name []byte
-		if name, step, ok = decodeFixstrBytesFast(buf[pos:n], maxPayload); ok {
-			pos += step
-		} else {
-			rewindReaderBuf(br, pos, n)
-			pos = 0
-			n = 0
-			if name, err = d.reader.readStringPayload(); err != nil {
-				return 0, 0, err
+		var field *reflectionField
+		if checkPrefix8 && int(index) < len(fields) {
+			var candidate = &fields[index]
+			if candidate.keyMask != 0 && n-pos >= 8 && (binary.LittleEndian.Uint64(buf[pos:n])&candidate.keyMask) == candidate.keyPrefix8 {
+				field = candidate
+				pos += int(candidate.keyLen)
 			}
 		}
 
-		var field *reflectionField
-		if int(index) < len(fields) && string(name) == fields[index].name {
-			field = &fields[index]
-		} else if fieldIndex, found := fieldsByName[string(name)]; found {
-			field = &fields[fieldIndex]
+		if field == nil {
+			var name []byte
+			if name, step, ok = decodeFixstrBytesFast(buf[pos:n], maxPayload); ok {
+				pos += step
+			} else {
+				rewindReaderBuf(br, pos, n)
+				pos = 0
+				n = 0
+				if name, err = d.reader.readStringPayload(); err != nil {
+					return 0, 0, err
+				}
+			}
+
+			if int(index) < len(fields) && string(name) == fields[index].name {
+				field = &fields[index]
+			} else if fieldIndex, found := fieldsByName[string(name)]; found {
+				field = &fields[fieldIndex]
+			}
 		}
 
 		if field == nil {
@@ -5039,6 +5525,7 @@ func (d *reflectedDecoder) decodeStructReaderCursor(value reflect.Value, fields 
 			}
 
 			maxPayload = s.limits.MaxPayloadBytes
+			checkPrefix8 = maxPayload >= 7
 			continue
 		}
 
@@ -5075,6 +5562,7 @@ func (d *reflectedDecoder) decodeStructReaderCursor(value reflect.Value, fields 
 		}
 
 		maxPayload = s.limits.MaxPayloadBytes
+		checkPrefix8 = maxPayload >= 7
 	}
 	return pos, n, nil
 }
