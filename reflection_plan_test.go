@@ -91,3 +91,46 @@ func TestReflectionPlanConcurrentRecursiveStruct(t *testing.T) {
 		}
 	}
 }
+
+func TestReflectionHelpersAndReaderStateCoverage(t *testing.T) {
+	if cappedSliceCap(0, 8) != 0 {
+		t.Fatal("expected 0 cap for empty slice")
+	}
+
+	if cappedSliceCap(10, maxInitialSliceBytes+1) != 1 {
+		t.Fatal("expected 1 cap when elemSize exceeds budget")
+	}
+
+	if cappedSliceCap(100, 128) != maxInitialSliceBytes/128 {
+		t.Fatal("expected budget-capped slice capacity")
+	}
+
+	if cappedSliceCap(5, 8) != 5 {
+		t.Fatal("expected exact count cap for small slice")
+	}
+
+	if cappedSliceCap(1000, 1) != maxInitialSliceCap {
+		t.Fatal("expected maxInitialSliceCap for large slice")
+	}
+
+	if cappedMapCap(5) != 5 || cappedMapCap(maxInitialMapCap+10) != maxInitialMapCap {
+		t.Fatal("unexpected cappedMapCap result")
+	}
+
+	var r = NewReader(&decoderTestReader{})
+	if _, known := r.state.remainingBytes(); known {
+		t.Fatal("generic reader should not report known remaining bytes")
+	}
+
+	var nilReader bytes.Reader
+	r.Reset(&nilReader)
+	if rem, known := r.state.remainingBytes(); !known || rem != 0 {
+		t.Fatalf("bytes.Reader remaining = (%d, %t), want (0, true)", rem, known)
+	}
+
+	var bb bytes.Buffer
+	r.Reset(&bb)
+	if rem, known := r.state.remainingBytes(); !known || rem != 0 {
+		t.Fatalf("bytes.Buffer remaining = (%d, %t), want (0, true)", rem, known)
+	}
+}

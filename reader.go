@@ -2989,46 +2989,50 @@ func (r *Reader) readCoalescedUint64(tag byte, extra int) (value uint64, nextTag
 	var s = r.state
 	switch tag {
 	case 0xcc:
-		if err = r.readStreamBytes("decode uint64", s.scratch[:1+extra], true); err != nil {
-			return 0, 0, false, err
-		}
-
 		if extra == 1 {
-			nextTag = s.scratch[1]
+			if nextTag, err = r.readStreamBytesWithNextTag("decode uint64", s.scratch[:2], 1); err != nil {
+				return 0, 0, false, err
+			}
+
 			hasTag = true
+		} else if err = r.readStreamBytes("decode uint64", s.scratch[:1], true); err != nil {
+			return 0, 0, false, err
 		}
 
 		return uint64(s.scratch[0]), nextTag, hasTag, nil
 	case 0xcd:
-		if err = r.readStreamBytes("decode uint64", s.scratch[:2+extra], true); err != nil {
-			return 0, 0, false, err
-		}
-
 		if extra == 1 {
-			nextTag = s.scratch[2]
+			if nextTag, err = r.readStreamBytesWithNextTag("decode uint64", s.scratch[:3], 2); err != nil {
+				return 0, 0, false, err
+			}
+
 			hasTag = true
+		} else if err = r.readStreamBytes("decode uint64", s.scratch[:2], true); err != nil {
+			return 0, 0, false, err
 		}
 
 		return uint64(binary.BigEndian.Uint16(s.scratch[:2])), nextTag, hasTag, nil
 	case 0xce:
-		if err = r.readStreamBytes("decode uint64", s.scratch[:4+extra], true); err != nil {
-			return 0, 0, false, err
-		}
-
 		if extra == 1 {
-			nextTag = s.scratch[4]
+			if nextTag, err = r.readStreamBytesWithNextTag("decode uint64", s.scratch[:5], 4); err != nil {
+				return 0, 0, false, err
+			}
+
 			hasTag = true
+		} else if err = r.readStreamBytes("decode uint64", s.scratch[:4], true); err != nil {
+			return 0, 0, false, err
 		}
 
 		return uint64(binary.BigEndian.Uint32(s.scratch[:4])), nextTag, hasTag, nil
 	case 0xcf:
-		if err = r.readStreamBytes("decode uint64", s.scratch[:8+extra], true); err != nil {
-			return 0, 0, false, err
-		}
-
 		if extra == 1 {
-			nextTag = s.scratch[8]
+			if nextTag, err = r.readStreamBytesWithNextTag("decode uint64", s.scratch[:9], 8); err != nil {
+				return 0, 0, false, err
+			}
+
 			hasTag = true
+		} else if err = r.readStreamBytes("decode uint64", s.scratch[:8], true); err != nil {
+			return 0, 0, false, err
 		}
 
 		return binary.BigEndian.Uint64(s.scratch[:8]), nextTag, hasTag, nil
@@ -3044,35 +3048,38 @@ func (r *Reader) readCoalescedInt64(tag byte, extra int) (value int64, nextTag b
 	var s = r.state
 	switch tag {
 	case 0xcc:
-		if err = r.readStreamBytes("decode int64", s.scratch[:1+extra], true); err != nil {
-			return 0, 0, false, err
-		}
-
 		if extra == 1 {
-			nextTag = s.scratch[1]
+			if nextTag, err = r.readStreamBytesWithNextTag("decode int64", s.scratch[:2], 1); err != nil {
+				return 0, 0, false, err
+			}
+
 			hasTag = true
+		} else if err = r.readStreamBytes("decode int64", s.scratch[:1], true); err != nil {
+			return 0, 0, false, err
 		}
 
 		return int64(s.scratch[0]), nextTag, hasTag, nil
 	case 0xcd:
-		if err = r.readStreamBytes("decode int64", s.scratch[:2+extra], true); err != nil {
-			return 0, 0, false, err
-		}
-
 		if extra == 1 {
-			nextTag = s.scratch[2]
+			if nextTag, err = r.readStreamBytesWithNextTag("decode int64", s.scratch[:3], 2); err != nil {
+				return 0, 0, false, err
+			}
+
 			hasTag = true
+		} else if err = r.readStreamBytes("decode int64", s.scratch[:2], true); err != nil {
+			return 0, 0, false, err
 		}
 
 		return int64(binary.BigEndian.Uint16(s.scratch[:2])), nextTag, hasTag, nil
 	case 0xce:
-		if err = r.readStreamBytes("decode int64", s.scratch[:4+extra], true); err != nil {
-			return 0, 0, false, err
-		}
-
 		if extra == 1 {
-			nextTag = s.scratch[4]
+			if nextTag, err = r.readStreamBytesWithNextTag("decode int64", s.scratch[:5], 4); err != nil {
+				return 0, 0, false, err
+			}
+
 			hasTag = true
+		} else if err = r.readStreamBytes("decode int64", s.scratch[:4], true); err != nil {
+			return 0, 0, false, err
 		}
 
 		return int64(binary.BigEndian.Uint32(s.scratch[:4])), nextTag, hasTag, nil
@@ -3088,46 +3095,50 @@ func (r *Reader) readCoalescedInt64(tag byte, extra int) (value int64, nextTag b
 
 		return int64(unsigned), 0, false, nil
 	case 0xd0:
-		if err = r.readStreamBytes("decode int64", s.scratch[:1+extra], true); err != nil {
-			return 0, 0, false, err
-		}
-
 		if extra == 1 {
-			nextTag = s.scratch[1]
+			if nextTag, err = r.readStreamBytesWithNextTag("decode int64", s.scratch[:2], 1); err != nil {
+				return 0, 0, false, err
+			}
+
 			hasTag = true
+		} else if err = r.readStreamBytes("decode int64", s.scratch[:1], true); err != nil {
+			return 0, 0, false, err
 		}
 
 		return int64(int8(s.scratch[0])), nextTag, hasTag, nil
 	case 0xd1:
-		if err = r.readStreamBytes("decode int64", s.scratch[:2+extra], true); err != nil {
-			return 0, 0, false, err
-		}
-
 		if extra == 1 {
-			nextTag = s.scratch[2]
+			if nextTag, err = r.readStreamBytesWithNextTag("decode int64", s.scratch[:3], 2); err != nil {
+				return 0, 0, false, err
+			}
+
 			hasTag = true
+		} else if err = r.readStreamBytes("decode int64", s.scratch[:2], true); err != nil {
+			return 0, 0, false, err
 		}
 
 		return int64(int16(binary.BigEndian.Uint16(s.scratch[:2]))), nextTag, hasTag, nil
 	case 0xd2:
-		if err = r.readStreamBytes("decode int64", s.scratch[:4+extra], true); err != nil {
-			return 0, 0, false, err
-		}
-
 		if extra == 1 {
-			nextTag = s.scratch[4]
+			if nextTag, err = r.readStreamBytesWithNextTag("decode int64", s.scratch[:5], 4); err != nil {
+				return 0, 0, false, err
+			}
+
 			hasTag = true
+		} else if err = r.readStreamBytes("decode int64", s.scratch[:4], true); err != nil {
+			return 0, 0, false, err
 		}
 
 		return int64(int32(binary.BigEndian.Uint32(s.scratch[:4]))), nextTag, hasTag, nil
 	case 0xd3:
-		if err = r.readStreamBytes("decode int64", s.scratch[:8+extra], true); err != nil {
-			return 0, 0, false, err
-		}
-
 		if extra == 1 {
-			nextTag = s.scratch[8]
+			if nextTag, err = r.readStreamBytesWithNextTag("decode int64", s.scratch[:9], 8); err != nil {
+				return 0, 0, false, err
+			}
+
 			hasTag = true
+		} else if err = r.readStreamBytes("decode int64", s.scratch[:8], true); err != nil {
+			return 0, 0, false, err
 		}
 
 		return int64(binary.BigEndian.Uint64(s.scratch[:8])), nextTag, hasTag, nil
@@ -3165,6 +3176,63 @@ func (r *Reader) readStreamBytesEOF(operation string, started bool) (err error) 
 	}
 
 	return r.fail(r.sourceError(operation, io.EOF))
+}
+
+func (r *Reader) readStreamBytesWithNextTag(operation string, dst []byte, bodyLen int) (nextTag byte, err error) {
+	var s = r.state
+	if !s.eof {
+		var n int
+		n, err = s.reader.Read(dst)
+		if n == len(dst) && err == nil {
+			return dst[bodyLen], nil
+		}
+
+		return r.readStreamBytesWithNextTagSlow(operation, dst, bodyLen, n, err)
+	}
+
+	return 0, r.readStreamBytesEOF(operation, bodyLen > 0)
+}
+
+func (r *Reader) readStreamBytesWithNextTagSlow(operation string, dst []byte, bodyLen int, n int, readErr error) (nextTag byte, err error) {
+	if n < bodyLen {
+		if _, err = r.readFullContinue(operation, dst[:bodyLen], true, n, readErr); err != nil {
+			return 0, r.fail(err)
+		}
+
+		if err = r.readStreamBytes(operation, dst[bodyLen:bodyLen+1], false); err != nil {
+			return 0, err
+		}
+
+		return dst[bodyLen], nil
+	}
+
+	if n == len(dst) {
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				r.state.eof = true
+				return dst[bodyLen], nil
+			}
+
+			return 0, r.fail(r.sourceError(operation, readErr))
+		}
+
+		return dst[bodyLen], nil
+	}
+
+	if readErr != nil {
+		if errors.Is(readErr, io.EOF) {
+			r.state.eof = true
+			return 0, r.fail(r.sourceError(operation, io.EOF))
+		}
+
+		return 0, r.fail(r.sourceError(operation, readErr))
+	}
+
+	if err = r.readStreamBytes(operation, dst[bodyLen:bodyLen+1], false); err != nil {
+		return 0, err
+	}
+
+	return dst[bodyLen], nil
 }
 
 func (r *Reader) decodeStringSliceGeneric(dst []string, hasTag bool, nextTag byte, trailingNext bool) (outTag byte, outHasTag bool, err error) {
@@ -3449,6 +3517,47 @@ func decodeStringHeaderBytes(tag byte, raw []byte) (length uint64, step int, err
 	default:
 		return 0, 0, readTypeError(tag)
 	}
+}
+
+func (r *Reader) canBatchGeneric() (ok bool) {
+	var s = r.state
+	return s != nil && s.err == nil && !s.eof && !s.hasTag && s.kind == readerKindGeneric && s.reader != nil
+}
+
+func (r *Reader) readStringHeaderGeneric(tag byte, maxPayload uint64) (length uint64, err error) {
+	var s = r.state
+	switch tag {
+	case 0xd9:
+		if err = r.readStreamBytes("decode string", s.scratch[:1], true); err != nil {
+			return 0, err
+		}
+
+		length = uint64(s.scratch[0])
+	case 0xda:
+		if err = r.readStreamBytes("decode string", s.scratch[:2], true); err != nil {
+			return 0, err
+		}
+
+		length = uint64(binary.BigEndian.Uint16(s.scratch[:2]))
+	case 0xdb:
+		if err = r.readStreamBytes("decode string", s.scratch[:4], true); err != nil {
+			return 0, err
+		}
+
+		length = uint64(binary.BigEndian.Uint32(s.scratch[:4]))
+	default:
+		return 0, r.fail(readTypeError(tag))
+	}
+
+	if length > maxPayload {
+		return 0, r.fail(ErrLimitExceeded)
+	}
+
+	if length > uint64(^uint(0)>>1) {
+		return 0, r.fail(ErrOverflow)
+	}
+
+	return length, nil
 }
 
 func (r *Reader) batchSource() (bb *bytes.Buffer, br *bytes.Reader, ok bool) {
@@ -4104,6 +4213,10 @@ func (r *Reader) decodeMapStringInt(dst map[string]int, count uint32) (handled b
 	)
 
 	if bb, br, ok = r.batchSource(); !ok {
+		if r.canBatchGeneric() {
+			return true, r.decodeMapStringIntGeneric(dst, count)
+		}
+
 		return false, nil
 	}
 
@@ -4112,6 +4225,109 @@ func (r *Reader) decodeMapStringInt(dst map[string]int, count uint32) (handled b
 	}
 
 	return true, r.decodeMapStringIntReader(br, dst, count)
+}
+
+func (r *Reader) decodeMapStringIntGeneric(dst map[string]int, count uint32) (err error) {
+	var (
+		s          = r.state
+		maxPayload = s.limits.MaxPayloadBytes
+		slabBuf    = r.payloadBuffer(stringMapSlabSize)
+		keyEnds    [stringMapSlabBatch]uint16
+		values     [stringMapSlabBatch]int
+		used       int
+		pending    int
+	)
+
+	for index := uint32(0); index < count; index++ {
+		if pending == len(keyEnds) {
+			flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+			used = 0
+			pending = 0
+		}
+
+		var (
+			keyTag        byte
+			valTag        byte
+			outlierKey    string
+			hasOutlierKey bool
+			keyLen        uint64
+		)
+
+		if err = r.readStreamBytes("decode string", s.scratch[:1], false); err != nil {
+			return err
+		}
+
+		keyTag = s.scratch[0]
+		if keyTag >= 0xa0 && keyTag <= 0xbf {
+			keyLen = uint64(keyTag & 0x1f)
+			if keyLen > maxPayload {
+				return r.fail(ErrLimitExceeded)
+			}
+		} else if keyLen, err = r.readStringHeaderGeneric(keyTag, maxPayload); err != nil {
+			return err
+		}
+
+		if keyLen > stringSlabMaxItem {
+			var buf = make([]byte, int(keyLen))
+			if err = r.readStreamBytes("decode string", buf, true); err != nil {
+				return err
+			}
+
+			outlierKey = string(buf)
+			hasOutlierKey = true
+			if err = r.readStreamBytes("decode int64", s.scratch[:1], false); err != nil {
+				return err
+			}
+
+			valTag = s.scratch[0]
+		} else {
+			var keySize = int(keyLen)
+			if used+keySize+1 > len(slabBuf) {
+				flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+				used = 0
+				pending = 0
+			}
+
+			if valTag, err = r.readStreamBytesWithNextTag("decode string", slabBuf[used:used+keySize+1], keySize); err != nil {
+				return err
+			}
+
+			used += keySize
+		}
+
+		var value int64
+		if valTag <= 0x7f {
+			value = int64(valTag)
+		} else if valTag >= 0xe0 {
+			value = int64(int8(valTag))
+		} else if value, _, _, err = r.readCoalescedInt64(valTag, 0); err != nil {
+			return err
+		}
+
+		if int64(int(value)) != value {
+			return r.fail(ErrOverflow)
+		}
+
+		if hasOutlierKey {
+			if pending > 0 {
+				flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+				used = 0
+				pending = 0
+			}
+
+			dst[outlierKey] = int(value)
+			continue
+		}
+
+		keyEnds[pending] = uint16(used)
+		values[pending] = int(value)
+		pending++
+	}
+	if pending > 0 {
+		flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+	}
+
+	return nil
 }
 
 func (r *Reader) decodeMapStringIntBuffer(bb *bytes.Buffer, dst map[string]int, count uint32) (err error) {
@@ -4435,6 +4651,10 @@ func (r *Reader) decodeMapStringInt64(dst map[string]int64, count uint32) (handl
 	)
 
 	if bb, br, ok = r.batchSource(); !ok {
+		if r.canBatchGeneric() {
+			return true, r.decodeMapStringInt64Generic(dst, count)
+		}
+
 		return false, nil
 	}
 
@@ -4443,6 +4663,121 @@ func (r *Reader) decodeMapStringInt64(dst map[string]int64, count uint32) (handl
 	}
 
 	return true, r.decodeMapStringInt64Reader(br, dst, count)
+}
+
+func (r *Reader) decodeMapStringInt64Generic(dst map[string]int64, count uint32) (err error) {
+	var (
+		s          = r.state
+		maxPayload = s.limits.MaxPayloadBytes
+		slabBuf    = r.payloadBuffer(stringMapSlabSize)
+		keyEnds    [stringMapSlabBatch]uint16
+		values     [stringMapSlabBatch]int64
+		used       int
+		pending    int
+		nextTag    byte
+		hasTag     bool
+	)
+
+	for index := uint32(0); index < count; index++ {
+		if pending == len(keyEnds) {
+			flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+			used = 0
+			pending = 0
+		}
+
+		var (
+			keyTag        byte
+			valTag        byte
+			outlierKey    string
+			hasOutlierKey bool
+			keyLen        uint64
+		)
+
+		if hasTag {
+			keyTag = nextTag
+			hasTag = false
+		} else {
+			if err = r.readStreamBytes("decode string", s.scratch[:1], false); err != nil {
+				return err
+			}
+
+			keyTag = s.scratch[0]
+		}
+
+		if keyTag >= 0xa0 && keyTag <= 0xbf {
+			keyLen = uint64(keyTag & 0x1f)
+			if keyLen > maxPayload {
+				return r.fail(ErrLimitExceeded)
+			}
+		} else if keyLen, err = r.readStringHeaderGeneric(keyTag, maxPayload); err != nil {
+			return err
+		}
+
+		if keyLen > stringSlabMaxItem {
+			var buf = make([]byte, int(keyLen))
+			if err = r.readStreamBytes("decode string", buf, true); err != nil {
+				return err
+			}
+
+			outlierKey = string(buf)
+			hasOutlierKey = true
+			if err = r.readStreamBytes("decode int64", s.scratch[:1], false); err != nil {
+				return err
+			}
+
+			valTag = s.scratch[0]
+		} else {
+			var keySize = int(keyLen)
+			if used+keySize+1 > len(slabBuf) {
+				flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+				used = 0
+				pending = 0
+			}
+
+			if valTag, err = r.readStreamBytesWithNextTag("decode string", slabBuf[used:used+keySize+1], keySize); err != nil {
+				return err
+			}
+
+			used += keySize
+		}
+
+		var (
+			value int64
+			extra int
+		)
+
+		if index+1 < count {
+			extra = 1
+		}
+
+		if valTag <= 0x7f {
+			value = int64(valTag)
+		} else if valTag >= 0xe0 {
+			value = int64(int8(valTag))
+		} else if value, nextTag, hasTag, err = r.readCoalescedInt64(valTag, extra); err != nil {
+			return err
+		}
+
+		if hasOutlierKey {
+			if pending > 0 {
+				flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+				used = 0
+				pending = 0
+			}
+
+			dst[outlierKey] = value
+			continue
+		}
+
+		keyEnds[pending] = uint16(used)
+		values[pending] = value
+		pending++
+	}
+	if pending > 0 {
+		flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+	}
+
+	return nil
 }
 
 func (r *Reader) decodeMapStringInt64Buffer(bb *bytes.Buffer, dst map[string]int64, count uint32) (err error) {
@@ -4756,6 +5091,10 @@ func (r *Reader) decodeMapStringUint64(dst map[string]uint64, count uint32) (han
 	)
 
 	if bb, br, ok = r.batchSource(); !ok {
+		if r.canBatchGeneric() {
+			return true, r.decodeMapStringUint64Generic(dst, count)
+		}
+
 		return false, nil
 	}
 
@@ -4764,6 +5103,121 @@ func (r *Reader) decodeMapStringUint64(dst map[string]uint64, count uint32) (han
 	}
 
 	return true, r.decodeMapStringUint64Reader(br, dst, count)
+}
+
+func (r *Reader) decodeMapStringUint64Generic(dst map[string]uint64, count uint32) (err error) {
+	var (
+		s          = r.state
+		maxPayload = s.limits.MaxPayloadBytes
+		slabBuf    = r.payloadBuffer(stringMapSlabSize)
+		keyEnds    [stringMapSlabBatch]uint16
+		values     [stringMapSlabBatch]uint64
+		used       int
+		pending    int
+		nextTag    byte
+		hasTag     bool
+	)
+
+	for index := uint32(0); index < count; index++ {
+		if pending == len(keyEnds) {
+			flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+			used = 0
+			pending = 0
+		}
+
+		var (
+			keyTag        byte
+			valTag        byte
+			outlierKey    string
+			hasOutlierKey bool
+			keyLen        uint64
+		)
+
+		if hasTag {
+			keyTag = nextTag
+			hasTag = false
+		} else {
+			if err = r.readStreamBytes("decode string", s.scratch[:1], false); err != nil {
+				return err
+			}
+
+			keyTag = s.scratch[0]
+		}
+
+		if keyTag >= 0xa0 && keyTag <= 0xbf {
+			keyLen = uint64(keyTag & 0x1f)
+			if keyLen > maxPayload {
+				return r.fail(ErrLimitExceeded)
+			}
+		} else if keyLen, err = r.readStringHeaderGeneric(keyTag, maxPayload); err != nil {
+			return err
+		}
+
+		if keyLen > stringSlabMaxItem {
+			var buf = make([]byte, int(keyLen))
+			if err = r.readStreamBytes("decode string", buf, true); err != nil {
+				return err
+			}
+
+			outlierKey = string(buf)
+			hasOutlierKey = true
+			if err = r.readStreamBytes("decode uint64", s.scratch[:1], false); err != nil {
+				return err
+			}
+
+			valTag = s.scratch[0]
+		} else {
+			var keySize = int(keyLen)
+			if used+keySize+1 > len(slabBuf) {
+				flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+				used = 0
+				pending = 0
+			}
+
+			if valTag, err = r.readStreamBytesWithNextTag("decode string", slabBuf[used:used+keySize+1], keySize); err != nil {
+				return err
+			}
+
+			used += keySize
+		}
+
+		var (
+			value uint64
+			extra int
+		)
+
+		if index+1 < count {
+			extra = 1
+		}
+
+		if valTag <= 0x7f {
+			value = uint64(valTag)
+		} else if valTag >= 0xe0 {
+			return r.fail(ErrOverflow)
+		} else if value, nextTag, hasTag, err = r.readCoalescedUint64(valTag, extra); err != nil {
+			return err
+		}
+
+		if hasOutlierKey {
+			if pending > 0 {
+				flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+				used = 0
+				pending = 0
+			}
+
+			dst[outlierKey] = value
+			continue
+		}
+
+		keyEnds[pending] = uint16(used)
+		values[pending] = value
+		pending++
+	}
+	if pending > 0 {
+		flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+	}
+
+	return nil
 }
 
 func (r *Reader) decodeMapStringUint64Buffer(bb *bytes.Buffer, dst map[string]uint64, count uint32) (err error) {
@@ -5033,6 +5487,10 @@ func (r *Reader) decodeMapStringFloat64(dst map[string]float64, count uint32) (h
 	)
 
 	if bb, br, ok = r.batchSource(); !ok {
+		if r.canBatchGeneric() {
+			return true, r.decodeMapStringFloat64Generic(dst, count)
+		}
+
 		return false, nil
 	}
 
@@ -5041,6 +5499,146 @@ func (r *Reader) decodeMapStringFloat64(dst map[string]float64, count uint32) (h
 	}
 
 	return true, r.decodeMapStringFloat64Reader(br, dst, count)
+}
+
+func (r *Reader) decodeMapStringFloat64Generic(dst map[string]float64, count uint32) (err error) {
+	var (
+		s          = r.state
+		maxPayload = s.limits.MaxPayloadBytes
+		slabBuf    = r.payloadBuffer(stringMapSlabSize)
+		keyEnds    [stringMapSlabBatch]uint16
+		values     [stringMapSlabBatch]float64
+		used       int
+		pending    int
+		nextTag    byte
+		hasTag     bool
+	)
+
+	for index := uint32(0); index < count; index++ {
+		if pending == len(keyEnds) {
+			flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+			used = 0
+			pending = 0
+		}
+
+		var (
+			keyTag        byte
+			valTag        byte
+			outlierKey    string
+			hasOutlierKey bool
+			keyLen        uint64
+		)
+
+		if hasTag {
+			keyTag = nextTag
+			hasTag = false
+		} else {
+			if err = r.readStreamBytes("decode string", s.scratch[:1], false); err != nil {
+				return err
+			}
+
+			keyTag = s.scratch[0]
+		}
+
+		if keyTag >= 0xa0 && keyTag <= 0xbf {
+			keyLen = uint64(keyTag & 0x1f)
+			if keyLen > maxPayload {
+				return r.fail(ErrLimitExceeded)
+			}
+		} else if keyLen, err = r.readStringHeaderGeneric(keyTag, maxPayload); err != nil {
+			return err
+		}
+
+		if keyLen > stringSlabMaxItem {
+			var buf = make([]byte, int(keyLen))
+			if err = r.readStreamBytes("decode string", buf, true); err != nil {
+				return err
+			}
+
+			outlierKey = string(buf)
+			hasOutlierKey = true
+			if err = r.readStreamBytes("decode float64", s.scratch[:1], false); err != nil {
+				return err
+			}
+
+			valTag = s.scratch[0]
+		} else {
+			var keySize = int(keyLen)
+			if used+keySize+1 > len(slabBuf) {
+				flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+				used = 0
+				pending = 0
+			}
+
+			if valTag, err = r.readStreamBytesWithNextTag("decode string", slabBuf[used:used+keySize+1], keySize); err != nil {
+				return err
+			}
+
+			used += keySize
+		}
+
+		var (
+			value float64
+			extra int
+		)
+
+		if index+1 < count {
+			extra = 1
+		}
+
+		switch valTag {
+		case 0xcb:
+			if extra == 1 {
+				if nextTag, err = r.readStreamBytesWithNextTag("decode float64", s.scratch[:9], 8); err != nil {
+					return err
+				}
+
+				hasTag = true
+			} else if err = r.readStreamBytes("decode float64", s.scratch[:8], true); err != nil {
+				return err
+			}
+
+			value = math.Float64frombits(binary.BigEndian.Uint64(s.scratch[:8]))
+		case 0xca:
+			if extra == 1 {
+				if nextTag, err = r.readStreamBytesWithNextTag("decode float64", s.scratch[:5], 4); err != nil {
+					return err
+				}
+
+				hasTag = true
+			} else if err = r.readStreamBytes("decode float64", s.scratch[:4], true); err != nil {
+				return err
+			}
+
+			value = float64(math.Float32frombits(binary.BigEndian.Uint32(s.scratch[:4])))
+		default:
+			s.tag = valTag
+			s.hasTag = true
+			if value, err = r.DecodeFloat64(); err != nil {
+				return err
+			}
+		}
+
+		if hasOutlierKey {
+			if pending > 0 {
+				flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+				used = 0
+				pending = 0
+			}
+
+			dst[outlierKey] = value
+			continue
+		}
+
+		keyEnds[pending] = uint16(used)
+		values[pending] = value
+		pending++
+	}
+	if pending > 0 {
+		flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+	}
+
+	return nil
 }
 
 func (r *Reader) decodeMapStringFloat64Buffer(bb *bytes.Buffer, dst map[string]float64, count uint32) (err error) {
@@ -5240,6 +5838,10 @@ func (r *Reader) decodeMapStringBool(dst map[string]bool, count uint32) (handled
 	)
 
 	if bb, br, ok = r.batchSource(); !ok {
+		if r.canBatchGeneric() {
+			return true, r.decodeMapStringBoolGeneric(dst, count)
+		}
+
 		return false, nil
 	}
 
@@ -5248,6 +5850,107 @@ func (r *Reader) decodeMapStringBool(dst map[string]bool, count uint32) (handled
 	}
 
 	return true, r.decodeMapStringBoolReader(br, dst, count)
+}
+
+func (r *Reader) decodeMapStringBoolGeneric(dst map[string]bool, count uint32) (err error) {
+	var (
+		s          = r.state
+		maxPayload = s.limits.MaxPayloadBytes
+		slabBuf    = r.payloadBuffer(stringMapSlabSize)
+		keyEnds    [stringMapSlabBatch]uint16
+		values     [stringMapSlabBatch]bool
+		used       int
+		pending    int
+	)
+
+	for index := uint32(0); index < count; index++ {
+		if pending == len(keyEnds) {
+			flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+			used = 0
+			pending = 0
+		}
+
+		var (
+			keyTag        byte
+			valTag        byte
+			outlierKey    string
+			hasOutlierKey bool
+			keyLen        uint64
+		)
+
+		if err = r.readStreamBytes("decode string", s.scratch[:1], false); err != nil {
+			return err
+		}
+
+		keyTag = s.scratch[0]
+		if keyTag >= 0xa0 && keyTag <= 0xbf {
+			keyLen = uint64(keyTag & 0x1f)
+			if keyLen > maxPayload {
+				return r.fail(ErrLimitExceeded)
+			}
+		} else if keyLen, err = r.readStringHeaderGeneric(keyTag, maxPayload); err != nil {
+			return err
+		}
+
+		if keyLen > stringSlabMaxItem {
+			var buf = make([]byte, int(keyLen))
+			if err = r.readStreamBytes("decode string", buf, true); err != nil {
+				return err
+			}
+
+			outlierKey = string(buf)
+			hasOutlierKey = true
+			if err = r.readStreamBytes("decode bool", s.scratch[:1], false); err != nil {
+				return err
+			}
+
+			valTag = s.scratch[0]
+		} else {
+			var keySize = int(keyLen)
+			if used+keySize+1 > len(slabBuf) {
+				flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+				used = 0
+				pending = 0
+			}
+
+			if valTag, err = r.readStreamBytesWithNextTag("decode string", slabBuf[used:used+keySize+1], keySize); err != nil {
+				return err
+			}
+
+			used += keySize
+		}
+
+		var value bool
+		if valTag == 0xc2 || valTag == 0xc3 {
+			value = valTag == 0xc3
+		} else {
+			s.tag = valTag
+			s.hasTag = true
+			if value, err = r.DecodeBool(); err != nil {
+				return err
+			}
+		}
+
+		if hasOutlierKey {
+			if pending > 0 {
+				flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+				used = 0
+				pending = 0
+			}
+
+			dst[outlierKey] = value
+			continue
+		}
+
+		keyEnds[pending] = uint16(used)
+		values[pending] = value
+		pending++
+	}
+	if pending > 0 {
+		flushStringMapSlab(dst, slabBuf[:used], keyEnds[:pending], values[:pending], pending)
+	}
+
+	return nil
 }
 
 func (r *Reader) decodeMapStringBoolBuffer(bb *bytes.Buffer, dst map[string]bool, count uint32) (err error) {
@@ -5447,6 +6150,10 @@ func (r *Reader) decodeMapStringString(dst map[string]string, count uint32) (han
 	)
 
 	if bb, br, ok = r.batchSource(); !ok {
+		if r.canBatchGeneric() {
+			return true, r.decodeMapStringStringGeneric(dst, count)
+		}
+
 		return false, nil
 	}
 
@@ -5455,6 +6162,175 @@ func (r *Reader) decodeMapStringString(dst map[string]string, count uint32) (han
 	}
 
 	return true, r.decodeMapStringStringReader(br, dst, count)
+}
+
+func (r *Reader) decodeMapStringStringGeneric(dst map[string]string, count uint32) (err error) {
+	var (
+		s          = r.state
+		maxPayload = s.limits.MaxPayloadBytes
+		slabBuf    = r.payloadBuffer(stringMapSlabSize)
+		keyEnds    [stringMapSlabBatch]uint16
+		valEnds    [stringMapSlabBatch]uint16
+		used       int
+		pending    int
+		nextTag    byte
+		hasTag     bool
+	)
+
+	for index := uint32(0); index < count; index++ {
+		if pending == len(keyEnds) {
+			flushStringMapStringSlab(dst, slabBuf[:used], keyEnds[:pending], valEnds[:pending], pending)
+			used = 0
+			pending = 0
+		}
+
+		var (
+			keyTag        byte
+			valTag        byte
+			outlierKey    string
+			hasOutlierKey bool
+			keyStart      int
+			keyEnd        int
+			keyLen        uint64
+		)
+
+		if hasTag {
+			keyTag = nextTag
+			hasTag = false
+		} else {
+			if err = r.readStreamBytes("decode string", s.scratch[:1], false); err != nil {
+				return err
+			}
+
+			keyTag = s.scratch[0]
+		}
+
+		if keyTag >= 0xa0 && keyTag <= 0xbf {
+			keyLen = uint64(keyTag & 0x1f)
+			if keyLen > maxPayload {
+				return r.fail(ErrLimitExceeded)
+			}
+		} else if keyLen, err = r.readStringHeaderGeneric(keyTag, maxPayload); err != nil {
+			return err
+		}
+
+		if keyLen > stringSlabMaxItem {
+			var buf = make([]byte, int(keyLen))
+			if err = r.readStreamBytes("decode string", buf, true); err != nil {
+				return err
+			}
+
+			outlierKey = string(buf)
+			hasOutlierKey = true
+		} else {
+			var keySize = int(keyLen)
+			if used+keySize+1 > len(slabBuf) {
+				flushStringMapStringSlab(dst, slabBuf[:used], keyEnds[:pending], valEnds[:pending], pending)
+				used = 0
+				pending = 0
+			}
+
+			keyStart = used
+			if valTag, err = r.readStreamBytesWithNextTag("decode string", slabBuf[used:used+keySize+1], keySize); err != nil {
+				return err
+			}
+
+			used += keySize
+			keyEnd = used
+		}
+
+		if hasOutlierKey {
+			if pending > 0 {
+				flushStringMapStringSlab(dst, slabBuf[:used], keyEnds[:pending], valEnds[:pending], pending)
+				used = 0
+				pending = 0
+			}
+
+			var val string
+			if val, err = r.DecodeString(); err != nil {
+				return err
+			}
+
+			dst[outlierKey] = val
+			continue
+		}
+
+		var valLen uint64
+		if valTag >= 0xa0 && valTag <= 0xbf {
+			valLen = uint64(valTag & 0x1f)
+			if valLen > maxPayload {
+				return r.fail(ErrLimitExceeded)
+			}
+		} else if valLen, err = r.readStringHeaderGeneric(valTag, maxPayload); err != nil {
+			return err
+		}
+
+		if valLen == 0 {
+			keyEnds[pending] = uint16(keyEnd)
+			valEnds[pending] = uint16(used)
+			pending++
+			continue
+		}
+
+		if valLen > stringSlabMaxItem {
+			var valBuf = make([]byte, int(valLen))
+			if err = r.readStreamBytes("decode string", valBuf, true); err != nil {
+				return err
+			}
+
+			var key = flushStringMapStringSlabWithKey(dst, slabBuf[:keyEnd], keyEnds[:pending], valEnds[:pending], pending, keyStart)
+			used = 0
+			pending = 0
+			dst[key] = string(valBuf)
+			continue
+		}
+
+		var (
+			valSize = int(valLen)
+			extra   int
+		)
+
+		if index+1 < count {
+			extra = 1
+		}
+
+		if used+valSize+extra > len(slabBuf) {
+			flushStringMapStringSlab(dst, slabBuf[:keyStart], keyEnds[:pending], valEnds[:pending], pending)
+			var keySize = keyEnd - keyStart
+			if keySize > 0 {
+				copy(slabBuf[:keySize], slabBuf[keyStart:keyEnd])
+			}
+
+			keyStart = 0
+			keyEnd = keySize
+			used = keySize
+			pending = 0
+			if used+valSize+extra > len(slabBuf) {
+				extra = 0
+			}
+		}
+
+		if extra == 1 {
+			if nextTag, err = r.readStreamBytesWithNextTag("decode string", slabBuf[used:used+valSize+1], valSize); err != nil {
+				return err
+			}
+
+			hasTag = true
+		} else if err = r.readStreamBytes("decode string", slabBuf[used:used+valSize], true); err != nil {
+			return err
+		}
+
+		used += valSize
+
+		keyEnds[pending] = uint16(keyEnd)
+		valEnds[pending] = uint16(used)
+		pending++
+	}
+	if pending > 0 {
+		flushStringMapStringSlab(dst, slabBuf[:used], keyEnds[:pending], valEnds[:pending], pending)
+	}
+
+	return nil
 }
 
 func (r *Reader) decodeMapStringStringBuffer(bb *bytes.Buffer, dst map[string]string, count uint32) (err error) {

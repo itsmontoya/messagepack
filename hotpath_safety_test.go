@@ -6304,6 +6304,88 @@ func TestStreamingReaderNoOverRead(t *testing.T) {
 				return reflect.DeepEqual(*got.(*map[string]string), want.(map[string]string))
 			},
 		},
+		{
+			name:   "map[string]int",
+			frame1: map[string]int{"a": -100, "b": 42, "c": 100000},
+			frame2: map[string]int{"d": 7, "e": -9},
+			newTarget: func() any {
+				return new(map[string]int)
+			},
+			equal: func(got any, want any) bool {
+				return reflect.DeepEqual(*got.(*map[string]int), want.(map[string]int))
+			},
+		},
+		{
+			name:   "map[string]uint64",
+			frame1: map[string]uint64{"u1": 1, "u2": 200, "u3": 1 << 40},
+			frame2: map[string]uint64{"u4": 40000, "u5": 0},
+			newTarget: func() any {
+				return new(map[string]uint64)
+			},
+			equal: func(got any, want any) bool {
+				return reflect.DeepEqual(*got.(*map[string]uint64), want.(map[string]uint64))
+			},
+		},
+		{
+			name:   "map[string]float64",
+			frame1: map[string]float64{"f1": 1.5, "f2": -2.25},
+			frame2: map[string]float64{"f3": 0.125, "f4": 3.5},
+			newTarget: func() any {
+				return new(map[string]float64)
+			},
+			equal: func(got any, want any) bool {
+				return reflect.DeepEqual(*got.(*map[string]float64), want.(map[string]float64))
+			},
+		},
+		{
+			name:   "map[string]bool",
+			frame1: map[string]bool{"t": true, "f": false},
+			frame2: map[string]bool{"x": false, "y": true},
+			newTarget: func() any {
+				return new(map[string]bool)
+			},
+			equal: func(got any, want any) bool {
+				return reflect.DeepEqual(*got.(*map[string]bool), want.(map[string]bool))
+			},
+		},
+		{
+			name: "map[string]any-nested",
+			frame1: map[string]any{
+				"s":      "hello",
+				"empty":  "",
+				"i":      int64(-100000),
+				"u":      uint64(200),
+				"f":      float64(3.25),
+				"b":      true,
+				"n":      nil,
+				"nested": map[string]any{"a": "b", "c": uint64(3)},
+				"list":   []any{uint64(1), "two"},
+				"after":  "tail",
+			},
+			frame2: map[string]any{"k": "v", "ok": false},
+			newTarget: func() any {
+				return new(map[string]any)
+			},
+			equal: func(got any, want any) bool {
+				if reflect.DeepEqual(*got.(*map[string]any), want.(map[string]any)) {
+					return true
+				}
+
+				var expected = map[string]any{
+					"s":      "hello",
+					"empty":  "",
+					"i":      int64(-100000),
+					"u":      uint64(200),
+					"f":      float64(3.25),
+					"b":      true,
+					"n":      nil,
+					"nested": map[any]any{"a": "b", "c": uint64(3)},
+					"list":   []any{uint64(1), "two"},
+					"after":  "tail",
+				}
+				return reflect.DeepEqual(*got.(*map[string]any), expected)
+			},
+		},
 	}
 
 	for _, maxRead := range []int{0, 1} {

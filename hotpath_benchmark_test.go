@@ -556,9 +556,11 @@ func BenchmarkHotPathStreamingIO(b *testing.B) {
 	}
 
 	var (
-		structDomain = newHotPathDomainRecord()
-		str8_128     = strings.Repeat("s", 128)
-		bin16_4KiB   = bytes.Repeat([]byte{0xa5}, 4096)
+		structDomain   = newHotPathDomainRecord()
+		mapStringInt64 = newHotPathMapStringInt64(16)
+		mapStringAny   = newHotPathMapStringAny()
+		str8_128       = strings.Repeat("s", 128)
+		bin16_4KiB     = bytes.Repeat([]byte{0xa5}, 4096)
 	)
 
 	tests := []testcase{
@@ -574,6 +576,36 @@ func BenchmarkHotPathStreamingIO(b *testing.B) {
 				decoder := NewDecoder(src)
 				return func() (err error) {
 					return decoder.Decode(&hotPathStructDomainSink)
+				}
+			},
+		},
+		{
+			name: "MapStringInt64",
+			newEncode: func(dst io.Writer) func() (err error) {
+				encoder := NewEncoder(dst)
+				return func() (err error) {
+					return encoder.Encode(&mapStringInt64)
+				}
+			},
+			newDecode: func(src io.Reader) func() (err error) {
+				decoder := NewDecoder(src)
+				return func() (err error) {
+					return decoder.Decode(&hotPathMapStringInt64Sink)
+				}
+			},
+		},
+		{
+			name: "MapStringAny",
+			newEncode: func(dst io.Writer) func() (err error) {
+				encoder := NewEncoder(dst)
+				return func() (err error) {
+					return encoder.Encode(&mapStringAny)
+				}
+			},
+			newDecode: func(src io.Reader) func() (err error) {
+				decoder := NewDecoder(src)
+				return func() (err error) {
+					return decoder.Decode(&hotPathMapStringAnySink)
 				}
 			},
 		},
