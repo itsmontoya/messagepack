@@ -3077,7 +3077,7 @@ func (r *Reader) readCoalescedInt64(tag byte, extra int) (value int64, nextTag b
 
 		return int64(binary.BigEndian.Uint32(s.scratch[:4])), nextTag, hasTag, nil
 	case 0xcf:
-		if err = r.readStreamBytes("decode int64", s.scratch[:8+extra], true); err != nil {
+		if err = r.readStreamBytes("decode int64", s.scratch[:8], true); err != nil {
 			return 0, 0, false, err
 		}
 
@@ -3086,12 +3086,7 @@ func (r *Reader) readCoalescedInt64(tag byte, extra int) (value int64, nextTag b
 			return 0, 0, false, r.fail(ErrOverflow)
 		}
 
-		if extra == 1 {
-			nextTag = s.scratch[8]
-			hasTag = true
-		}
-
-		return int64(unsigned), nextTag, hasTag, nil
+		return int64(unsigned), 0, false, nil
 	case 0xd0:
 		if err = r.readStreamBytes("decode int64", s.scratch[:1+extra], true); err != nil {
 			return 0, 0, false, err

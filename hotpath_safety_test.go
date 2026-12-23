@@ -6859,3 +6859,333 @@ func TestTier4ExtraAdversarialCases(t *testing.T) {
 		})
 	})
 }
+
+type v060ReentryHook struct {
+	mode  string
+	seen  bool
+	value int64
+}
+
+func (h *v060ReentryHook) DecodeMessagePack(r Reader) (err error) {
+	if h.value, err = r.DecodeInt64(); err != nil {
+		return err
+	}
+
+	h.seen = true
+	switch h.mode {
+	case "reset-buffer":
+		r.Reset(bytes.NewBuffer([]byte{0xa1, 'B', 0x09}))
+	case "limit-small":
+		err = r.SetLimits(ReaderLimits{MaxPayloadBytes: 2})
+	}
+
+	return err
+}
+
+func TestV060StructAndStreamDecodeSafety(t *testing.T) {
+	type keyStruct struct {
+		ID   int64
+		Name string
+		Code string
+		OK   bool
+	}
+
+	t.Run("non-minimal str8/str16/str32 struct keys", func(t *testing.T) {
+		var wire = []byte{
+			0x84,
+			0xd9, 0x02, 'I', 'D', 0x2a,
+			0xda, 0x00, 0x04, 'N', 'a', 'm', 'e', 0xa5, 'a', 'l', 'p', 'h', 'a',
+			0xdb, 0x00, 0x00, 0x00, 0x04, 'C', 'o', 'd', 'e', 0xd9, 0x03, 'U', 'S', '1',
+			0xd9, 0x02, 'O', 'K', 0xc3,
+		}
+		var want = keyStruct{ID: 42, Name: "alpha", Code: "US1", OK: true}
+		var sources = []struct {
+			name string
+			src  func() io.Reader
+		}{
+			{name: "bytesBuffer", src: func() io.Reader { return bytes.NewBuffer(wire) }},
+			{name: "bytesReader", src: func() io.Reader { return bytes.NewReader(wire) }},
+			{name: "generic", src: func() io.Reader { return &decoderTestReader{data: wire} }},
+			{name: "generic1Byte", src: func() io.Reader { return &decoderTestReader{data: wire, maxRead: 1} }},
+		}
+
+		for _, tt := range sources {
+			t.Run(tt.name, func(t *testing.T) {
+				var (
+					got keyStruct
+					err error
+				)
+
+				if err = NewDecoder(tt.src()).Decode(&got); err != nil {
+					t.Fatalf("Decode = %v", err)
+				}
+
+				if got != want {
+					t.Fatalf("got %+v, want %+v", got, want)
+				}
+			})
+		}
+	})
+
+	t.Run("sub-8-byte trailing struct fields and truncated EOF", func(t *testing.T) {
+		type tinyStruct struct {
+			OK bool
+		}
+
+		var (
+			validTiny = []byte{0x81, 0xa2, 'O', 'K', 0xc3}
+			truncTiny = []byte{0x81, 0xa2, 'O', 'K'}
+			validTail = []byte{0x82, 0xa2, 'I', 'D', 0x07, 0xa2, 'O', 'K', 0xc3}
+			truncTail = []byte{0x82, 0xa2, 'I', 'D', 0x07, 0xa2, 'O', 'K'}
+		)
+
+		for _, kind := range []string{"bytesBuffer", "bytesReader", "generic"} {
+			t.Run(kind, func(t *testing.T) {
+				var makeReader = func(data []byte) io.Reader {
+					switch kind {
+					case "bytesBuffer":
+						return bytes.NewBuffer(data)
+					case "bytesReader":
+						return bytes.NewReader(data)
+					default:
+						return &decoderTestReader{data: data}
+					}
+				}
+
+				var (
+					tiny tinyStruct
+					full keyStruct
+					err  error
+				)
+
+				if err = NewDecoder(makeReader(validTiny)).Decode(&tiny); err != nil || !tiny.OK {
+					t.Fatalf("validTiny = %+v, err = %v", tiny, err)
+				}
+
+				if err = NewDecoder(makeReader(truncTiny)).Decode(&tiny); !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Fatalf("truncTiny err = %v, want io.ErrUnexpectedEOF", err)
+				}
+
+				if err = NewDecoder(makeReader(validTail)).Decode(&full); err != nil || full.ID != 7 || !full.OK {
+					t.Fatalf("validTail = %+v, err = %v", full, err)
+				}
+
+				if err = NewDecoder(makeReader(truncTail)).Decode(&full); !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Fatalf("truncTail err = %v, want io.ErrUnexpectedEOF", err)
+				}
+			})
+		}
+	})
+
+	t.Run("prefix8 respects MaxPayloadBytes smaller than key length", func(t *testing.T) {
+		var wire bytes.Buffer
+		if err := NewEncoder(&wire).Encode(keyStruct{ID: 1, Name: "ok", Code: "ok", OK: true}); err != nil {
+			t.Fatalf("Encode = %v", err)
+		}
+
+		for _, kind := range []string{"bytesBuffer", "bytesReader", "generic"} {
+			t.Run(kind, func(t *testing.T) {
+				var src io.Reader
+				switch kind {
+				case "bytesBuffer":
+					src = bytes.NewBuffer(wire.Bytes())
+				case "bytesReader":
+					src = bytes.NewReader(wire.Bytes())
+				default:
+					src = &decoderTestReader{data: wire.Bytes()}
+				}
+
+				var (
+					dec = NewDecoder(src)
+					dst keyStruct
+					err error
+				)
+
+				if err = dec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 2}); err != nil {
+					t.Fatalf("SetLimits = %v", err)
+				}
+
+				if err = dec.Decode(&dst); !errors.Is(err, ErrLimitExceeded) {
+					t.Fatalf("Decode err = %v, want ErrLimitExceeded", err)
+				}
+			})
+		}
+	})
+
+	t.Run("streaming nested struct with empty and outlier strings has zero over-read and reduced allocs", func(t *testing.T) {
+		type meta struct {
+			Source  string
+			Version int32
+			Retry   bool
+		}
+
+		type domain struct {
+			ID       uint64
+			UserID   int64
+			Amount   float64
+			Verified bool
+			Region   string
+			Tags     []string
+			Meta     meta
+		}
+
+		var (
+			outlier = strings.Repeat("z", stringSlabMaxItem+17)
+			frame1  = domain{
+				ID:       1048576991234,
+				UserID:   -900123456,
+				Amount:   149.95,
+				Verified: true,
+				Region:   "us-east-1",
+				Tags:     []string{"priority", "", "express", "insured", "verified-buyer", "promo-2026"},
+				Meta: meta{
+					Source:  "checkout-service",
+					Version: 42,
+					Retry:   false,
+				},
+			}
+			frame1Outlier = domain{
+				ID:       2,
+				Region:   "eu-west-1",
+				Tags:     []string{"", outlier, "tail"},
+				Meta:     meta{Source: "worker", Version: 7, Retry: true},
+				Verified: false,
+			}
+			buf1 bytes.Buffer
+			buf2 bytes.Buffer
+			err  error
+		)
+
+		if err = NewEncoder(&buf1).Encode(&frame1); err != nil {
+			t.Fatalf("Encode frame1 = %v", err)
+		}
+
+		if err = NewEncoder(&buf2).Encode(&frame1Outlier); err != nil {
+			t.Fatalf("Encode frame2 = %v", err)
+		}
+
+		var (
+			combined = append(append([]byte(nil), buf1.Bytes()...), buf2.Bytes()...)
+			src      = &decoderTestReader{data: combined}
+			dec      = NewDecoder(src)
+			got1     domain
+			got2     domain
+		)
+
+		if err = dec.Decode(&got1); err != nil {
+			t.Fatalf("Decode frame1 = %v", err)
+		}
+
+		if src.position != buf1.Len() {
+			t.Fatalf("over-read after frame1: position=%d, want %d", src.position, buf1.Len())
+		}
+
+		if !reflect.DeepEqual(got1, frame1) {
+			t.Fatalf("frame1 mismatch: got %+v, want %+v", got1, frame1)
+		}
+
+		if err = dec.Decode(&got2); err != nil {
+			t.Fatalf("Decode frame2 = %v", err)
+		}
+
+		if src.position != len(combined) {
+			t.Fatalf("position after frame2 = %d, want %d", src.position, len(combined))
+		}
+
+		if !reflect.DeepEqual(got2, frame1Outlier) {
+			t.Fatalf("frame2 mismatch: got %+v, want %+v", got2, frame1Outlier)
+		}
+
+		var (
+			stream = &decoderTestReader{data: buf1.Bytes()}
+			warmed = NewDecoder(stream)
+			dst    domain
+		)
+
+		if err = warmed.Decode(&dst); err != nil {
+			t.Fatalf("warmup Decode = %v", err)
+		}
+
+		var allocs = testing.AllocsPerRun(100, func() {
+			stream.position = 0
+			if err = warmed.Decode(&dst); err != nil {
+				t.Fatalf("Decode = %v", err)
+			}
+		})
+
+		if allocs != 3 {
+			t.Fatalf("warmed streaming domain Decode allocs = %.0f, want 3", allocs)
+		}
+	})
+
+	t.Run("streaming struct revalidates reader after Decodee Reset and SetLimits", func(t *testing.T) {
+		type holder struct {
+			A v060ReentryHook
+			B int64
+		}
+
+		var (
+			wire = []byte{0x82, 0xa1, 'A', 0x05, 0xa1, 'B', 0x03}
+			dst  = holder{A: v060ReentryHook{mode: "reset-buffer"}}
+			err  error
+		)
+
+		if err = NewDecoder(&decoderTestReader{data: wire}).Decode(&dst); err != nil {
+			t.Fatalf("reset-buffer Decode = %v", err)
+		}
+
+		if !dst.A.seen || dst.A.value != 5 || dst.B != 9 {
+			t.Fatalf("reset-buffer got %+v, want A={seen:true value:5} B=9", dst)
+		}
+
+		var wireLimit = []byte{0x82, 0xa1, 'A', 0x04, 0xa4, 'N', 'a', 'm', 'e', 0x01}
+		type limitHolder struct {
+			A    v060ReentryHook
+			Name int64
+		}
+
+		var dstLimit = limitHolder{A: v060ReentryHook{mode: "limit-small"}}
+		if err = NewDecoder(&decoderTestReader{data: wireLimit}).Decode(&dstLimit); !errors.Is(err, ErrLimitExceeded) {
+			t.Fatalf("limit-small Decode err = %v, want ErrLimitExceeded", err)
+		}
+	})
+
+	t.Run("field-0 keyPrefix8 excludes map header and preserves overflow precedence", func(t *testing.T) {
+		type overflowStruct struct {
+			ID int64
+		}
+
+		var (
+			mapHeaderKey  = []byte{0x81, 0x81, 0xa2, 'I', 'D', '0', '0', '0', '0'}
+			truncOverflow = []byte{0x8b, 0xa2, 'I', 'D', 0xcf, 0x9a, '0', '0', '0', '0', '0', '0', '0'}
+		)
+
+		for _, kind := range []string{"bytesBuffer", "bytesReader", "generic"} {
+			t.Run(kind, func(t *testing.T) {
+				var makeReader = func(data []byte) io.Reader {
+					switch kind {
+					case "bytesBuffer":
+						return bytes.NewBuffer(data)
+					case "bytesReader":
+						return bytes.NewReader(data)
+					default:
+						return &decoderTestReader{data: data, maxRead: 1}
+					}
+				}
+
+				var (
+					dst overflowStruct
+					err error
+				)
+
+				if err = NewDecoder(makeReader(mapHeaderKey)).Decode(&dst); !errors.Is(err, ErrTypeMismatch) {
+					t.Fatalf("mapHeaderKey err = %v, want ErrTypeMismatch", err)
+				}
+
+				if err = NewDecoder(makeReader(truncOverflow)).Decode(&dst); !errors.Is(err, ErrOverflow) {
+					t.Fatalf("truncOverflow err = %v, want ErrOverflow", err)
+				}
+			})
+		}
+	})
+}

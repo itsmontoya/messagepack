@@ -4348,7 +4348,7 @@ func (d *reflectedDecoder) decodeStructGeneric(value reflect.Value, fields []ref
 					decoded = uint64(valTag)
 				} else if valTag >= 0xe0 {
 					return 0, false, d.reader.fail(ErrOverflow)
-				} else if decoded, nextTag, hasTag, err = d.reader.readCoalescedUint64(valTag, extra); err != nil {
+				} else if decoded, nextTag, hasTag, err = d.reader.readCoalescedUint64(valTag, 0); err != nil {
 					return 0, false, err
 				}
 
@@ -4365,7 +4365,7 @@ func (d *reflectedDecoder) decodeStructGeneric(value reflect.Value, fields []ref
 					decoded = int64(valTag)
 				} else if valTag >= 0xe0 {
 					decoded = int64(int8(valTag))
-				} else if decoded, nextTag, hasTag, err = d.reader.readCoalescedInt64(valTag, extra); err != nil {
+				} else if decoded, nextTag, hasTag, err = d.reader.readCoalescedInt64(valTag, 0); err != nil {
 					return 0, false, err
 				}
 
@@ -4801,9 +4801,9 @@ func (d *reflectedDecoder) decodeStructBufferCursor(value reflect.Value, fields 
 		var field *reflectionField
 		if checkPrefix8 && int(index) < len(fields) {
 			var candidate = &fields[index]
-			if candidate.prefixMask != 0 && len(raw)-pos >= 8 && (binary.LittleEndian.Uint64(raw[pos:])&candidate.prefixMask) == candidate.prefix8 {
+			if candidate.keyMask != 0 && len(raw)-pos >= 8 && (binary.LittleEndian.Uint64(raw[pos:])&candidate.keyMask) == candidate.keyPrefix8 {
 				field = candidate
-				pos += int(candidate.prefixLen)
+				pos += int(candidate.keyLen)
 			}
 		}
 
@@ -5280,9 +5280,9 @@ func (d *reflectedDecoder) decodeStructReaderCursor(value reflect.Value, fields 
 		var field *reflectionField
 		if checkPrefix8 && int(index) < len(fields) {
 			var candidate = &fields[index]
-			if candidate.prefixMask != 0 && n-pos >= 8 && (binary.LittleEndian.Uint64(buf[pos:n])&candidate.prefixMask) == candidate.prefix8 {
+			if candidate.keyMask != 0 && n-pos >= 8 && (binary.LittleEndian.Uint64(buf[pos:n])&candidate.keyMask) == candidate.keyPrefix8 {
 				field = candidate
-				pos += int(candidate.prefixLen)
+				pos += int(candidate.keyLen)
 			}
 		}
 

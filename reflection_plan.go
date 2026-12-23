@@ -218,6 +218,7 @@ func (p *reflectionPlan) initializePrefixes() {
 	)
 
 	for index := range p.fields {
+		var keyStart = prefix.Len()
 		if p.encodeErr = writer.EncodeString(p.fields[index].name); p.encodeErr != nil {
 			return
 		}
@@ -228,9 +229,16 @@ func (p *reflectionPlan) initializePrefixes() {
 			var raw [8]byte
 			copy(raw[:], encoded)
 			p.fields[index].prefix8 = binary.LittleEndian.Uint64(raw[:])
-			if len(encoded) > 0 {
-				p.fields[index].prefixMask = ^uint64(0) >> ((8 - len(encoded)) * 8)
-				p.fields[index].prefixLen = uint8(len(encoded))
+		}
+
+		var keyEncoded = encoded[keyStart:]
+		if len(keyEncoded) <= 8 {
+			var raw [8]byte
+			copy(raw[:], keyEncoded)
+			p.fields[index].keyPrefix8 = binary.LittleEndian.Uint64(raw[:])
+			if len(keyEncoded) > 0 {
+				p.fields[index].keyMask = ^uint64(0) >> ((8 - len(keyEncoded)) * 8)
+				p.fields[index].keyLen = uint8(len(keyEncoded))
 			}
 		}
 
