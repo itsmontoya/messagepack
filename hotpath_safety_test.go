@@ -749,10 +749,10 @@ func TestBatchConcreteSliceEncodeParity(t *testing.T) {
 
 	t.Run("pointer slice depth parity inside []any", func(t *testing.T) {
 		var (
-			nonEmpty = []int64{1}
-			empty    = []int64{}
-			nilPtr   *[]int64
-			cases    = []struct {
+			nonEmpty    = []int64{1}
+			empty       = []int64{}
+			nilPtr      *[]int64
+			parityCases = []struct {
 				name    string
 				fast    any
 				generic any
@@ -788,7 +788,7 @@ func TestBatchConcreteSliceEncodeParity(t *testing.T) {
 			}
 		)
 
-		for _, tt := range cases {
+		for _, tt := range parityCases {
 			t.Run(tt.name, func(t *testing.T) {
 				var (
 					fastBuf    bytes.Buffer
@@ -2987,15 +2987,15 @@ func TestCloseBufferReleaseAndResetReuse(t *testing.T) {
 				var (
 					dec     = NewDecoder(src.build())
 					stashed Reader
-					capture = &decoderTestDecodee{decode: func(r Reader) (err error) {
+					capture = &decoderTestDecodee{decode: func(r Reader) (decodeErr error) {
 						stashed = r
 						var text string
-						text, err = r.DecodeString()
-						if err == nil && text != exact32KiB {
+						text, decodeErr = r.DecodeString()
+						if decodeErr == nil && text != exact32KiB {
 							return ErrInvalidFormat
 						}
 
-						return err
+						return decodeErr
 					}}
 					record payloadRecord
 				)
@@ -6029,7 +6029,7 @@ func TestHotPathStreamingEncoderCoalescing(t *testing.T) {
 				wantBuf  bytes.Buffer
 			)
 
-			value.Mid = &encoderTestEncodee{encode: func(w Writer) (err error) { return w.EncodeUint64(2) }}
+			value.Mid = &encoderTestEncodee{encode: func(w Writer) (decodeErr error) { return w.EncodeUint64(2) }}
 			if err = NewEncoder(&wantBuf).Encode(&value); err != nil {
 				t.Fatalf("reference Encode = %v", err)
 			}

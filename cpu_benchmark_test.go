@@ -40,12 +40,12 @@ func BenchmarkCPUTraversal(b *testing.B) {
 							sink    streamBenchmarkWriter
 							encoder = NewEncoder(&sink)
 							writer  = NewWriter(&sink)
-							encode  = func() (err error) { return encoder.Encode(&message) }
+							encode  = func() (encodeErr error) { return encoder.Encode(&message) }
 							output  bytes.Buffer
 						)
 
 						if mode == "Typed" {
-							encode = func() (err error) { return message.encode(writer, plan.fields) }
+							encode = func() (encodeErr error) { return message.encode(writer, plan.fields) }
 						}
 
 						if err = message.encode(NewWriter(&output), plan.fields); err != nil || !bytes.Equal(output.Bytes(), wire.Bytes()) {
@@ -77,11 +77,11 @@ func BenchmarkCPUTraversal(b *testing.B) {
 							decoder = NewDecoder(input)
 							reader  = NewReader(input)
 							target  cpuBenchmarkMessage
-							decode  = func() (err error) { return decoder.Decode(&target) }
+							decode  = func() (decodeErr error) { return decoder.Decode(&target) }
 						)
 
 						if mode == "Typed" {
-							decode = func() (err error) { return target.decode(reader, plan.fieldsByName) }
+							decode = func() (decodeErr error) { return target.decode(reader, plan.fieldsByName) }
 						}
 
 						if err = decode(); err != nil || !reflect.DeepEqual(target, message) {
