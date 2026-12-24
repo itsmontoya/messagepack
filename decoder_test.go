@@ -3626,3 +3626,97 @@ func TestDecoderNamedCollectionFieldFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestDecoderUnsignedArrayRejectsSignedNegatives(t *testing.T) {
+	var tests = []struct {
+		name string
+		body []byte
+	}{
+		{name: "negative fixint", body: []byte{0xff}},
+		{name: "int8", body: []byte{0xd0, 0xff}},
+		{name: "int16", body: []byte{0xd1, 0xff, 0xff}},
+		{name: "int32", body: []byte{0xd2, 0xff, 0xff, 0xff, 0xff}},
+		{name: "int64", body: []byte{0xd3, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				tail = bytes.Repeat([]byte{0xc0}, 9)
+				wire = append([]byte{0x92, 1}, tc.body...)
+			)
+
+			wire = append(wire, tail...)
+			var (
+				buffer = bytes.NewBuffer(bytes.Clone(wire))
+				reader = bytes.NewReader(wire)
+			)
+
+			for _, source := range []struct {
+				name      string
+				r         io.Reader
+				remaining func() int
+			}{
+				{name: "buffer", r: buffer, remaining: buffer.Len},
+				{name: "bytes reader", r: reader, remaining: reader.Len},
+			} {
+				t.Run(source.name, func(t *testing.T) {
+					var target []uint64
+					if err := NewDecoder(source.r).Decode(&target); !errors.Is(err, ErrOverflow) {
+						t.Fatalf("Decode = %v, want ErrOverflow", err)
+					}
+
+					if remaining := source.remaining(); remaining != len(tail) {
+						t.Fatalf("reader has %d bytes left, want %d", remaining, len(tail))
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestDecoderStructNoncanonicalFieldTags(t *testing.T) {
+	type target struct {
+		U     uint
+		S     string
+		Names []string
+	}
+	var tests = []struct {
+		name    string
+		wire    []byte
+		want    target
+		wantErr error
+	}{
+		{name: "empty str8", wire: []byte{0x81, 0xa1, 'S', 0xd9, 0}},
+		{name: "empty array16", wire: []byte{0x81, 0xa5, 'N', 'a', 'm', 'e', 's', 0xdc, 0, 0}, want: target{Names: []string{}}},
+		{name: "single str8 in array", wire: []byte{0x81, 0xa5, 'N', 'a', 'm', 'e', 's', 0x91, 0xd9, 1, 'x'}, want: target{Names: []string{"x"}}},
+		{name: "negative fixint for uint", wire: []byte{0x81, 0xa1, 'U', 0xff}, wantErr: ErrOverflow},
+		{name: "truncated map32 header", wire: []byte{0xdf, 0, 0, 0}, wantErr: io.ErrUnexpectedEOF},
+		{name: "string32 key with missing value", wire: []byte{0x81, 0xdb, 0, 0, 0, 1, 'S'}, wantErr: io.ErrUnexpectedEOF},
+		{name: "string32 key without array header", wire: []byte{0x81, 0xdb, 0, 0, 0, 5, 'N', 'a', 'm', 'e', 's'}, wantErr: io.ErrUnexpectedEOF},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, source := range []struct {
+				name string
+				r    io.Reader
+			}{
+				{name: "buffer", r: bytes.NewBuffer(bytes.Clone(tc.wire))},
+				{name: "bytes reader", r: bytes.NewReader(tc.wire)},
+				{name: "stream", r: &decoderTestReader{data: tc.wire, maxRead: 1}},
+			} {
+				t.Run(source.name, func(t *testing.T) {
+					var got target
+					if err := NewDecoder(source.r).Decode(&got); !errors.Is(err, tc.wantErr) {
+						t.Fatalf("Decode = %v, want %v", err, tc.wantErr)
+					}
+
+					if tc.wantErr == nil && !reflect.DeepEqual(got, tc.want) {
+						t.Fatalf("decoded %#v, want %#v", got, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
