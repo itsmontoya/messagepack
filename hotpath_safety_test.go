@@ -100,7 +100,7 @@ func buildSafetyNestedMapWire(levels int, leaf byte) (out []byte) {
 
 func TestHotPathDepthParity(t *testing.T) {
 	var (
-		encodeAndCheck = func(t *testing.T, fast any, generic any, wantErr error) []byte {
+		encodeAndCheck = func(t *testing.T, fast any, generic any, wantErr error) (wireBytes []byte) {
 			t.Helper()
 
 			var (
@@ -218,9 +218,9 @@ func TestHotPathTruncated4GiBOOMGuard(t *testing.T) {
 			name  string
 			build func(wire []byte) io.Reader
 		}{
-			{name: "streamingReader", build: func(wire []byte) io.Reader { return &decoderTestReader{data: wire, maxRead: 2} }},
-			{name: "bytesReader", build: func(wire []byte) io.Reader { return bytes.NewReader(wire) }},
-			{name: "bytesBuffer", build: func(wire []byte) io.Reader { return bytes.NewBuffer(wire) }},
+			{name: "streamingReader", build: func(wire []byte) (inputReader io.Reader) { return &decoderTestReader{data: wire, maxRead: 2} }},
+			{name: "bytesReader", build: func(wire []byte) (inputReader io.Reader) { return bytes.NewReader(wire) }},
+			{name: "bytesBuffer", build: func(wire []byte) (inputReader io.Reader) { return bytes.NewBuffer(wire) }},
 		}
 		cases = []struct {
 			name    string
@@ -267,319 +267,328 @@ func TestHotPathTruncated4GiBOOMGuard(t *testing.T) {
 }
 
 func TestHotPathLifecycleAndNoAliasing(t *testing.T) {
-	t.Run("Encoder.Close clears bufferWriter", func(t *testing.T) {
-		var (
-			output bytes.Buffer
-			enc    = NewEncoder(&output)
-			err    error
-		)
+	t.Run("Encoder.Close clears bufferWriter", testEncoderCloseBuffer)
+	t.Run("DecodeString and DecodeBytes do not alias backing slice", testReaderPayloadOwnership)
+	t.Run("Decoder.Decode struct/slice/string/map do not alias backing slice", testDecoderContainerOwnership)
+}
 
-		if err = enc.Encode("hello"); err != nil {
-			t.Fatal(err)
+func testEncoderCloseBuffer(t *testing.T) {
+	var (
+		output bytes.Buffer
+		enc    = NewEncoder(&output)
+		err    error
+	)
+
+	if err = enc.Encode("hello"); err != nil {
+		t.Fatal(err)
+	}
+
+	if enc.reflected.writer.state.bufferWriter == nil {
+		t.Fatal("expected bufferWriter to be attached before Close")
+	}
+
+	if err = enc.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if enc.reflected.writer.state.writer != nil {
+		t.Fatal("expected writer to be nil after Close")
+	}
+
+	if enc.reflected.writer.state.bufferWriter != nil {
+		t.Fatal("expected bufferWriter to be nil after Close")
+	}
+}
+
+func testReaderPayloadOwnership(t *testing.T) {
+	var (
+		strBuf bytes.Buffer
+		binBuf bytes.Buffer
+		err    error
+	)
+
+	if err = NewWriter(&strBuf).EncodeString("immutable-string-value"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = NewWriter(&binBuf).EncodeBytes([]byte("immutable-binary-value")); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		strBacking = append([]byte(nil), strBuf.Bytes()...)
+		binBacking = append([]byte(nil), binBuf.Bytes()...)
+		gotStr     string
+		gotBin     []byte
+	)
+
+	if gotStr, err = NewReader(bytes.NewReader(strBacking)).DecodeString(); err != nil {
+		t.Fatal(err)
+	}
+
+	if gotBin, err = NewReader(bytes.NewReader(binBacking)).DecodeBytes(); err != nil {
+		t.Fatal(err)
+	}
+
+	for index := range strBacking {
+		strBacking[index] = 'X'
+	}
+
+	for index := range binBacking {
+		binBacking[index] = 'Y'
+	}
+
+	if gotStr != "immutable-string-value" {
+		t.Fatalf("DecodeString aliased backing slice: got %q", gotStr)
+	}
+
+	if string(gotBin) != "immutable-binary-value" {
+		t.Fatalf("DecodeBytes aliased backing slice: got %q", gotBin)
+	}
+
+	if err = NewReader(bytes.NewBuffer(strBuf.Bytes())).Skip(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testDecoderContainerOwnership(t *testing.T) {
+	type record struct {
+		Text    string
+		Payload []byte
+		Meta    map[string]string
+	}
+
+	var (
+		input = record{
+			Text:    "hello-world",
+			Payload: []byte{1, 2, 3, 4, 5},
+			Meta:    map[string]string{"k1": "v1", "k2": "v2"},
 		}
+		encoded bytes.Buffer
+		err     error
+	)
 
-		if enc.reflected.writer.state.bufferWriter == nil {
-			t.Fatal("expected bufferWriter to be attached before Close")
-		}
+	if err = NewEncoder(&encoded).Encode(&input); err != nil {
+		t.Fatal(err)
+	}
 
-		if err = enc.Close(); err != nil {
-			t.Fatal(err)
-		}
+	var (
+		backingBuf    = append([]byte(nil), encoded.Bytes()...)
+		backingReader = append([]byte(nil), encoded.Bytes()...)
+		fromBuffer    record
+		fromReader    record
+	)
 
-		if enc.reflected.writer.state.writer != nil {
-			t.Fatal("expected writer to be nil after Close")
-		}
+	if err = NewDecoder(bytes.NewBuffer(backingBuf)).Decode(&fromBuffer); err != nil {
+		t.Fatal(err)
+	}
 
-		if enc.reflected.writer.state.bufferWriter != nil {
-			t.Fatal("expected bufferWriter to be nil after Close")
-		}
-	})
+	if err = NewDecoder(bytes.NewReader(backingReader)).Decode(&fromReader); err != nil {
+		t.Fatal(err)
+	}
 
-	t.Run("DecodeString and DecodeBytes do not alias backing slice", func(t *testing.T) {
-		var (
-			strBuf bytes.Buffer
-			binBuf bytes.Buffer
-			err    error
-		)
+	for index := range backingBuf {
+		backingBuf[index] = 0xAA
+	}
 
-		if err = NewWriter(&strBuf).EncodeString("immutable-string-value"); err != nil {
-			t.Fatal(err)
-		}
+	for index := range backingReader {
+		backingReader[index] = 0xBB
+	}
 
-		if err = NewWriter(&binBuf).EncodeBytes([]byte("immutable-binary-value")); err != nil {
-			t.Fatal(err)
-		}
+	if !reflect.DeepEqual(fromBuffer, input) {
+		t.Fatalf("bytes.Buffer Decode aliased backing slice: got %+v want %+v", fromBuffer, input)
+	}
 
-		var (
-			strBacking = append([]byte(nil), strBuf.Bytes()...)
-			binBacking = append([]byte(nil), binBuf.Bytes()...)
-			gotStr     string
-			gotBin     []byte
-		)
-
-		if gotStr, err = NewReader(bytes.NewReader(strBacking)).DecodeString(); err != nil {
-			t.Fatal(err)
-		}
-
-		if gotBin, err = NewReader(bytes.NewReader(binBacking)).DecodeBytes(); err != nil {
-			t.Fatal(err)
-		}
-
-		for index := range strBacking {
-			strBacking[index] = 'X'
-		}
-
-		for index := range binBacking {
-			binBacking[index] = 'Y'
-		}
-
-		if gotStr != "immutable-string-value" {
-			t.Fatalf("DecodeString aliased backing slice: got %q", gotStr)
-		}
-
-		if string(gotBin) != "immutable-binary-value" {
-			t.Fatalf("DecodeBytes aliased backing slice: got %q", gotBin)
-		}
-
-		if err = NewReader(bytes.NewBuffer(strBuf.Bytes())).Skip(); err != nil {
-			t.Fatal(err)
-		}
-	})
-
-	t.Run("Decoder.Decode struct/slice/string/map do not alias backing slice", func(t *testing.T) {
-		type record struct {
-			Text    string
-			Payload []byte
-			Meta    map[string]string
-		}
-
-		var (
-			input = record{
-				Text:    "hello-world",
-				Payload: []byte{1, 2, 3, 4, 5},
-				Meta:    map[string]string{"k1": "v1", "k2": "v2"},
-			}
-			encoded bytes.Buffer
-			err     error
-		)
-
-		if err = NewEncoder(&encoded).Encode(&input); err != nil {
-			t.Fatal(err)
-		}
-
-		var (
-			backingBuf    = append([]byte(nil), encoded.Bytes()...)
-			backingReader = append([]byte(nil), encoded.Bytes()...)
-			fromBuffer    record
-			fromReader    record
-		)
-
-		if err = NewDecoder(bytes.NewBuffer(backingBuf)).Decode(&fromBuffer); err != nil {
-			t.Fatal(err)
-		}
-
-		if err = NewDecoder(bytes.NewReader(backingReader)).Decode(&fromReader); err != nil {
-			t.Fatal(err)
-		}
-
-		for index := range backingBuf {
-			backingBuf[index] = 0xAA
-		}
-
-		for index := range backingReader {
-			backingReader[index] = 0xBB
-		}
-
-		if !reflect.DeepEqual(fromBuffer, input) {
-			t.Fatalf("bytes.Buffer Decode aliased backing slice: got %+v want %+v", fromBuffer, input)
-		}
-
-		if !reflect.DeepEqual(fromReader, input) {
-			t.Fatalf("bytes.Reader Decode aliased backing slice: got %+v want %+v", fromReader, input)
-		}
-	})
+	if !reflect.DeepEqual(fromReader, input) {
+		t.Fatalf("bytes.Reader Decode aliased backing slice: got %+v want %+v", fromReader, input)
+	}
 }
 
 func TestHotPathHooksAndTypes(t *testing.T) {
-	t.Run("named slice map and float32 without hooks", func(t *testing.T) {
-		var (
-			inSlice  = safetyNamedInt64Slice{-1, 0, 42}
-			inMap    = safetyNamedStringInt64Map{"a": 1, "b": -2}
-			inFloat  = safetyNamedFloat32(3.25)
-			buf      bytes.Buffer
-			enc      = NewEncoder(&buf)
-			outSlice safetyNamedInt64Slice
-			outMap   safetyNamedStringInt64Map
-			outFloat safetyNamedFloat32
-			err      error
-		)
+	t.Run("named slice map and float32 without hooks", testNamedValues)
+	t.Run("value and pointer hooks on named slice map and float32", testNamedHooks)
+	t.Run("map[any]any unhashable keys and nil key", testDynamicKeys)
+	t.Run("float32 signaling NaN bit-exact roundtrip", testSignalingNaN)
+}
 
-		if err = enc.Encode(inSlice); err != nil {
-			t.Fatal(err)
+func testNamedValues(t *testing.T) {
+	var (
+		inSlice  = safetyNamedInt64Slice{-1, 0, 42}
+		inMap    = safetyNamedStringInt64Map{"a": 1, "b": -2}
+		inFloat  = safetyNamedFloat32(3.25)
+		buf      bytes.Buffer
+		enc      = NewEncoder(&buf)
+		outSlice safetyNamedInt64Slice
+		outMap   safetyNamedStringInt64Map
+		outFloat safetyNamedFloat32
+		err      error
+	)
+
+	if err = enc.Encode(inSlice); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = enc.Encode(inMap); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = enc.Encode(inFloat); err != nil {
+		t.Fatal(err)
+	}
+
+	var dec = NewDecoder(&buf)
+	if err = dec.Decode(&outSlice); err != nil || !reflect.DeepEqual(outSlice, inSlice) {
+		t.Fatalf("named slice roundtrip = (%v, %v), want %v", outSlice, err, inSlice)
+	}
+
+	if err = dec.Decode(&outMap); err != nil || !reflect.DeepEqual(outMap, inMap) {
+		t.Fatalf("named map roundtrip = (%v, %v), want %v", outMap, err, inMap)
+	}
+
+	if err = dec.Decode(&outFloat); err != nil || outFloat != inFloat {
+		t.Fatalf("named float32 roundtrip = (%v, %v), want %v", outFloat, err, inFloat)
+	}
+}
+
+func testNamedHooks(t *testing.T) {
+	var (
+		valSlice = safetyValSliceHook{1, 2}
+		ptrSlice = safetyPtrSliceHook{1, 2}
+		valMap   = safetyValMapHook{"x": 1}
+		ptrMap   = safetyPtrMapHook{"x": 1}
+		valF32   = safetyValFloat32Hook(1.5)
+		ptrF32   = safetyPtrFloat32Hook(1.5)
+		tests    = []struct {
+			name string
+			in   any
+			want string
+		}{
+			{name: "val slice hook", in: valSlice, want: "val-slice-hook"},
+			{name: "ptr slice hook", in: &ptrSlice, want: "ptr-slice-hook"},
+			{name: "val map hook", in: valMap, want: "val-map-hook"},
+			{name: "ptr map hook", in: &ptrMap, want: "ptr-map-hook"},
+			{name: "val float32 hook", in: valF32, want: "val-f32-hook"},
+			{name: "ptr float32 hook", in: &ptrF32, want: "ptr-f32-hook"},
 		}
+	)
 
-		if err = enc.Encode(inMap); err != nil {
-			t.Fatal(err)
-		}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				buf bytes.Buffer
+				got string
+				err error
+			)
 
-		if err = enc.Encode(inFloat); err != nil {
-			t.Fatal(err)
-		}
-
-		var dec = NewDecoder(&buf)
-		if err = dec.Decode(&outSlice); err != nil || !reflect.DeepEqual(outSlice, inSlice) {
-			t.Fatalf("named slice roundtrip = (%v, %v), want %v", outSlice, err, inSlice)
-		}
-
-		if err = dec.Decode(&outMap); err != nil || !reflect.DeepEqual(outMap, inMap) {
-			t.Fatalf("named map roundtrip = (%v, %v), want %v", outMap, err, inMap)
-		}
-
-		if err = dec.Decode(&outFloat); err != nil || outFloat != inFloat {
-			t.Fatalf("named float32 roundtrip = (%v, %v), want %v", outFloat, err, inFloat)
-		}
-	})
-
-	t.Run("value and pointer hooks on named slice map and float32", func(t *testing.T) {
-		var (
-			valSlice = safetyValSliceHook{1, 2}
-			ptrSlice = safetyPtrSliceHook{1, 2}
-			valMap   = safetyValMapHook{"x": 1}
-			ptrMap   = safetyPtrMapHook{"x": 1}
-			valF32   = safetyValFloat32Hook(1.5)
-			ptrF32   = safetyPtrFloat32Hook(1.5)
-			tests    = []struct {
-				name string
-				in   any
-				want string
-			}{
-				{name: "val slice hook", in: valSlice, want: "val-slice-hook"},
-				{name: "ptr slice hook", in: &ptrSlice, want: "ptr-slice-hook"},
-				{name: "val map hook", in: valMap, want: "val-map-hook"},
-				{name: "ptr map hook", in: &ptrMap, want: "ptr-map-hook"},
-				{name: "val float32 hook", in: valF32, want: "val-f32-hook"},
-				{name: "ptr float32 hook", in: &ptrF32, want: "ptr-f32-hook"},
+			if err = NewEncoder(&buf).Encode(tt.in); err != nil {
+				t.Fatal(err)
 			}
-		)
 
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				var (
-					buf bytes.Buffer
-					got string
-					err error
-				)
-
-				if err = NewEncoder(&buf).Encode(tt.in); err != nil {
-					t.Fatal(err)
-				}
-
-				if got, err = NewReader(&buf).DecodeString(); err != nil || got != tt.want {
-					t.Fatalf("Encode hook %s = (%q, %v), want %q", tt.name, got, err, tt.want)
-				}
-			})
-		}
-
-		var (
-			wire   bytes.Buffer
-			outS   safetyPtrSliceHook
-			outM   safetyPtrMapHook
-			outF32 safetyPtrFloat32Hook
-			err    error
-		)
-
-		if err = NewWriter(&wire).EncodeString("ptr-slice-hook"); err != nil {
-			t.Fatal(err)
-		}
-
-		if err = NewDecoder(&wire).Decode(&outS); err != nil || len(outS) != 1 || outS[0] != 99 {
-			t.Fatalf("Decode ptr slice hook = (%v, %v)", outS, err)
-		}
-
-		if err = NewWriter(&wire).EncodeString("ptr-map-hook"); err != nil {
-			t.Fatal(err)
-		}
-
-		if err = NewDecoder(&wire).Decode(&outM); err != nil || outM["hook"] != 7 {
-			t.Fatalf("Decode ptr map hook = (%v, %v)", outM, err)
-		}
-
-		if err = NewWriter(&wire).EncodeString("ptr-f32-hook"); err != nil {
-			t.Fatal(err)
-		}
-
-		if err = NewDecoder(&wire).Decode(&outF32); err != nil || outF32 != 12.5 {
-			t.Fatalf("Decode ptr float32 hook = (%v, %v)", outF32, err)
-		}
-	})
-
-	t.Run("map[any]any unhashable keys and nil key", func(t *testing.T) {
-		var (
-			unhashableCases = []struct {
-				name string
-				wire []byte
-			}{
-				{name: "binary key", wire: []byte{0x81, 0xc4, 0x01, 0x02, 0xc0}},
-				{name: "array key", wire: []byte{0x81, 0x90, 0xc0}},
-				{name: "map key", wire: []byte{0x81, 0x80, 0xc0}},
+			if got, err = NewReader(&buf).DecodeString(); err != nil || got != tt.want {
+				t.Fatalf("Encode hook %s = (%q, %v), want %q", tt.name, got, err, tt.want)
 			}
-		)
+		})
+	}
 
-		for _, tt := range unhashableCases {
-			t.Run(tt.name, func(t *testing.T) {
-				var (
-					target map[any]any
-					err    = NewDecoder(bytes.NewReader(tt.wire)).Decode(&target)
-				)
+	var (
+		wire   bytes.Buffer
+		outS   safetyPtrSliceHook
+		outM   safetyPtrMapHook
+		outF32 safetyPtrFloat32Hook
+		err    error
+	)
 
-				if err != ErrTypeMismatch {
-					t.Fatalf("Decode %s = %v, want ErrTypeMismatch", tt.name, err)
-				}
-			})
+	if err = NewWriter(&wire).EncodeString("ptr-slice-hook"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = NewDecoder(&wire).Decode(&outS); err != nil || len(outS) != 1 || outS[0] != 99 {
+		t.Fatalf("Decode ptr slice hook = (%v, %v)", outS, err)
+	}
+
+	if err = NewWriter(&wire).EncodeString("ptr-map-hook"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = NewDecoder(&wire).Decode(&outM); err != nil || outM["hook"] != 7 {
+		t.Fatalf("Decode ptr map hook = (%v, %v)", outM, err)
+	}
+
+	if err = NewWriter(&wire).EncodeString("ptr-f32-hook"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = NewDecoder(&wire).Decode(&outF32); err != nil || outF32 != 12.5 {
+		t.Fatalf("Decode ptr float32 hook = (%v, %v)", outF32, err)
+	}
+}
+
+func testDynamicKeys(t *testing.T) {
+	var (
+		unhashableCases = []struct {
+			name string
+			wire []byte
+		}{
+			{name: "binary key", wire: []byte{0x81, 0xc4, 0x01, 0x02, 0xc0}},
+			{name: "array key", wire: []byte{0x81, 0x90, 0xc0}},
+			{name: "map key", wire: []byte{0x81, 0x80, 0xc0}},
 		}
+	)
 
-		var (
-			input  = map[any]any{nil: "null-key", "ok": int64(42)}
-			buf    bytes.Buffer
-			output map[any]any
-			err    error
-		)
+	for _, tt := range unhashableCases {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				target map[any]any
+				err    = NewDecoder(bytes.NewReader(tt.wire)).Decode(&target)
+			)
 
-		if err = NewEncoder(&buf).Encode(input); err != nil {
-			t.Fatal(err)
-		}
+			if err != ErrTypeMismatch {
+				t.Fatalf("Decode %s = %v, want ErrTypeMismatch", tt.name, err)
+			}
+		})
+	}
 
-		if err = NewDecoder(&buf).Decode(&output); err != nil {
-			t.Fatal(err)
-		}
+	var (
+		input  = map[any]any{nil: "null-key", "ok": int64(42)}
+		buf    bytes.Buffer
+		output map[any]any
+		err    error
+	)
 
-		if output[nil] != "null-key" || output["ok"] != uint64(42) {
-			t.Fatalf("map[any]any nil key roundtrip = %#v, want %#v", output, input)
-		}
-	})
+	if err = NewEncoder(&buf).Encode(input); err != nil {
+		t.Fatal(err)
+	}
 
-	t.Run("float32 signaling NaN bit-exact roundtrip", func(t *testing.T) {
-		const signalingNaNBits uint32 = 0x7f812345
+	if err = NewDecoder(&buf).Decode(&output); err != nil {
+		t.Fatal(err)
+	}
 
-		var (
-			input = math.Float32frombits(signalingNaNBits)
-			buf   bytes.Buffer
-			got   float32
-			err   error
-		)
+	if output[nil] != "null-key" || output["ok"] != uint64(42) {
+		t.Fatalf("map[any]any nil key roundtrip = %#v, want %#v", output, input)
+	}
+}
 
-		if err = NewEncoder(&buf).Encode(input); err != nil {
-			t.Fatal(err)
-		}
+func testSignalingNaN(t *testing.T) {
+	const signalingNaNBits uint32 = 0x7f812345
 
-		if err = NewDecoder(&buf).Decode(&got); err != nil {
-			t.Fatal(err)
-		}
+	var (
+		input = math.Float32frombits(signalingNaNBits)
+		buf   bytes.Buffer
+		got   float32
+		err   error
+	)
 
-		if math.Float32bits(got) != signalingNaNBits {
-			t.Fatalf("float32 sNaN bits = %08x, want %08x", math.Float32bits(got), signalingNaNBits)
-		}
-	})
+	if err = NewEncoder(&buf).Encode(input); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = NewDecoder(&buf).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+
+	if math.Float32bits(got) != signalingNaNBits {
+		t.Fatalf("float32 sNaN bits = %08x, want %08x", math.Float32bits(got), signalingNaNBits)
+	}
 }
 
 func TestBatchConcreteSliceEncodeParity(t *testing.T) {
