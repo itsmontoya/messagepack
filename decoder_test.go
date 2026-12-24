@@ -4372,3 +4372,71 @@ func TestDecoderLargeBinaryPayloadBoundaries(t *testing.T) {
 		}
 	})
 }
+
+func TestDecoderNamedCollectionFieldFailures(t *testing.T) {
+	type (
+		key        int16
+		element    string
+		collection map[key]element
+	)
+
+	var tests = []struct {
+		name   string
+		wire   []byte
+		target any
+		want   error
+	}{
+		{name: "map key", wire: []byte{0x81, 0xc1, 0xa0}, want: ErrInvalidFormat, target: new(collection)},
+		{name: "map value", wire: []byte{0x81, 0x01, 0xc1}, want: ErrInvalidFormat, target: new(collection)},
+		{name: "fixed array item", wire: []byte{0x91, 0xc1}, want: ErrInvalidFormat, target: new([1]struct{ X int })},
+		{name: "nonempty interface", wire: []byte{0x01}, want: ErrUnsupportedType, target: new(io.Reader)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var d = NewDecoder(bytes.NewReader(tc.wire))
+			if err := d.Decode(tc.target); !errors.Is(err, tc.want) {
+				t.Fatalf("Decode = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestDecoderStructNoncanonicalFieldTags(t *testing.T) {
+	type target struct {
+		U     uint
+		S     string
+		Names []string
+	}
+	var tests = []struct {
+		name    string
+		wire    []byte
+		want    target
+		wantErr error
+	}{
+		{name: "empty str8", wire: []byte{0x81, 0xa1, 'S', 0xd9, 0}},
+		{name: "empty array16", wire: []byte{0x81, 0xa5, 'N', 'a', 'm', 'e', 's', 0xdc, 0, 0}, want: target{Names: []string{}}},
+		{name: "single str8 in array", wire: []byte{0x81, 0xa5, 'N', 'a', 'm', 'e', 's', 0x91, 0xd9, 1, 'x'}, want: target{Names: []string{"x"}}},
+		{name: "negative fixint for uint", wire: []byte{0x81, 0xa1, 'U', 0xff}, wantErr: ErrOverflow},
+		{name: "truncated map32 header", wire: []byte{0xdf, 0, 0, 0}, wantErr: io.ErrUnexpectedEOF},
+		{name: "string32 key with missing value", wire: []byte{0x81, 0xdb, 0, 0, 0, 1, 'S'}, wantErr: io.ErrUnexpectedEOF},
+		{name: "string32 key without array header", wire: []byte{0x81, 0xdb, 0, 0, 0, 5, 'N', 'a', 'm', 'e', 's'}, wantErr: io.ErrUnexpectedEOF},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, source := range decoderReuseReaders() {
+				t.Run(source.name, func(t *testing.T) {
+					var got target
+					if err := NewDecoder(source.make(tc.wire)).Decode(&got); !errors.Is(err, tc.wantErr) {
+						t.Fatalf("Decode = %v, want %v", err, tc.wantErr)
+					}
+
+					if tc.wantErr == nil && !reflect.DeepEqual(got, tc.want) {
+						t.Fatalf("decoded %#v, want %#v", got, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
