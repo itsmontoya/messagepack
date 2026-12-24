@@ -5109,3 +5109,141 @@ func TestReaderBatchPreservesPeekedTag(t *testing.T) {
 		}
 	}
 }
+
+func TestReaderEmptyPayloadStorage(t *testing.T) {
+	var (
+		src = bytes.NewBuffer([]byte{0xa0, 0xc4, 0, 0xc2})
+		r   = NewReader(src)
+		dst = make([]byte, 1, 8)
+	)
+
+	if buf := r.payloadBuffer(0); buf != nil {
+		t.Fatalf("zero-length buffer = %v, want nil", buf)
+	}
+
+	if n, err := r.readFull("empty", nil, false); n != 0 || err != nil || src.Len() != 4 {
+		t.Fatalf("empty read = %d, %v, remaining = %d", n, err, src.Len())
+	}
+
+	if got, err := r.readPayload("string", true, nil); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("empty string = %#v, %v", got, err)
+	}
+
+	if got, err := r.readPayload("binary", false, dst); err != nil || len(got) != 0 || cap(got) != cap(dst) || &got[:1][0] != &dst[0] {
+		t.Fatalf("empty binary = %#v, %v, want retained storage", got, err)
+	}
+
+	if got, err := r.DecodeBool(); err != nil || got {
+		t.Fatalf("trailing bool = %t, %v", got, err)
+	}
+}
+
+func TestReaderChunkedPayloadRetainsDestination(t *testing.T) {
+	var (
+		body = bytes.Repeat([]byte{0x5a}, payloadBufferSize+1)
+		wire = binary.BigEndian.AppendUint32([]byte{0xc6}, uint32(len(body)))
+		dst  = make([]byte, len(body))
+		src  = &decoderTestReader{data: append(wire, body...)}
+		r    = NewReader(src)
+		got  []byte
+		err  error
+	)
+
+	if got, err = r.readPayload("binary", false, dst); err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(got, body) || &got[0] != &dst[0] {
+		t.Fatal("payload was not decoded into the supplied storage")
+	}
+
+	for _, request := range src.requests {
+		if request > payloadBufferSize {
+			t.Fatalf("read requested %d bytes, limit %d", request, payloadBufferSize)
+		}
+	}
+}
+
+func TestReaderBufferedScalarPositions(t *testing.T) {
+	var (
+		wire = binary.BigEndian.AppendUint64([]byte{0xff, 0xc2, 0xcb}, math.Float64bits(-1.25))
+		src  = bytes.NewBuffer(wire)
+		r    = NewReader(src)
+	)
+
+	if value, pos, err := r.decodeInt64FromBuffer(src, wire, 0); err != nil || value != -1 || pos != 1 {
+		t.Fatalf("fixint = %d at %d, %v", value, pos, err)
+	}
+
+	if value, pos, err := r.decodeBoolFromBuffer(src, wire, 1); err != nil || value || pos != 2 {
+		t.Fatalf("bool = %t at %d, %v", value, pos, err)
+	}
+
+	if value, pos, err := r.decodeFloat64FromBuffer(src, wire, 2); err != nil || value != -1.25 || pos != len(wire) {
+		t.Fatalf("float = %v at %d, %v", value, pos, err)
+	}
+
+	var (
+		buf [256]byte
+		n   = copy(buf[:], wire)
+		br  = bytes.NewReader(nil)
+	)
+
+	r.Reset(br)
+	if value, pos, end, err := r.decodeFloat64FromReaderBuf(br, &buf, 2, n); err != nil || value != -1.25 || pos != n || end != n {
+		t.Fatalf("float = %v at %d/%d, %v", value, pos, end, err)
+	}
+}
+
+func TestReaderTaggedIntegerWidths(t *testing.T) {
+	var tests = []struct {
+		tag  byte
+		body []byte
+		want uint64
+	}{
+		{tag: 0xcd, body: []byte{1, 2}, want: 258},
+		{tag: 0xce, body: []byte{1, 2, 3, 4}, want: 0x01020304},
+	}
+
+	for _, tc := range tests {
+		if got, step, err := decodeTaggedUint64Bytes(tc.tag, tc.body); err != nil || got != tc.want || step != len(tc.body) {
+			t.Fatalf("tag %#x = %d, %d, %v", tc.tag, got, step, err)
+		}
+	}
+
+	if got, step, ok := decodeTaggedSignedInt64Fast(0xd1, []byte{0xfe, 0xff}); !ok || got != -257 || step != 3 {
+		t.Fatalf("signed int16 = %d, %d, %t", got, step, ok)
+	}
+}
+
+func TestReaderFastPathIncompleteInput(t *testing.T) {
+	if _, step, ok := decodeFixstrFast(nil, 32); ok || step != 0 {
+		t.Fatalf("empty fixstr consumed %d, ok = %t", step, ok)
+	}
+
+	if _, step, ok := decodeArrayHeaderFast(nil); ok || step != 0 {
+		t.Fatalf("empty array header consumed %d, ok = %t", step, ok)
+	}
+
+	var (
+		wire = append([]byte{0xc1}, make([]byte, 8)...)
+		dst  = []int64{42}
+	)
+
+	if n, rest, err := decodeInt64SliceFast(wire, dst); !errors.Is(err, ErrInvalidFormat) || n != 0 || len(rest) != 8 || dst[0] != 42 {
+		t.Fatalf("invalid tag decoded %d, remaining %d, target %v, error %v", n, len(rest), dst, err)
+	}
+}
+
+func TestReaderRefillStringHeader(t *testing.T) {
+	var (
+		buf [256]byte
+		src = bytes.NewReader([]byte{0, 0, 0, 1, 'x'})
+		r   = NewReader(src)
+	)
+
+	buf[255] = 0xdb
+	if length, pos, end, err := r.readStringHeaderFromReaderBuf(src, &buf, 255, 256, 1); err != nil || length != 1 || end-pos != 1 || buf[pos] != 'x' {
+		t.Fatalf("length = %d, position = %d/%d, error = %v", length, pos, end, err)
+	}
+}
