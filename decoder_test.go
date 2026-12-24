@@ -1722,40 +1722,31 @@ func checkDecoderInterfaceAndStringSlice(t *testing.T) {
 }
 
 func TestDecoderCoverageEdgesSweep(t *testing.T) {
-	var encode = func(v any) []byte {
-		var buf bytes.Buffer
-		if err := NewEncoder(&buf).Encode(v); err != nil {
-			t.Fatal(err)
-		}
+	t.Run("decodeStruct non-cursor path and all field kinds", testDecoderStructFallback)
+	t.Run("single-element []any buffer and reader all wire tags", testDecoderSingleDynamicElement)
+	t.Run("concrete slice generic errors, fixed arrays, and decodeConcrete nil/depth", testDecoderContainerErrors)
+	t.Run("struct cursor []string field edges across all 3 backends", testDecoderStringSliceFields)
+}
 
-		return buf.Bytes()
+func testDecoderStructFallback(t *testing.T) {
+	type inner struct{ X int }
+	type fullStruct struct {
+		U64 uint64
+		I64 int64
+		S   string
+		B   bool
+		F64 float64
+		U8  uint8
+		I8  int8
+		F32 float32
+		N   inner
+		By  []byte
+		Arr [2]int
+		SS  []string
 	}
 
-	var newReflected = func(data []byte) reflectedDecoder {
-		return reflectedDecoder{
-			reader:          *NewReader(bytes.NewReader(data)),
-			remainingVisits: maximumReflectionVisits,
-		}
-	}
-
-	t.Run("decodeStruct non-cursor path and all field kinds", func(t *testing.T) {
-		type inner struct{ X int }
-		type fullStruct struct {
-			U64 uint64
-			I64 int64
-			S   string
-			B   bool
-			F64 float64
-			U8  uint8
-			I8  int8
-			F32 float32
-			N   inner
-			By  []byte
-			Arr [2]int
-			SS  []string
-		}
-
-		var in = fullStruct{
+	var (
+		in = fullStruct{
 			U64: 1 << 40,
 			I64: -1 << 40,
 			S:   "hello",
@@ -1769,264 +1760,236 @@ func TestDecoderCoverageEdgesSweep(t *testing.T) {
 			Arr: [2]int{3, 4},
 			SS:  []string{"a", "b"},
 		}
-		var wire = encode(map[string]any{
+		wire = encodeDecoderFixture(t, map[string]any{
 			"U64": in.U64, "I64": in.I64, "S": in.S, "B": in.B,
 			"F64": in.F64, "U8": in.U8, "I8": in.I8, "F32": in.F32,
 			"N": map[string]any{"X": 9}, "By": in.By, "Arr": []int{3, 4}, "SS": in.SS,
 			"Unknown": "skip-me",
 		})
+	)
 
-		var (
-			plan = loadReflectionPlan(reflect.TypeFor[fullStruct]())
-			out  fullStruct
-			d    = newReflected(wire)
-		)
+	var (
+		plan = loadReflectionPlan(reflect.TypeFor[fullStruct]())
+		out  fullStruct
+		d    = newFixtureDecoder(wire)
+	)
 
-		// Force hasTag=true so decodeStruct takes its non-cursor fallback path.
-		var tag, err = d.reader.peekTag()
-		if err != nil {
-			t.Fatal(err)
+	// Force hasTag=true so decodeStruct takes its non-cursor fallback path.
+	var tag, err = d.reader.peekTag()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d.reader.state.hasTag = true
+	d.reader.state.tag = tag
+	if err = d.decodeStruct(reflect.ValueOf(&out).Elem(), plan.fields, plan.fieldsByName, 0); err != nil {
+		t.Fatalf("decodeStruct non-cursor = %v", err)
+	}
+
+	// Direct error/overflow/limit checks on decodeStruct non-cursor path.
+	for _, tc := range []struct {
+		name   string
+		wire   []byte
+		visits uint64
+		depth  int
+		want   error
+	}{
+		{name: "bad-header", wire: []byte{0x01}, visits: 10, want: ErrTypeMismatch},
+		{name: "visit-header", wire: encodeDecoderFixture(t, map[string]any{"U64": 1}), visits: 1, want: ErrLimitExceeded},
+		{name: "max-depth", wire: encodeDecoderFixture(t, map[string]any{"U64": 1}), visits: 10, depth: maximumReflectionDepth - 1, want: ErrLimitExceeded},
+		{name: "bad-key", wire: []byte{0x81, 0x01, 0x02}, visits: 10, want: ErrTypeMismatch},
+		{name: "u64-err", wire: encodeDecoderFixture(t, map[string]any{"U64": "no"}), visits: 10, want: ErrTypeMismatch},
+		{name: "i64-err", wire: encodeDecoderFixture(t, map[string]any{"I64": "no"}), visits: 10, want: ErrTypeMismatch},
+		{name: "s-err", wire: encodeDecoderFixture(t, map[string]any{"S": 1}), visits: 10, want: ErrTypeMismatch},
+		{name: "b-err", wire: encodeDecoderFixture(t, map[string]any{"B": 1}), visits: 10, want: ErrTypeMismatch},
+		{name: "f64-err", wire: encodeDecoderFixture(t, map[string]any{"F64": "no"}), visits: 10, want: ErrTypeMismatch},
+		{name: "u8-type", wire: encodeDecoderFixture(t, map[string]any{"U8": "no"}), visits: 10, want: ErrTypeMismatch},
+		{name: "u8-overflow", wire: encodeDecoderFixture(t, map[string]any{"U8": 300}), visits: 10, want: ErrOverflow},
+		{name: "i8-type", wire: encodeDecoderFixture(t, map[string]any{"I8": "no"}), visits: 10, want: ErrTypeMismatch},
+		{name: "i8-overflow", wire: encodeDecoderFixture(t, map[string]any{"I8": 300}), visits: 10, want: ErrOverflow},
+		{name: "f32-err", wire: encodeDecoderFixture(t, map[string]any{"F32": "no"}), visits: 10, want: ErrTypeMismatch},
+		{name: "skip-err", wire: []byte{0x81, 0xa1, 'Z', 0xc1}, visits: 10, want: ErrInvalidFormat},
+		{name: "nested-err", wire: encodeDecoderFixture(t, map[string]any{"N": "no"}), visits: 10, want: ErrTypeMismatch},
+		{name: "bytes-err", wire: encodeDecoderFixture(t, map[string]any{"By": 1}), visits: 10, want: ErrTypeMismatch},
+		{name: "arr-err", wire: encodeDecoderFixture(t, map[string]any{"Arr": 1}), visits: 10, want: ErrTypeMismatch},
+		{name: "slice-err", wire: encodeDecoderFixture(t, map[string]any{"SS": 1}), visits: 10, want: ErrTypeMismatch},
+	} {
+		var dr = newFixtureDecoder(tc.wire)
+		dr.remainingVisits = tc.visits
+		if tg, e := dr.reader.peekTag(); e == nil {
+			dr.reader.state.hasTag = true
+			dr.reader.state.tag = tg
 		}
 
-		d.reader.state.hasTag = true
-		d.reader.state.tag = tag
-		if err = d.decodeStruct(reflect.ValueOf(&out).Elem(), plan.fields, plan.fieldsByName, 0); err != nil {
-			t.Fatalf("decodeStruct non-cursor = %v", err)
+		var dst fullStruct
+		if err = dr.decodeStruct(reflect.ValueOf(&dst).Elem(), plan.fields, plan.fieldsByName, tc.depth); !errors.Is(err, tc.want) {
+			t.Fatalf("decodeStruct(%s) = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+
+	// Out-of-order key match in decodeStruct non-cursor path.
+	var ooWire = encodeDecoderFixture(t, map[string]any{"B": true, "U64": uint64(5)})
+	d = newFixtureDecoder(ooWire)
+	tag, _ = d.reader.peekTag()
+	d.reader.state.hasTag = true
+	d.reader.state.tag = tag
+	if err = d.decodeStruct(reflect.ValueOf(&out).Elem(), plan.fields, plan.fieldsByName, 0); err != nil {
+		t.Fatalf("decodeStruct out-of-order = %v", err)
+	}
+
+	// Direct decodeStructRemaining and decodeScalarFieldSlow across all kinds & errors.
+	var rmWire = appendSafetyString(nil, "Unknown")
+	rmWire = append(rmWire, 0x01)
+	rmWire = appendSafetyString(rmWire, "U64")
+	rmWire = append(rmWire, 0x07)
+	rmWire = appendSafetyString(rmWire, "SS")
+	rmWire = append(rmWire, 0x91, 0xa1, 'a')
+	d = newFixtureDecoder(rmWire)
+	if err = d.decodeStructRemaining(reflect.ValueOf(&out).Elem(), plan.fields, plan.fieldsByName, 0, 0, 3); err != nil {
+		t.Fatalf("decodeStructRemaining = %v", err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		wire   []byte
+		visits uint64
+		count  uint32
+	}{
+		{name: "zero-visits", wire: []byte{0xa1, 'x', 0x01}, visits: 0, count: 1},
+		{name: "bad-key", wire: []byte{0x01, 0x02}, visits: 10, count: 1},
+		{name: "skip-zero", wire: appendSafetyString(nil, "Z"), visits: 1, count: 1},
+		{name: "skip-err", wire: append(appendSafetyString(nil, "Z"), 0xc1), visits: 10, count: 1},
+		{name: "scalar-zero", wire: appendSafetyString(nil, "U64"), visits: 1, count: 1},
+		{name: "scalar-err", wire: append(appendSafetyString(nil, "U64"), 0xc1), visits: 10, count: 1},
+		{name: "generic-err", wire: append(appendSafetyString(nil, "SS"), 0xc1), visits: 10, count: 1},
+	} {
+		d = newFixtureDecoder(tc.wire)
+		d.remainingVisits = tc.visits
+		if err = d.decodeStructRemaining(reflect.ValueOf(&out).Elem(), plan.fields, plan.fieldsByName, 0, 0, tc.count); err == nil {
+			t.Fatalf("decodeStructRemaining(%s) expected error", tc.name)
+		}
+	}
+
+	// decodeScalarFieldSlow all 8 kinds valid + error/overflow.
+	var (
+		u64 uint64
+		i64 int64
+		str string
+		bl  bool
+		f64 float64
+		u8  uint8
+		i8  int8
+		f32 float32
+	)
+
+	for _, tc := range []struct {
+		name string
+		kind uint8
+		dst  reflect.Value
+		wire []byte
+		ok   bool
+	}{
+		{name: "u64-ok", kind: planKindUint64, dst: reflect.ValueOf(&u64).Elem(), wire: []byte{0x05}, ok: true},
+		{name: "u64-err", kind: planKindUint64, dst: reflect.ValueOf(&u64).Elem(), wire: []byte{0xc1}},
+		{name: "i64-ok", kind: planKindInt64, dst: reflect.ValueOf(&i64).Elem(), wire: []byte{0xff}, ok: true},
+		{name: "i64-err", kind: planKindInt64, dst: reflect.ValueOf(&i64).Elem(), wire: []byte{0xc1}},
+		{name: "s-ok", kind: planKindString, dst: reflect.ValueOf(&str).Elem(), wire: []byte{0xa1, 'a'}, ok: true},
+		{name: "s-err", kind: planKindString, dst: reflect.ValueOf(&str).Elem(), wire: []byte{0xc1}},
+		{name: "b-ok", kind: planKindBool, dst: reflect.ValueOf(&bl).Elem(), wire: []byte{0xc3}, ok: true},
+		{name: "b-err", kind: planKindBool, dst: reflect.ValueOf(&bl).Elem(), wire: []byte{0xc1}},
+		{name: "f64-ok", kind: planKindFloat64, dst: reflect.ValueOf(&f64).Elem(), wire: encodeDecoderFixture(t, float64(1.5)), ok: true},
+		{name: "f64-err", kind: planKindFloat64, dst: reflect.ValueOf(&f64).Elem(), wire: []byte{0xc1}},
+		{name: "u8-ok", kind: planKindUint, dst: reflect.ValueOf(&u8).Elem(), wire: []byte{0x09}, ok: true},
+		{name: "u8-ovf", kind: planKindUint, dst: reflect.ValueOf(&u8).Elem(), wire: encodeDecoderFixture(t, uint64(500))},
+		{name: "u8-err", kind: planKindUint, dst: reflect.ValueOf(&u8).Elem(), wire: []byte{0xc1}},
+		{name: "i8-ok", kind: planKindInt, dst: reflect.ValueOf(&i8).Elem(), wire: []byte{0xfe}, ok: true},
+		{name: "i8-ovf", kind: planKindInt, dst: reflect.ValueOf(&i8).Elem(), wire: encodeDecoderFixture(t, int64(500))},
+		{name: "i8-err", kind: planKindInt, dst: reflect.ValueOf(&i8).Elem(), wire: []byte{0xc1}},
+		{name: "f32-ok", kind: planKindFloat32, dst: reflect.ValueOf(&f32).Elem(), wire: encodeDecoderFixture(t, float32(1.5)), ok: true},
+		{name: "f32-err", kind: planKindFloat32, dst: reflect.ValueOf(&f32).Elem(), wire: []byte{0xc1}},
+	} {
+		d = newFixtureDecoder(tc.wire)
+		err = d.decodeScalarFieldSlow(tc.dst, tc.kind)
+		if tc.ok && err != nil {
+			t.Fatalf("decodeScalarFieldSlow(%s) = %v", tc.name, err)
 		}
 
-		// Direct error/overflow/limit checks on decodeStruct non-cursor path.
-		for _, tc := range []struct {
-			name   string
-			wire   []byte
-			visits uint64
-			depth  int
-			want   error
-		}{
-			{name: "bad-header", wire: []byte{0x01}, visits: 10, want: ErrTypeMismatch},
-			{name: "visit-header", wire: encode(map[string]any{"U64": 1}), visits: 1, want: ErrLimitExceeded},
-			{name: "max-depth", wire: encode(map[string]any{"U64": 1}), visits: 10, depth: maximumReflectionDepth - 1, want: ErrLimitExceeded},
-			{name: "bad-key", wire: []byte{0x81, 0x01, 0x02}, visits: 10, want: ErrTypeMismatch},
-			{name: "u64-err", wire: encode(map[string]any{"U64": "no"}), visits: 10, want: ErrTypeMismatch},
-			{name: "i64-err", wire: encode(map[string]any{"I64": "no"}), visits: 10, want: ErrTypeMismatch},
-			{name: "s-err", wire: encode(map[string]any{"S": 1}), visits: 10, want: ErrTypeMismatch},
-			{name: "b-err", wire: encode(map[string]any{"B": 1}), visits: 10, want: ErrTypeMismatch},
-			{name: "f64-err", wire: encode(map[string]any{"F64": "no"}), visits: 10, want: ErrTypeMismatch},
-			{name: "u8-type", wire: encode(map[string]any{"U8": "no"}), visits: 10, want: ErrTypeMismatch},
-			{name: "u8-overflow", wire: encode(map[string]any{"U8": 300}), visits: 10, want: ErrOverflow},
-			{name: "i8-type", wire: encode(map[string]any{"I8": "no"}), visits: 10, want: ErrTypeMismatch},
-			{name: "i8-overflow", wire: encode(map[string]any{"I8": 300}), visits: 10, want: ErrOverflow},
-			{name: "f32-err", wire: encode(map[string]any{"F32": "no"}), visits: 10, want: ErrTypeMismatch},
-			{name: "skip-err", wire: []byte{0x81, 0xa1, 'Z', 0xc1}, visits: 10, want: ErrInvalidFormat},
-			{name: "nested-err", wire: encode(map[string]any{"N": "no"}), visits: 10, want: ErrTypeMismatch},
-			{name: "bytes-err", wire: encode(map[string]any{"By": 1}), visits: 10, want: ErrTypeMismatch},
-			{name: "arr-err", wire: encode(map[string]any{"Arr": 1}), visits: 10, want: ErrTypeMismatch},
-			{name: "slice-err", wire: encode(map[string]any{"SS": 1}), visits: 10, want: ErrTypeMismatch},
-		} {
-			var dr = newReflected(tc.wire)
-			dr.remainingVisits = tc.visits
-			if tg, e := dr.reader.peekTag(); e == nil {
-				dr.reader.state.hasTag = true
-				dr.reader.state.tag = tg
-			}
+		if !tc.ok && err == nil {
+			t.Fatalf("decodeScalarFieldSlow(%s) expected error", tc.name)
+		}
+	}
 
-			var dst fullStruct
-			if err = dr.decodeStruct(reflect.ValueOf(&dst).Elem(), plan.fields, plan.fieldsByName, tc.depth); !errors.Is(err, tc.want) {
-				t.Fatalf("decodeStruct(%s) = %v, want %v", tc.name, err, tc.want)
-			}
+	// decodePlanned direct error/overflow paths across all scalar kinds.
+	for _, tc := range []struct {
+		name string
+		dst  reflect.Value
+		wire []byte
+		ok   bool
+	}{
+		{name: "u64-ok", dst: reflect.ValueOf(&u64).Elem(), wire: []byte{0x05}, ok: true},
+		{name: "u64-err", dst: reflect.ValueOf(&u64).Elem(), wire: []byte{0xc1}},
+		{name: "i64-ok", dst: reflect.ValueOf(&i64).Elem(), wire: []byte{0xff}, ok: true},
+		{name: "i64-err", dst: reflect.ValueOf(&i64).Elem(), wire: []byte{0xc1}},
+		{name: "s-ok", dst: reflect.ValueOf(&str).Elem(), wire: []byte{0xa1, 'a'}, ok: true},
+		{name: "s-err", dst: reflect.ValueOf(&str).Elem(), wire: []byte{0xc1}},
+		{name: "b-ok", dst: reflect.ValueOf(&bl).Elem(), wire: []byte{0xc3}, ok: true},
+		{name: "b-err", dst: reflect.ValueOf(&bl).Elem(), wire: []byte{0xc1}},
+		{name: "f64-ok", dst: reflect.ValueOf(&f64).Elem(), wire: encodeDecoderFixture(t, float64(1.5)), ok: true},
+		{name: "f64-err", dst: reflect.ValueOf(&f64).Elem(), wire: []byte{0xc1}},
+		{name: "u8-ovf", dst: reflect.ValueOf(&u8).Elem(), wire: encodeDecoderFixture(t, uint64(500))},
+		{name: "u8-err", dst: reflect.ValueOf(&u8).Elem(), wire: []byte{0xc1}},
+		{name: "i8-ovf", dst: reflect.ValueOf(&i8).Elem(), wire: encodeDecoderFixture(t, int64(500))},
+		{name: "i8-err", dst: reflect.ValueOf(&i8).Elem(), wire: []byte{0xc1}},
+		{name: "f32-ok", dst: reflect.ValueOf(&f32).Elem(), wire: encodeDecoderFixture(t, float32(1.5)), ok: true},
+		{name: "bytes-ok", dst: reflect.ValueOf(&in.By).Elem(), wire: encodeDecoderFixture(t, []byte("ok")), ok: true},
+	} {
+		d = newFixtureDecoder(tc.wire)
+		err = d.decodePlanned(tc.dst, loadReflectionPlan(tc.dst.Type()), 0)
+		if tc.ok && err != nil {
+			t.Fatalf("decodePlanned(%s) = %v", tc.name, err)
 		}
 
-		// Out-of-order key match in decodeStruct non-cursor path.
-		var ooWire = encode(map[string]any{"B": true, "U64": uint64(5)})
-		d = newReflected(ooWire)
-		tag, _ = d.reader.peekTag()
-		d.reader.state.hasTag = true
-		d.reader.state.tag = tag
-		if err = d.decodeStruct(reflect.ValueOf(&out).Elem(), plan.fields, plan.fieldsByName, 0); err != nil {
-			t.Fatalf("decodeStruct out-of-order = %v", err)
+		if !tc.ok && err == nil {
+			t.Fatalf("decodePlanned(%s) expected error", tc.name)
 		}
+	}
+}
 
-		// Direct decodeStructRemaining and decodeScalarFieldSlow across all kinds & errors.
-		var rmWire = appendSafetyString(nil, "Unknown")
-		rmWire = append(rmWire, 0x01)
-		rmWire = appendSafetyString(rmWire, "U64")
-		rmWire = append(rmWire, 0x07)
-		rmWire = appendSafetyString(rmWire, "SS")
-		rmWire = append(rmWire, 0x91, 0xa1, 'a')
-		d = newReflected(rmWire)
-		if err = d.decodeStructRemaining(reflect.ValueOf(&out).Elem(), plan.fields, plan.fieldsByName, 0, 0, 3); err != nil {
-			t.Fatalf("decodeStructRemaining = %v", err)
-		}
+func testDecoderSingleDynamicElement(t *testing.T) {
+	var (
+		f32b [4]byte
+		f64b [8]byte
+	)
 
-		for _, tc := range []struct {
-			name   string
-			wire   []byte
-			visits uint64
-			count  uint32
-		}{
-			{name: "zero-visits", wire: []byte{0xa1, 'x', 0x01}, visits: 0, count: 1},
-			{name: "bad-key", wire: []byte{0x01, 0x02}, visits: 10, count: 1},
-			{name: "skip-zero", wire: appendSafetyString(nil, "Z"), visits: 1, count: 1},
-			{name: "skip-err", wire: append(appendSafetyString(nil, "Z"), 0xc1), visits: 10, count: 1},
-			{name: "scalar-zero", wire: appendSafetyString(nil, "U64"), visits: 1, count: 1},
-			{name: "scalar-err", wire: append(appendSafetyString(nil, "U64"), 0xc1), visits: 10, count: 1},
-			{name: "generic-err", wire: append(appendSafetyString(nil, "SS"), 0xc1), visits: 10, count: 1},
-		} {
-			d = newReflected(tc.wire)
-			d.remainingVisits = tc.visits
-			if err = d.decodeStructRemaining(reflect.ValueOf(&out).Elem(), plan.fields, plan.fieldsByName, 0, 0, tc.count); err == nil {
-				t.Fatalf("decodeStructRemaining(%s) expected error", tc.name)
-			}
-		}
+	binary.BigEndian.PutUint32(f32b[:], math.Float32bits(1.5))
+	binary.BigEndian.PutUint64(f64b[:], math.Float64bits(2.5))
+	var items = [][]byte{
+		{0xc0},
+		{0x07},
+		{0xe5},
+		{0xc2},
+		{0xc3},
+		{0xa0},
+		appendSafetyString(nil, "hi"),
+		appendSafetyString(nil, strings.Repeat("a", 40)),
+		appendSafetyString(nil, strings.Repeat("b", 300)),
+		{0xcc, 0xc8},
+		{0xcd, 0x02, 0x00},
+		{0xce, 0x00, 0x01, 0x00, 0x00},
+		{0xcf, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00},
+		{0xd0, 0xfe},
+		{0xd1, 0xff, 0x00},
+		{0xd2, 0xff, 0xff, 0x00, 0x00},
+		{0xd3, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00},
+		append([]byte{0xca}, f32b[:]...),
+		append([]byte{0xcb}, f64b[:]...),
+		{0xc4, 0x02, 0xde, 0xad},
+		{0x91, 0x01},
+		{0x81, 0xa1, 'k', 0x01},
+	}
 
-		// decodeScalarFieldSlow all 8 kinds valid + error/overflow.
-		var (
-			u64 uint64
-			i64 int64
-			str string
-			bl  bool
-			f64 float64
-			u8  uint8
-			i8  int8
-			f32 float32
-		)
-
-		for _, tc := range []struct {
-			name string
-			kind uint8
-			dst  reflect.Value
-			wire []byte
-			ok   bool
-		}{
-			{name: "u64-ok", kind: planKindUint64, dst: reflect.ValueOf(&u64).Elem(), wire: []byte{0x05}, ok: true},
-			{name: "u64-err", kind: planKindUint64, dst: reflect.ValueOf(&u64).Elem(), wire: []byte{0xc1}},
-			{name: "i64-ok", kind: planKindInt64, dst: reflect.ValueOf(&i64).Elem(), wire: []byte{0xff}, ok: true},
-			{name: "i64-err", kind: planKindInt64, dst: reflect.ValueOf(&i64).Elem(), wire: []byte{0xc1}},
-			{name: "s-ok", kind: planKindString, dst: reflect.ValueOf(&str).Elem(), wire: []byte{0xa1, 'a'}, ok: true},
-			{name: "s-err", kind: planKindString, dst: reflect.ValueOf(&str).Elem(), wire: []byte{0xc1}},
-			{name: "b-ok", kind: planKindBool, dst: reflect.ValueOf(&bl).Elem(), wire: []byte{0xc3}, ok: true},
-			{name: "b-err", kind: planKindBool, dst: reflect.ValueOf(&bl).Elem(), wire: []byte{0xc1}},
-			{name: "f64-ok", kind: planKindFloat64, dst: reflect.ValueOf(&f64).Elem(), wire: encode(float64(1.5)), ok: true},
-			{name: "f64-err", kind: planKindFloat64, dst: reflect.ValueOf(&f64).Elem(), wire: []byte{0xc1}},
-			{name: "u8-ok", kind: planKindUint, dst: reflect.ValueOf(&u8).Elem(), wire: []byte{0x09}, ok: true},
-			{name: "u8-ovf", kind: planKindUint, dst: reflect.ValueOf(&u8).Elem(), wire: encode(uint64(500))},
-			{name: "u8-err", kind: planKindUint, dst: reflect.ValueOf(&u8).Elem(), wire: []byte{0xc1}},
-			{name: "i8-ok", kind: planKindInt, dst: reflect.ValueOf(&i8).Elem(), wire: []byte{0xfe}, ok: true},
-			{name: "i8-ovf", kind: planKindInt, dst: reflect.ValueOf(&i8).Elem(), wire: encode(int64(500))},
-			{name: "i8-err", kind: planKindInt, dst: reflect.ValueOf(&i8).Elem(), wire: []byte{0xc1}},
-			{name: "f32-ok", kind: planKindFloat32, dst: reflect.ValueOf(&f32).Elem(), wire: encode(float32(1.5)), ok: true},
-			{name: "f32-err", kind: planKindFloat32, dst: reflect.ValueOf(&f32).Elem(), wire: []byte{0xc1}},
-		} {
-			d = newReflected(tc.wire)
-			err = d.decodeScalarFieldSlow(tc.dst, tc.kind)
-			if tc.ok && err != nil {
-				t.Fatalf("decodeScalarFieldSlow(%s) = %v", tc.name, err)
-			}
-
-			if !tc.ok && err == nil {
-				t.Fatalf("decodeScalarFieldSlow(%s) expected error", tc.name)
-			}
-		}
-
-		// decodePlanned direct error/overflow paths across all scalar kinds.
-		for _, tc := range []struct {
-			name string
-			dst  reflect.Value
-			wire []byte
-			ok   bool
-		}{
-			{name: "u64-ok", dst: reflect.ValueOf(&u64).Elem(), wire: []byte{0x05}, ok: true},
-			{name: "u64-err", dst: reflect.ValueOf(&u64).Elem(), wire: []byte{0xc1}},
-			{name: "i64-ok", dst: reflect.ValueOf(&i64).Elem(), wire: []byte{0xff}, ok: true},
-			{name: "i64-err", dst: reflect.ValueOf(&i64).Elem(), wire: []byte{0xc1}},
-			{name: "s-ok", dst: reflect.ValueOf(&str).Elem(), wire: []byte{0xa1, 'a'}, ok: true},
-			{name: "s-err", dst: reflect.ValueOf(&str).Elem(), wire: []byte{0xc1}},
-			{name: "b-ok", dst: reflect.ValueOf(&bl).Elem(), wire: []byte{0xc3}, ok: true},
-			{name: "b-err", dst: reflect.ValueOf(&bl).Elem(), wire: []byte{0xc1}},
-			{name: "f64-ok", dst: reflect.ValueOf(&f64).Elem(), wire: encode(float64(1.5)), ok: true},
-			{name: "f64-err", dst: reflect.ValueOf(&f64).Elem(), wire: []byte{0xc1}},
-			{name: "u8-ovf", dst: reflect.ValueOf(&u8).Elem(), wire: encode(uint64(500))},
-			{name: "u8-err", dst: reflect.ValueOf(&u8).Elem(), wire: []byte{0xc1}},
-			{name: "i8-ovf", dst: reflect.ValueOf(&i8).Elem(), wire: encode(int64(500))},
-			{name: "i8-err", dst: reflect.ValueOf(&i8).Elem(), wire: []byte{0xc1}},
-			{name: "f32-ok", dst: reflect.ValueOf(&f32).Elem(), wire: encode(float32(1.5)), ok: true},
-			{name: "bytes-ok", dst: reflect.ValueOf(&in.By).Elem(), wire: encode([]byte("ok")), ok: true},
-		} {
-			d = newReflected(tc.wire)
-			err = d.decodePlanned(tc.dst, loadReflectionPlan(tc.dst.Type()), 0)
-			if tc.ok && err != nil {
-				t.Fatalf("decodePlanned(%s) = %v", tc.name, err)
-			}
-
-			if !tc.ok && err == nil {
-				t.Fatalf("decodePlanned(%s) expected error", tc.name)
-			}
-		}
-	})
-
-	t.Run("single-element []any buffer and reader all wire tags", func(t *testing.T) {
-		var (
-			f32b [4]byte
-			f64b [8]byte
-		)
-
-		binary.BigEndian.PutUint32(f32b[:], math.Float32bits(1.5))
-		binary.BigEndian.PutUint64(f64b[:], math.Float64bits(2.5))
-		var items = [][]byte{
-			{0xc0},
-			{0x07},
-			{0xe5},
-			{0xc2},
-			{0xc3},
-			{0xa0},
-			appendSafetyString(nil, "hi"),
-			appendSafetyString(nil, strings.Repeat("a", 40)),
-			appendSafetyString(nil, strings.Repeat("b", 300)),
-			{0xcc, 0xc8},
-			{0xcd, 0x02, 0x00},
-			{0xce, 0x00, 0x01, 0x00, 0x00},
-			{0xcf, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00},
-			{0xd0, 0xfe},
-			{0xd1, 0xff, 0x00},
-			{0xd2, 0xff, 0xff, 0x00, 0x00},
-			{0xd3, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00},
-			append([]byte{0xca}, f32b[:]...),
-			append([]byte{0xcb}, f64b[:]...),
-			{0xc4, 0x02, 0xde, 0xad},
-			{0x91, 0x01},
-			{0x81, 0xa1, 'k', 0x01},
-		}
-
-		for _, raw := range items {
-			var wire = append([]byte{0x91}, raw...)
-			for _, mode := range []string{"buffer", "reader", "generic"} {
-				var (
-					out []any
-					dec *Decoder
-				)
-
-				switch mode {
-				case "buffer":
-					dec = NewDecoder(bytes.NewBuffer(append([]byte(nil), wire...)))
-				case "reader":
-					dec = NewDecoder(bytes.NewReader(wire))
-				default:
-					dec = NewDecoder(&decoderTestReader{data: wire, maxRead: 2})
-				}
-
-				if err := dec.Decode(&out); err != nil || len(out) != 1 {
-					t.Fatalf("single []any %s %x = (%+v, %v)", mode, raw[0], out, err)
-				}
-			}
-		}
-
-		// Multi-element []any with nested containers and str16/outlier across buffer/reader/generic.
-		var multi = []byte{0x96}
-		multi = append(multi, 0xa0)
-		multi = append(multi, appendSafetyString(nil, strings.Repeat("O", stringSlabMaxItem+10))...)
-		multi = append(multi, 0xc0)
-		multi = append(multi, 0x91, 0x02)
-		multi = append(multi, 0x81, 0xa1, 'x', 0x03)
-		multi = append(multi, 0xc4, 0x01, 0xaa)
+	for _, raw := range items {
+		var wire = append([]byte{0x91}, raw...)
 		for _, mode := range []string{"buffer", "reader", "generic"} {
 			var (
 				out []any
@@ -2035,269 +1998,300 @@ func TestDecoderCoverageEdgesSweep(t *testing.T) {
 
 			switch mode {
 			case "buffer":
-				dec = NewDecoder(bytes.NewBuffer(append([]byte(nil), multi...)))
+				dec = NewDecoder(bytes.NewBuffer(append([]byte(nil), wire...)))
 			case "reader":
-				dec = NewDecoder(bytes.NewReader(multi))
+				dec = NewDecoder(bytes.NewReader(wire))
 			default:
-				dec = NewDecoder(&decoderTestReader{data: multi, maxRead: 3})
+				dec = NewDecoder(&decoderTestReader{data: wire, maxRead: 2})
 			}
 
-			if err := dec.Decode(&out); err != nil || len(out) != 6 {
-				t.Fatalf("multi []any %s = (len %d, %v)", mode, len(out), err)
+			if err := dec.Decode(&out); err != nil || len(out) != 1 {
+				t.Fatalf("single []any %s %x = (%+v, %v)", mode, raw[0], out, err)
 			}
 		}
-	})
+	}
 
-	t.Run("concrete slice generic errors, fixed arrays, and decodeConcrete nil/depth", func(t *testing.T) {
-		// Nil/empty/wrong-type/overflow/truncation on concrete slices via generic reader.
+	// Multi-element []any with nested containers and str16/outlier across buffer/reader/generic.
+	var multi = []byte{0x96}
+	multi = append(multi, 0xa0)
+	multi = append(multi, appendSafetyString(nil, strings.Repeat("O", stringSlabMaxItem+10))...)
+	multi = append(multi, 0xc0)
+	multi = append(multi, 0x91, 0x02)
+	multi = append(multi, 0x81, 0xa1, 'x', 0x03)
+	multi = append(multi, 0xc4, 0x01, 0xaa)
+	for _, mode := range []string{"buffer", "reader", "generic"} {
 		var (
-			si   []int
-			si64 []int64
-			su64 []uint64
-			sf64 []float64
-			sb   []bool
-			ss   []string
+			out []any
+			dec *Decoder
 		)
 
-		for _, tc := range []struct {
-			name string
-			wire []byte
-			dst  any
-			ok   bool
-		}{
-			{name: "si-nil", wire: []byte{0xc0}, dst: &si, ok: true},
-			{name: "si-empty", wire: []byte{0x90}, dst: &si, ok: true},
-			{name: "si-bad-hdr", wire: []byte{0x01}, dst: &si},
-			{name: "si-bad-elem", wire: []byte{0x91, 0xa1, 'a'}, dst: &si},
-			{name: "si-trunc", wire: []byte{0x92, 0x01}, dst: &si},
-			{name: "si-ok-wide", wire: []byte{0x93, 0xd0, 0xfe, 0xd2, 0x00, 0x01, 0x00, 0x00, 0xce, 0x00, 0x01, 0x00, 0x00}, dst: &si, ok: true},
-			{name: "si64-nil", wire: []byte{0xc0}, dst: &si64, ok: true},
-			{name: "si64-bad-hdr", wire: []byte{0x01}, dst: &si64},
-			{name: "si64-bad-elem", wire: []byte{0x91, 0xc3}, dst: &si64},
-			{name: "su64-nil", wire: []byte{0xc0}, dst: &su64, ok: true},
-			{name: "su64-empty", wire: []byte{0x90}, dst: &su64, ok: true},
-			{name: "su64-bad-hdr", wire: []byte{0x01}, dst: &su64},
-			{name: "su64-bad-elem", wire: []byte{0x91, 0xff}, dst: &su64},
-			{name: "sf64-nil", wire: []byte{0xc0}, dst: &sf64, ok: true},
-			{name: "sf64-empty", wire: []byte{0x90}, dst: &sf64, ok: true},
-			{name: "sf64-bad-hdr", wire: []byte{0x01}, dst: &sf64},
-			{name: "sf64-bad-elem", wire: []byte{0x91, 0xc3}, dst: &sf64},
-			{name: "sb-nil", wire: []byte{0xc0}, dst: &sb, ok: true},
-			{name: "sb-empty", wire: []byte{0x90}, dst: &sb, ok: true},
-			{name: "sb-bad-hdr", wire: []byte{0x01}, dst: &sb},
-			{name: "sb-bad-elem", wire: []byte{0x91, 0x01}, dst: &sb},
-			{name: "ss-nil", wire: []byte{0xc0}, dst: &ss, ok: true},
-			{name: "ss-bad-hdr", wire: []byte{0x01}, dst: &ss},
-			{name: "ss-bad-elem", wire: []byte{0x91, 0x01}, dst: &ss},
-		} {
-			var err = NewDecoder(&decoderTestReader{data: tc.wire, maxRead: 2}).Decode(tc.dst)
-			if tc.ok && err != nil {
-				t.Fatalf("slice %s = %v", tc.name, err)
-			}
+		switch mode {
+		case "buffer":
+			dec = NewDecoder(bytes.NewBuffer(append([]byte(nil), multi...)))
+		case "reader":
+			dec = NewDecoder(bytes.NewReader(multi))
+		default:
+			dec = NewDecoder(&decoderTestReader{data: multi, maxRead: 3})
+		}
 
-			if !tc.ok && err == nil {
-				t.Fatalf("slice %s expected error", tc.name)
+		if err := dec.Decode(&out); err != nil || len(out) != 6 {
+			t.Fatalf("multi []any %s = (len %d, %v)", mode, len(out), err)
+		}
+	}
+}
+
+func testDecoderContainerErrors(t *testing.T) {
+	// Nil/empty/wrong-type/overflow/truncation on concrete slices via generic reader.
+	var (
+		si   []int
+		si64 []int64
+		su64 []uint64
+		sf64 []float64
+		sb   []bool
+		ss   []string
+	)
+
+	for _, tc := range []struct {
+		name string
+		wire []byte
+		dst  any
+		ok   bool
+	}{
+		{name: "si-nil", wire: []byte{0xc0}, dst: &si, ok: true},
+		{name: "si-empty", wire: []byte{0x90}, dst: &si, ok: true},
+		{name: "si-bad-hdr", wire: []byte{0x01}, dst: &si},
+		{name: "si-bad-elem", wire: []byte{0x91, 0xa1, 'a'}, dst: &si},
+		{name: "si-trunc", wire: []byte{0x92, 0x01}, dst: &si},
+		{name: "si-ok-wide", wire: []byte{0x93, 0xd0, 0xfe, 0xd2, 0x00, 0x01, 0x00, 0x00, 0xce, 0x00, 0x01, 0x00, 0x00}, dst: &si, ok: true},
+		{name: "si64-nil", wire: []byte{0xc0}, dst: &si64, ok: true},
+		{name: "si64-bad-hdr", wire: []byte{0x01}, dst: &si64},
+		{name: "si64-bad-elem", wire: []byte{0x91, 0xc3}, dst: &si64},
+		{name: "su64-nil", wire: []byte{0xc0}, dst: &su64, ok: true},
+		{name: "su64-empty", wire: []byte{0x90}, dst: &su64, ok: true},
+		{name: "su64-bad-hdr", wire: []byte{0x01}, dst: &su64},
+		{name: "su64-bad-elem", wire: []byte{0x91, 0xff}, dst: &su64},
+		{name: "sf64-nil", wire: []byte{0xc0}, dst: &sf64, ok: true},
+		{name: "sf64-empty", wire: []byte{0x90}, dst: &sf64, ok: true},
+		{name: "sf64-bad-hdr", wire: []byte{0x01}, dst: &sf64},
+		{name: "sf64-bad-elem", wire: []byte{0x91, 0xc3}, dst: &sf64},
+		{name: "sb-nil", wire: []byte{0xc0}, dst: &sb, ok: true},
+		{name: "sb-empty", wire: []byte{0x90}, dst: &sb, ok: true},
+		{name: "sb-bad-hdr", wire: []byte{0x01}, dst: &sb},
+		{name: "sb-bad-elem", wire: []byte{0x91, 0x01}, dst: &sb},
+		{name: "ss-nil", wire: []byte{0xc0}, dst: &ss, ok: true},
+		{name: "ss-bad-hdr", wire: []byte{0x01}, dst: &ss},
+		{name: "ss-bad-elem", wire: []byte{0x91, 0x01}, dst: &ss},
+	} {
+		var err = NewDecoder(&decoderTestReader{data: tc.wire, maxRead: 2}).Decode(tc.dst)
+		if tc.ok && err != nil {
+			t.Fatalf("slice %s = %v", tc.name, err)
+		}
+
+		if !tc.ok && err == nil {
+			t.Fatalf("slice %s expected error", tc.name)
+		}
+	}
+
+	// Multi-element []int, []uint64, []float64, []bool on generic reader with varied widths.
+	var (
+		gsi = []int{0, -1, 127, -128, 32767, -32768, 1 << 20, -1 << 20, math.MaxInt}
+		gsu = []uint64{0, 127, 200, 40000, 1 << 24, 1 << 40}
+		gsf = []float64{0, 1.5, -2.5, 3.25}
+		gsb = []bool{true, false, true, false}
+	)
+
+	for _, v := range []any{&gsi, &gsu, &gsf, &gsb} {
+		var w = encodeDecoderFixture(t, v)
+		if err := NewDecoder(&decoderTestReader{data: w, maxRead: 2}).Decode(v); err != nil {
+			t.Fatalf("generic slice %T = %v", v, err)
+		}
+	}
+
+	// Concrete container types with nil/type error hit decodeConcrete fallback lines.
+	var (
+		mss  map[string]string
+		msi  map[string]int
+		msi6 map[string]int64
+		msu6 map[string]uint64
+		msf6 map[string]float64
+		msb  map[string]bool
+		msa  map[string]any
+		maa  map[any]any
+	)
+
+	for _, dst := range []any{
+		&si, &si64, &su64, &sf64, &sb, &ss,
+		&mss, &msi, &msi6, &msu6, &msf6, &msb, &msa, &maa,
+	} {
+		if err := NewDecoder(bytes.NewReader([]byte{0xc0})).Decode(dst); err != nil {
+			t.Fatalf("nil into %T = %v", dst, err)
+		}
+	}
+
+	// Fixed array element errors across every scalar element kind.
+	var (
+		ab   [2]bool
+		ai   [2]int
+		ai64 [2]int64
+		au   [2]uint
+		au64 [2]uint64
+		af32 [2]float32
+		af64 [2]float64
+		as   [2]string
+		au8  [2]uint8
+		ai8  [2]int8
+	)
+
+	for _, tc := range []struct {
+		name string
+		wire []byte
+		dst  any
+	}{
+		{name: "ab", wire: []byte{0x92, 0x01, 0xc3}, dst: &ab},
+		{name: "ai", wire: []byte{0x92, 0xc3, 0x01}, dst: &ai},
+		{name: "ai64", wire: []byte{0x92, 0xc3, 0x01}, dst: &ai64},
+		{name: "au", wire: []byte{0x92, 0xff, 0x01}, dst: &au},
+		{name: "au64", wire: []byte{0x92, 0xff, 0x01}, dst: &au64},
+		{name: "af32", wire: []byte{0x92, 0xc3, 0x01}, dst: &af32},
+		{name: "af64", wire: []byte{0x92, 0xc3, 0x01}, dst: &af64},
+		{name: "as", wire: []byte{0x92, 0x01, 0xa1, 'a'}, dst: &as},
+		{name: "au8-ovf", wire: encodeDecoderFixture(t, []uint64{300, 1}), dst: &au8},
+		{name: "ai8-ovf", wire: encodeDecoderFixture(t, []int64{300, 1}), dst: &ai8},
+		{name: "hdr-err", wire: []byte{0x01}, dst: &ab},
+	} {
+		if err := NewDecoder(bytes.NewReader(tc.wire)).Decode(tc.dst); err == nil {
+			t.Fatalf("fixed array %s expected error", tc.name)
+		}
+	}
+
+	// Map and slice depth/visit limits.
+	var d = newFixtureDecoder([]byte{0x91, 0x01})
+	if _, _, err := d.decodeSliceHeader(maximumReflectionDepth-1, true); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("decodeSliceHeader max depth = %v", err)
+	}
+
+	d = newFixtureDecoder([]byte{0x81, 0xa1, 'a', 0x01})
+	if _, _, err := d.decodeMapHeader(maximumReflectionDepth-1, true); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("decodeMapHeader max depth = %v", err)
+	}
+
+	// decodePointerFast nil and decodeInterface error.
+	var ip *int
+	d = newFixtureDecoder([]byte{0xc0})
+	if err := d.decodePointerFast(loadReflectionPlan(reflect.TypeFor[*int]()), reflect.ValueOf(&ip).Elem(), 0); err != nil {
+		t.Fatalf("decodePointerFast nil = %v", err)
+	}
+
+	var iface any
+	d = newFixtureDecoder([]byte{0xc1})
+	if err := d.decodeInterface(nil, reflect.ValueOf(&iface).Elem(), 0xc1, 0); err == nil {
+		t.Fatal("decodeInterface expected error")
+	}
+}
+
+func testDecoderStringSliceFields(t *testing.T) {
+	type doc struct {
+		Tags []string
+		Name string
+	}
+
+	var (
+		bigOut = strings.Repeat("O", stringSlabMaxItem+16)
+		str8   = strings.Repeat("a", 40)
+		str16  = strings.Repeat("b", 300)
+		good   = doc{
+			Tags: []string{"", "x", str8, str16, bigOut, "end"},
+			Name: "ok",
+		}
+		goodWire = encodeDecoderFixture(t, &good)
+		badElem  = appendSafetyMapHeader(nil, 1)
+	)
+
+	badElem = appendSafetyString(badElem, "Tags")
+	badElem = append(badElem, 0x92, 0xa1, 'a', 0x01)
+	var badKeyWire = appendSafetyMapHeader(nil, 2)
+	badKeyWire = appendSafetyString(badKeyWire, "Tags")
+	badKeyWire = append(badKeyWire, 0x92, 0xa1, 'a', 0xa1, 'b')
+	badKeyWire = append(badKeyWire, 0x01, 0x02)
+	var badHdr = appendSafetyMapHeader(nil, 1)
+	badHdr = appendSafetyString(badHdr, "Tags")
+	badHdr = append(badHdr, 0x01)
+
+	for _, mode := range []string{"buffer", "reader", "generic"} {
+		var newDec = func(wire []byte) (out *Decoder) {
+			switch mode {
+			case "buffer":
+				return NewDecoder(bytes.NewBuffer(append([]byte(nil), wire...)))
+			case "reader":
+				return NewDecoder(bytes.NewReader(wire))
+			default:
+				return NewDecoder(&decoderTestReader{data: wire, maxRead: 3})
 			}
 		}
 
-		// Multi-element []int, []uint64, []float64, []bool on generic reader with varied widths.
-		var gsi = []int{0, -1, 127, -128, 32767, -32768, 1 << 20, -1 << 20, math.MaxInt}
-		var gsu = []uint64{0, 127, 200, 40000, 1 << 24, 1 << 40}
-		var gsf = []float64{0, 1.5, -2.5, 3.25}
-		var gsb = []bool{true, false, true, false}
-		for _, v := range []any{&gsi, &gsu, &gsf, &gsb} {
-			var w = encode(v)
-			if err := NewDecoder(&decoderTestReader{data: w, maxRead: 2}).Decode(v); err != nil {
-				t.Fatalf("generic slice %T = %v", v, err)
+		var out doc
+		if err := newDec(goodWire).Decode(&out); err != nil || !reflect.DeepEqual(out, good) {
+			t.Fatalf("doc %s good = (%+v, %v)", mode, out, err)
+		}
+
+		for _, bad := range [][]byte{badElem, badHdr} {
+			if err := newDec(bad).Decode(&out); err == nil {
+				t.Fatalf("doc %s expected error", mode)
 			}
 		}
 
-		// Concrete container types with nil/type error hit decodeConcrete fallback lines.
-		var (
-			mss  map[string]string
-			msi  map[string]int
-			msi6 map[string]int64
-			msu6 map[string]uint64
-			msf6 map[string]float64
-			msb  map[string]bool
-			msa  map[string]any
-			maa  map[any]any
-		)
+		// Truncated []string inside struct at every cut point.
+		for cut := 1; cut < len(goodWire); cut += 19 {
+			_ = newDec(goodWire[:cut]).Decode(&out)
+		}
 
-		for _, dst := range []any{
-			&si, &si64, &su64, &sf64, &sb, &ss,
-			&mss, &msi, &msi6, &msu6, &msf6, &msb, &msa, &maa,
-		} {
-			if err := NewDecoder(bytes.NewReader([]byte{0xc0})).Decode(dst); err != nil {
-				t.Fatalf("nil into %T = %v", dst, err)
+		_ = newDec(badKeyWire).Decode(&out)
+	}
+
+	// Batched map[string]any errors and truncation across buffer, reader, and generic.
+	var mapWire = appendSafetyMapHeader(nil, 4)
+	mapWire = appendSafetyString(mapWire, "")
+	mapWire = append(mapWire, 0x01)
+	mapWire = appendSafetyString(mapWire, bigOut)
+	mapWire = appendSafetyString(mapWire, "")
+	mapWire = appendSafetyString(mapWire, str8)
+	mapWire = appendSafetyString(mapWire, str16)
+	mapWire = appendSafetyString(mapWire, "z")
+	mapWire = append(mapWire, 0xc0)
+	var badMapKey = appendSafetyMapHeader(nil, 3)
+	badMapKey = append(badMapKey, 0x01, 0x02, 0xa1, 'a', 0x03, 0xa1, 'b', 0x04)
+	var badMapVal = appendSafetyMapHeader(nil, 3)
+	badMapVal = append(badMapVal, 0xa1, 'a', 0xc1, 0xa1, 'b', 0x03, 0xa1, 'c', 0x04)
+
+	for _, mode := range []string{"buffer", "reader", "generic"} {
+		var newDec = func(wire []byte) (out *Decoder) {
+			switch mode {
+			case "buffer":
+				return NewDecoder(bytes.NewBuffer(append([]byte(nil), wire...)))
+			case "reader":
+				return NewDecoder(bytes.NewReader(wire))
+			default:
+				return NewDecoder(&decoderTestReader{data: wire, maxRead: 2})
 			}
 		}
 
-		// Fixed array element errors across every scalar element kind.
-		var (
-			ab   [2]bool
-			ai   [2]int
-			ai64 [2]int64
-			au   [2]uint
-			au64 [2]uint64
-			af32 [2]float32
-			af64 [2]float64
-			as   [2]string
-			au8  [2]uint8
-			ai8  [2]int8
-		)
-
-		for _, tc := range []struct {
-			name string
-			wire []byte
-			dst  any
-		}{
-			{name: "ab", wire: []byte{0x92, 0x01, 0xc3}, dst: &ab},
-			{name: "ai", wire: []byte{0x92, 0xc3, 0x01}, dst: &ai},
-			{name: "ai64", wire: []byte{0x92, 0xc3, 0x01}, dst: &ai64},
-			{name: "au", wire: []byte{0x92, 0xff, 0x01}, dst: &au},
-			{name: "au64", wire: []byte{0x92, 0xff, 0x01}, dst: &au64},
-			{name: "af32", wire: []byte{0x92, 0xc3, 0x01}, dst: &af32},
-			{name: "af64", wire: []byte{0x92, 0xc3, 0x01}, dst: &af64},
-			{name: "as", wire: []byte{0x92, 0x01, 0xa1, 'a'}, dst: &as},
-			{name: "au8-ovf", wire: encode([]uint64{300, 1}), dst: &au8},
-			{name: "ai8-ovf", wire: encode([]int64{300, 1}), dst: &ai8},
-			{name: "hdr-err", wire: []byte{0x01}, dst: &ab},
-		} {
-			if err := NewDecoder(bytes.NewReader(tc.wire)).Decode(tc.dst); err == nil {
-				t.Fatalf("fixed array %s expected error", tc.name)
-			}
+		var m map[string]any
+		if err := newDec(mapWire).Decode(&m); err != nil || len(m) != 4 {
+			t.Fatalf("map[string]any %s = (len %d, %v)", mode, len(m), err)
 		}
 
-		// Map and slice depth/visit limits.
-		var d = newReflected([]byte{0x91, 0x01})
-		if _, _, err := d.decodeSliceHeader(maximumReflectionDepth-1, true); !errors.Is(err, ErrLimitExceeded) {
-			t.Fatalf("decodeSliceHeader max depth = %v", err)
+		if err := newDec(badMapKey).Decode(&m); err == nil {
+			t.Fatalf("map[string]any %s badMapKey expected err", mode)
 		}
 
-		d = newReflected([]byte{0x81, 0xa1, 'a', 0x01})
-		if _, _, err := d.decodeMapHeader(maximumReflectionDepth-1, true); !errors.Is(err, ErrLimitExceeded) {
-			t.Fatalf("decodeMapHeader max depth = %v", err)
+		if err := newDec(badMapVal).Decode(&m); err == nil {
+			t.Fatalf("map[string]any %s badMapVal expected err", mode)
 		}
 
-		// decodePointerFast nil and decodeInterface error.
-		var ip *int
-		d = newReflected([]byte{0xc0})
-		if err := d.decodePointerFast(loadReflectionPlan(reflect.TypeFor[*int]()), reflect.ValueOf(&ip).Elem(), 0); err != nil {
-			t.Fatalf("decodePointerFast nil = %v", err)
+		for cut := 1; cut < len(mapWire); cut += 17 {
+			_ = newDec(mapWire[:cut]).Decode(&m)
 		}
-
-		var iface any
-		d = newReflected([]byte{0xc1})
-		if err := d.decodeInterface(nil, reflect.ValueOf(&iface).Elem(), 0xc1, 0); err == nil {
-			t.Fatal("decodeInterface expected error")
-		}
-	})
-
-	t.Run("struct cursor []string field edges across all 3 backends", func(t *testing.T) {
-		type doc struct {
-			Tags []string
-			Name string
-		}
-
-		var (
-			bigOut = strings.Repeat("O", stringSlabMaxItem+16)
-			str8   = strings.Repeat("a", 40)
-			str16  = strings.Repeat("b", 300)
-			good   = doc{
-				Tags: []string{"", "x", str8, str16, bigOut, "end"},
-				Name: "ok",
-			}
-			goodWire = encode(&good)
-			badElem  = appendSafetyMapHeader(nil, 1)
-		)
-
-		badElem = appendSafetyString(badElem, "Tags")
-		badElem = append(badElem, 0x92, 0xa1, 'a', 0x01)
-		var badKeyWire = appendSafetyMapHeader(nil, 2)
-		badKeyWire = appendSafetyString(badKeyWire, "Tags")
-		badKeyWire = append(badKeyWire, 0x92, 0xa1, 'a', 0xa1, 'b')
-		badKeyWire = append(badKeyWire, 0x01, 0x02)
-		var badHdr = appendSafetyMapHeader(nil, 1)
-		badHdr = appendSafetyString(badHdr, "Tags")
-		badHdr = append(badHdr, 0x01)
-
-		for _, mode := range []string{"buffer", "reader", "generic"} {
-			var newDec = func(wire []byte) *Decoder {
-				switch mode {
-				case "buffer":
-					return NewDecoder(bytes.NewBuffer(append([]byte(nil), wire...)))
-				case "reader":
-					return NewDecoder(bytes.NewReader(wire))
-				default:
-					return NewDecoder(&decoderTestReader{data: wire, maxRead: 3})
-				}
-			}
-
-			var out doc
-			if err := newDec(goodWire).Decode(&out); err != nil || !reflect.DeepEqual(out, good) {
-				t.Fatalf("doc %s good = (%+v, %v)", mode, out, err)
-			}
-
-			for _, bad := range [][]byte{badElem, badHdr} {
-				if err := newDec(bad).Decode(&out); err == nil {
-					t.Fatalf("doc %s expected error", mode)
-				}
-			}
-
-			// Truncated []string inside struct at every cut point.
-			for cut := 1; cut < len(goodWire); cut += 19 {
-				_ = newDec(goodWire[:cut]).Decode(&out)
-			}
-
-			_ = newDec(badKeyWire).Decode(&out)
-		}
-
-		// Batched map[string]any errors and truncation across buffer, reader, and generic.
-		var mapWire = appendSafetyMapHeader(nil, 4)
-		mapWire = appendSafetyString(mapWire, "")
-		mapWire = append(mapWire, 0x01)
-		mapWire = appendSafetyString(mapWire, bigOut)
-		mapWire = appendSafetyString(mapWire, "")
-		mapWire = appendSafetyString(mapWire, str8)
-		mapWire = appendSafetyString(mapWire, str16)
-		mapWire = appendSafetyString(mapWire, "z")
-		mapWire = append(mapWire, 0xc0)
-		var badMapKey = appendSafetyMapHeader(nil, 3)
-		badMapKey = append(badMapKey, 0x01, 0x02, 0xa1, 'a', 0x03, 0xa1, 'b', 0x04)
-		var badMapVal = appendSafetyMapHeader(nil, 3)
-		badMapVal = append(badMapVal, 0xa1, 'a', 0xc1, 0xa1, 'b', 0x03, 0xa1, 'c', 0x04)
-
-		for _, mode := range []string{"buffer", "reader", "generic"} {
-			var newDec = func(wire []byte) *Decoder {
-				switch mode {
-				case "buffer":
-					return NewDecoder(bytes.NewBuffer(append([]byte(nil), wire...)))
-				case "reader":
-					return NewDecoder(bytes.NewReader(wire))
-				default:
-					return NewDecoder(&decoderTestReader{data: wire, maxRead: 2})
-				}
-			}
-
-			var m map[string]any
-			if err := newDec(mapWire).Decode(&m); err != nil || len(m) != 4 {
-				t.Fatalf("map[string]any %s = (len %d, %v)", mode, len(m), err)
-			}
-
-			if err := newDec(badMapKey).Decode(&m); err == nil {
-				t.Fatalf("map[string]any %s badMapKey expected err", mode)
-			}
-
-			if err := newDec(badMapVal).Decode(&m); err == nil {
-				t.Fatalf("map[string]any %s badMapVal expected err", mode)
-			}
-
-			for cut := 1; cut < len(mapWire); cut += 17 {
-				_ = newDec(mapWire[:cut]).Decode(&m)
-			}
-		}
-	})
+	}
 }
 
 func TestDecoderCoverageEdgesPass2(t *testing.T) {
