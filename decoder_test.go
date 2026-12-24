@@ -3848,3 +3848,181 @@ func TestDecoderEncodeeDecodeeZeroAlloc(t *testing.T) {
 		t.Fatalf("roundtrip = %+v, want %+v", got, want)
 	}
 }
+
+func TestDecoderScalarMapBatchBoundaries(t *testing.T) {
+	t.Run("int", func(t *testing.T) { testDecoderScalarMapBatches(t, -33000) })
+	t.Run("int64", func(t *testing.T) { testDecoderScalarMapBatches(t, int64(-1<<40)) })
+	t.Run("uint64", func(t *testing.T) { testDecoderScalarMapBatches(t, uint64(1<<40)) })
+	t.Run("float64", func(t *testing.T) { testDecoderScalarMapBatches(t, 1.25) })
+	t.Run("bool", func(t *testing.T) { testDecoderScalarMapBatches(t, false) })
+	t.Run("string", func(t *testing.T) { testDecoderScalarMapBatches(t, "value") })
+}
+
+func testDecoderScalarMapBatches[T any](t *testing.T, value T) {
+	t.Helper()
+	var (
+		shortKeys = make([]string, stringMapSlabBatch+1)
+		longKeys  = []string{
+			strings.Repeat("a", stringSlabMaxItem),
+			strings.Repeat("b", stringSlabMaxItem-1),
+			"cc",
+			strings.Repeat("d", stringSlabMaxItem+1),
+			"tail",
+		}
+	)
+
+	for index := range shortKeys {
+		shortKeys[index] = fmt.Sprintf("key-%02d", index)
+	}
+
+	t.Run("entry capacity", func(t *testing.T) {
+		requireDecoderScalarMapBatch(t, shortKeys, value)
+	})
+	t.Run("byte capacity", func(t *testing.T) {
+		requireDecoderScalarMapBatch(t, longKeys, value)
+	})
+}
+
+func requireDecoderScalarMapBatch[T any](t *testing.T, keys []string, value T) {
+	t.Helper()
+	var (
+		body bytes.Buffer
+		w    = NewWriter(&body)
+		e    = NewEncoder(&body)
+		want = make(map[string]T, len(keys))
+		err  error
+	)
+
+	if err = w.EncodeMapHeader(uint32(len(keys))); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, key := range keys {
+		if err = w.EncodeString(key); err != nil {
+			t.Fatal(err)
+		}
+
+		if err = e.Encode(value); err != nil {
+			t.Fatal(err)
+		}
+
+		want[key] = value
+	}
+
+	if err = w.EncodeBool(true); err != nil {
+		t.Fatal(err)
+	}
+
+	checkDecoderValueAndTail(t, body.Bytes(), want)
+}
+
+func TestDecoderAnyStringByteCapacity(t *testing.T) {
+	var (
+		items = make([]any, stringSlabSize/240+2)
+		wire  bytes.Buffer
+		err   error
+	)
+
+	for index := range items {
+		items[index] = strings.Repeat(string(rune('a'+index)), 240)
+	}
+
+	var encoder = NewEncoder(&wire)
+	if err = encoder.Encode(items); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = encoder.Encode(true); err != nil {
+		t.Fatal(err)
+	}
+
+	checkDecoderValueAndTail(t, wire.Bytes(), items)
+}
+
+func TestDecoderDynamicMapStringBatchCarry(t *testing.T) {
+	// The sixth key fits with the pending strings, but its fixstr value forces a flush.
+	var (
+		longValue = strings.Repeat("v", 196)
+		wire      bytes.Buffer
+		want      = make(map[string]any)
+		err       error
+	)
+
+	var writer = NewWriter(&wire)
+	const pairs = 7
+	if err = writer.EncodeMapHeader(pairs); err != nil {
+		t.Fatal(err)
+	}
+
+	for index := range pairs {
+		var key = fmt.Sprintf("key-%02d", index)
+		if err = writer.EncodeString(key); err != nil {
+			t.Fatal(err)
+		}
+
+		var value = longValue
+		if index == 5 {
+			value = "short-str"
+		}
+
+		if err = writer.EncodeString(value); err != nil {
+			t.Fatal(err)
+		}
+
+		want[key] = value
+	}
+
+	if err = writer.EncodeBool(true); err != nil {
+		t.Fatal(err)
+	}
+
+	checkDecoderValueAndTail(t, wire.Bytes(), want)
+}
+
+func TestDecoderDynamicMapLongSingleKey(t *testing.T) {
+	var (
+		key    = strings.Repeat("k", 300)
+		wire   bytes.Buffer
+		writer = NewWriter(&wire)
+		err    error
+	)
+
+	if err = writer.EncodeMapHeader(1); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = writer.EncodeString(key); err != nil {
+		t.Fatal(err)
+	}
+
+	// Str8 permits an empty string even though Encoder uses fixstr for it.
+	_, _ = wire.Write([]byte{0xd9, 0, 0xc3})
+	checkDecoderValueAndTail(t, wire.Bytes(), map[string]any{key: ""})
+}
+
+// Each wire ends with true so an over-read is observable on every source.
+func checkDecoderValueAndTail[T any](t *testing.T, wire []byte, want T) {
+	t.Helper()
+	for _, source := range decoderReuseReaders() {
+		t.Run(source.name, func(t *testing.T) {
+			var (
+				d    = NewDecoder(source.make(wire))
+				got  T
+				next bool
+				err  error
+			)
+
+			if err = d.Decode(&got); err != nil {
+				t.Fatal(err)
+			}
+
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("decoded %#v, want %#v", got, want)
+			}
+
+			if err = d.Decode(&next); err != nil || !next {
+				t.Fatalf("trailing bool = %t, %v, want true", next, err)
+			}
+		})
+	}
+}
