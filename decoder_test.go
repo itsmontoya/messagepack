@@ -4582,3 +4582,17 @@ func TestDecoderIgnoredFieldReadError(t *testing.T) {
 		})
 	}
 }
+
+func TestDecoderStringMapOutlierAfterPendingPair(t *testing.T) {
+	// Fix the order on the wire so the large value flushes a pending pair.
+	var (
+		large = strings.Repeat("z", stringSlabMaxItem+1)
+		wire  = []byte{0x82, 0xa1, 'a', 0xa1, 'v', 0xa1, 'b', 0xda}
+		want  = map[string]string{"a": "v", "b": large}
+	)
+
+	wire = binary.BigEndian.AppendUint16(wire, uint16(len(large)))
+	wire = append(wire, large...)
+	wire = append(wire, 0xc3)
+	checkDecoderValueAndTail(t, wire, want)
+}
