@@ -12,98 +12,6 @@ import (
 	"testing"
 )
 
-type safetyMyAny any
-
-type safetyNamedInt64Slice []int64
-
-type safetyNamedStringInt64Map map[string]int64
-
-type safetyNamedFloat32 float32
-
-type safetyValSliceHook []int64
-
-func (v safetyValSliceHook) EncodeMessagePack(w Writer) (err error) {
-	return w.EncodeString("val-slice-hook")
-}
-
-type safetyPtrSliceHook []int64
-
-func (v *safetyPtrSliceHook) EncodeMessagePack(w Writer) (err error) {
-	return w.EncodeString("ptr-slice-hook")
-}
-
-func (v *safetyPtrSliceHook) DecodeMessagePack(r Reader) (err error) {
-	var text string
-	if text, err = r.DecodeString(); err != nil {
-		return err
-	}
-
-	if text != "ptr-slice-hook" {
-		return ErrInvalidFormat
-	}
-
-	*v = safetyPtrSliceHook{99}
-	return nil
-}
-
-type safetyValMapHook map[string]int64
-
-func (v safetyValMapHook) EncodeMessagePack(w Writer) (err error) {
-	return w.EncodeString("val-map-hook")
-}
-
-type safetyPtrMapHook map[string]int64
-
-func (v *safetyPtrMapHook) EncodeMessagePack(w Writer) (err error) {
-	return w.EncodeString("ptr-map-hook")
-}
-
-func (v *safetyPtrMapHook) DecodeMessagePack(r Reader) (err error) {
-	var text string
-	if text, err = r.DecodeString(); err != nil {
-		return err
-	}
-
-	if text != "ptr-map-hook" {
-		return ErrInvalidFormat
-	}
-
-	*v = safetyPtrMapHook{"hook": 7}
-	return nil
-}
-
-type safetyValFloat32Hook float32
-
-func (v safetyValFloat32Hook) EncodeMessagePack(w Writer) (err error) {
-	return w.EncodeString("val-f32-hook")
-}
-
-type safetyPtrFloat32Hook float32
-
-func (v *safetyPtrFloat32Hook) EncodeMessagePack(w Writer) (err error) {
-	return w.EncodeString("ptr-f32-hook")
-}
-
-func (v *safetyPtrFloat32Hook) DecodeMessagePack(r Reader) (err error) {
-	var text string
-	if text, err = r.DecodeString(); err != nil {
-		return err
-	}
-
-	if text != "ptr-f32-hook" {
-		return ErrInvalidFormat
-	}
-
-	*v = safetyPtrFloat32Hook(12.5)
-	return nil
-}
-
-type safetyFuncWriter func(p []byte) (n int, err error)
-
-func (w safetyFuncWriter) Write(p []byte) (n int, err error) {
-	return w(p)
-}
-
 func buildSafetyAnySlice(levels int, leaf any) (out any) {
 	out = leaf
 	for index := 0; index < levels; index++ {
@@ -841,10 +749,10 @@ func TestBatchConcreteSliceEncodeParity(t *testing.T) {
 
 	t.Run("pointer slice depth parity inside []any", func(t *testing.T) {
 		var (
-			nonEmpty = []int64{1}
-			empty    = []int64{}
-			nilPtr   *[]int64
-			cases    = []struct {
+			nonEmpty    = []int64{1}
+			empty       = []int64{}
+			nilPtr      *[]int64
+			parityCases = []struct {
 				name    string
 				fast    any
 				generic any
@@ -880,7 +788,7 @@ func TestBatchConcreteSliceEncodeParity(t *testing.T) {
 			}
 		)
 
-		for _, tt := range cases {
+		for _, tt := range parityCases {
 			t.Run(tt.name, func(t *testing.T) {
 				var (
 					fastBuf    bytes.Buffer
@@ -3079,15 +2987,15 @@ func TestCloseBufferReleaseAndResetReuse(t *testing.T) {
 				var (
 					dec     = NewDecoder(src.build())
 					stashed Reader
-					capture = &decoderTestDecodee{decode: func(r Reader) (err error) {
+					capture = &decoderTestDecodee{decode: func(r Reader) (decodeErr error) {
 						stashed = r
 						var text string
-						text, err = r.DecodeString()
-						if err == nil && text != exact32KiB {
+						text, decodeErr = r.DecodeString()
+						if decodeErr == nil && text != exact32KiB {
 							return ErrInvalidFormat
 						}
 
-						return err
+						return decodeErr
 					}}
 					record payloadRecord
 				)
@@ -6121,7 +6029,7 @@ func TestHotPathStreamingEncoderCoalescing(t *testing.T) {
 				wantBuf  bytes.Buffer
 			)
 
-			value.Mid = &encoderTestEncodee{encode: func(w Writer) (err error) { return w.EncodeUint64(2) }}
+			value.Mid = &encoderTestEncodee{encode: func(w Writer) (decodeErr error) { return w.EncodeUint64(2) }}
 			if err = NewEncoder(&wantBuf).Encode(&value); err != nil {
 				t.Fatalf("reference Encode = %v", err)
 			}
@@ -6940,28 +6848,6 @@ func TestTier4ExtraAdversarialCases(t *testing.T) {
 			}
 		})
 	})
-}
-
-type v060ReentryHook struct {
-	mode  string
-	seen  bool
-	value int64
-}
-
-func (h *v060ReentryHook) DecodeMessagePack(r Reader) (err error) {
-	if h.value, err = r.DecodeInt64(); err != nil {
-		return err
-	}
-
-	h.seen = true
-	switch h.mode {
-	case "reset-buffer":
-		r.Reset(bytes.NewBuffer([]byte{0xa1, 'B', 0x09}))
-	case "limit-small":
-		err = r.SetLimits(ReaderLimits{MaxPayloadBytes: 2})
-	}
-
-	return err
 }
 
 func TestV060StructAndStreamDecodeSafety(t *testing.T) {
