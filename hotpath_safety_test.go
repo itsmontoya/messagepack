@@ -5674,495 +5674,501 @@ func testSlabOwnership(t *testing.T) {
 }
 
 func TestHotPathStreamingEncoderCoalescing(t *testing.T) {
-	t.Run("wire parity and single write coalescing", func(t *testing.T) {
-		type mixedLargeRecord struct {
-			ID      uint64
-			Label   string
-			BigText string
-			BigBin  []byte
-			Counts  []int64
-			Tags    []string
-			Active  bool
+	t.Run("wire parity and single write coalescing", testStreamWireCoalescing)
+	t.Run("direct Writer remains immediate and unbuffered", testImmediateWrites)
+	t.Run("short write and failing writer", testStreamWriteErrors)
+	t.Run("Encodee hook calling Writer.Reset mid-encode", testStreamHookReset)
+	t.Run("bounded stage memory on huge streams and zero warmed allocations", testStreamStageBounds)
+}
+
+func testStreamWireCoalescing(t *testing.T) {
+	type mixedLargeRecord struct {
+		ID      uint64
+		Label   string
+		BigText string
+		BigBin  []byte
+		Counts  []int64
+		Tags    []string
+		Active  bool
+	}
+
+	var (
+		domain  = newHotPathDomainRecord()
+		message = applicationMessage{
+			ID:      7,
+			Name:    "Ada",
+			Active:  true,
+			Score:   1.5,
+			Payload: []byte{1, 2},
+			Samples: [2]int64{-1, 2},
 		}
+		largeInts = make([]int64, 512)
+		largeTags = []string{"a", strings.Repeat("t", stageMaxSize+64), "z"}
+	)
 
-		var (
-			domain  = newHotPathDomainRecord()
-			message = applicationMessage{
-				ID:      7,
-				Name:    "Ada",
-				Active:  true,
-				Score:   1.5,
-				Payload: []byte{1, 2},
-				Samples: [2]int64{-1, 2},
-			}
-			largeInts = make([]int64, 512)
-			largeTags = []string{"a", strings.Repeat("t", stageMaxSize+64), "z"}
-		)
+	for index := range largeInts {
+		largeInts[index] = int64(index)*1000 - 250000
+	}
 
-		for index := range largeInts {
-			largeInts[index] = int64(index)*1000 - 250000
+	var (
+		mixed = mixedLargeRecord{
+			ID:      99,
+			Label:   "header",
+			BigText: strings.Repeat("s", stageMaxSize+128),
+			BigBin:  bytes.Repeat([]byte{0x5a}, payloadBufferSize+77),
+			Counts:  largeInts,
+			Tags:    largeTags,
+			Active:  true,
 		}
-
-		var (
-			mixed = mixedLargeRecord{
-				ID:      99,
-				Label:   "header",
-				BigText: strings.Repeat("s", stageMaxSize+128),
-				BigBin:  bytes.Repeat([]byte{0x5a}, payloadBufferSize+77),
-				Counts:  largeInts,
-				Tags:    largeTags,
-				Active:  true,
-			}
-			tests = []struct {
-				name            string
-				value           any
-				wantSingleWrite bool
-				unorderedMap    bool
-			}{
-				{name: "domain struct reflect", value: &domain, wantSingleWrite: true},
-				{name: "typed encodee message", value: &message, wantSingleWrite: true},
-				{name: "empty struct", value: &struct{}{}, wantSingleWrite: true},
-				{name: "small slice int64", value: []int64{-32, -1, 0, 127, 1 << 40}, wantSingleWrite: true},
-				{name: "large slice int64", value: largeInts},
-				{name: "single-key map", value: map[string]int64{"k": -12345}, wantSingleWrite: true},
-				{name: "map string int64", value: newHotPathMapStringInt64(16), wantSingleWrite: true, unorderedMap: true},
-				{name: "map string any", value: newHotPathMapStringAny(), wantSingleWrite: true, unorderedMap: true},
-				{name: "mixed large struct", value: &mixed},
-			}
-		)
-
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				var (
-					wantBuf bytes.Buffer
-					stream  = &encoderTestWriter{}
-					enc     = NewEncoder(stream)
-					err     error
-				)
-
-				if err = NewEncoder(&wantBuf).Encode(tt.value); err != nil {
-					t.Fatalf("buffer Encode = %v", err)
-				}
-
-				if err = enc.Encode(tt.value); err != nil {
-					t.Fatalf("stream Encode = %v", err)
-				}
-
-				if tt.unorderedMap {
-					if len(stream.data) != wantBuf.Len() {
-						t.Fatalf("stream wire len %d != buffer wire len %d", len(stream.data), wantBuf.Len())
-					}
-
-					var (
-						got  any
-						want any
-					)
-
-					if err = NewDecoder(bytes.NewReader(stream.data)).Decode(&got); err != nil {
-						t.Fatalf("decode stream map = %v", err)
-					}
-
-					if err = NewDecoder(bytes.NewReader(wantBuf.Bytes())).Decode(&want); err != nil {
-						t.Fatalf("decode buffer map = %v", err)
-					}
-
-					if !reflect.DeepEqual(got, want) {
-						t.Fatalf("decoded stream map differs from buffer map")
-					}
-				} else if !bytes.Equal(stream.data, wantBuf.Bytes()) {
-					t.Fatalf("stream wire len %d differs from buffer wire len %d", len(stream.data), wantBuf.Len())
-				}
-
-				if tt.wantSingleWrite && stream.writes != 1 {
-					t.Fatalf("stream writes = %d, want 1", stream.writes)
-				}
-
-				if stream.maxRequest > payloadBufferSize {
-					t.Fatalf("maxRequest = %d, exceeds %d", stream.maxRequest, payloadBufferSize)
-				}
-
-				if stream.flushes != 0 || stream.closes != 0 {
-					t.Fatalf("stream flushed (%d) or closed (%d)", stream.flushes, stream.closes)
-				}
-
-				if enc.reflected.writer.state.bufferWriter != nil {
-					t.Fatal("staging bufferWriter remained attached after Encode")
-				}
-
-				if err = enc.Close(); err != nil {
-					t.Fatalf("Close = %v", err)
-				}
-
-				if enc.stage != nil || enc.reflected.writer.state.buffer != nil {
-					t.Fatal("Close retained stage or payload buffer")
-				}
-			})
+		tests = []struct {
+			name            string
+			value           any
+			wantSingleWrite bool
+			unorderedMap    bool
+		}{
+			{name: "domain struct reflect", value: &domain, wantSingleWrite: true},
+			{name: "typed encodee message", value: &message, wantSingleWrite: true},
+			{name: "empty struct", value: &struct{}{}, wantSingleWrite: true},
+			{name: "small slice int64", value: []int64{-32, -1, 0, 127, 1 << 40}, wantSingleWrite: true},
+			{name: "large slice int64", value: largeInts},
+			{name: "single-key map", value: map[string]int64{"k": -12345}, wantSingleWrite: true},
+			{name: "map string int64", value: newHotPathMapStringInt64(16), wantSingleWrite: true, unorderedMap: true},
+			{name: "map string any", value: newHotPathMapStringAny(), wantSingleWrite: true, unorderedMap: true},
+			{name: "mixed large struct", value: &mixed},
 		}
-	})
+	)
 
-	t.Run("direct Writer remains immediate and unbuffered", func(t *testing.T) {
-		var (
-			stream = &encoderTestWriter{}
-			w      = NewWriter(stream)
-			err    error
-		)
-
-		if err = w.EncodeMapHeader(1); err != nil || stream.writes != 1 || !bytes.Equal(stream.data, []byte{0x81}) {
-			t.Fatalf("EncodeMapHeader = (%v, %d writes, %x)", err, stream.writes, stream.data)
-		}
-
-		if err = w.EncodeString("k"); err != nil || stream.writes != 3 || !bytes.Equal(stream.data, []byte{0x81, 0xa1, 'k'}) {
-			t.Fatalf("EncodeString = (%v, %d writes, %x)", err, stream.writes, stream.data)
-		}
-
-		if err = w.EncodeInt64(42); err != nil || stream.writes != 4 || !bytes.Equal(stream.data, []byte{0x81, 0xa1, 'k', 0x2a}) {
-			t.Fatalf("EncodeInt64 = (%v, %d writes, %x)", err, stream.writes, stream.data)
-		}
-	})
-
-	t.Run("short write and failing writer", func(t *testing.T) {
-		var (
-			writeErr  = errors.New("test: stream coalesced write failure")
-			customErr = errors.New("test: custom hook failure")
-			domain    = newHotPathDomainRecord()
-			message   = applicationMessage{
-				ID:      7,
-				Name:    "Ada",
-				Active:  true,
-				Score:   1.5,
-				Payload: []byte{1, 2},
-				Samples: [2]int64{-1, 2},
-			}
-			tests = []struct {
-				name    string
-				value   any
-				limit   int
-				limited bool
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				wantBuf bytes.Buffer
+				stream  = &encoderTestWriter{}
+				enc     = NewEncoder(stream)
 				err     error
-				wantErr error
-			}{
-				{name: "reflect short write 1B", value: &domain, limit: 1, limited: true, wantErr: io.ErrShortWrite},
-				{name: "reflect short write 32B", value: &domain, limit: 32, limited: true, wantErr: io.ErrShortWrite},
-				{name: "reflect partial error", value: &domain, limit: 11, limited: true, err: writeErr, wantErr: writeErr},
-				{name: "reflect zero write error", value: &domain, limited: true, err: writeErr, wantErr: writeErr},
-				{name: "encodee short write", value: &message, limit: 5, limited: true, wantErr: io.ErrShortWrite},
-				{name: "encodee partial error", value: &message, limit: 5, limited: true, err: writeErr, wantErr: writeErr},
-			}
-		)
+			)
 
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
+			if err = NewEncoder(&wantBuf).Encode(tt.value); err != nil {
+				t.Fatalf("buffer Encode = %v", err)
+			}
+
+			if err = enc.Encode(tt.value); err != nil {
+				t.Fatalf("stream Encode = %v", err)
+			}
+
+			if tt.unorderedMap {
+				if len(stream.data) != wantBuf.Len() {
+					t.Fatalf("stream wire len %d != buffer wire len %d", len(stream.data), wantBuf.Len())
+				}
+
 				var (
-					output = &encoderTestWriter{limit: tt.limit, limited: tt.limited, err: tt.err}
-					enc    = NewEncoder(output)
-					first  = enc.Encode(tt.value)
-					writes = output.writes
-					err    error
+					got  any
+					want any
 				)
 
-				if !errors.Is(first, tt.wantErr) || first == tt.wantErr {
-					t.Fatalf("Encode = %v, want wrapped %v", first, tt.wantErr)
+				if err = NewDecoder(bytes.NewReader(stream.data)).Decode(&got); err != nil {
+					t.Fatalf("decode stream map = %v", err)
 				}
 
-				if writes != 1 || len(output.data) != tt.limit {
-					t.Fatalf("writes = %d, accepted = %d, want (1, %d)", writes, len(output.data), tt.limit)
+				if err = NewDecoder(bytes.NewReader(wantBuf.Bytes())).Decode(&want); err != nil {
+					t.Fatalf("decode buffer map = %v", err)
 				}
 
-				if enc.reflected.writer.state.bufferWriter != nil {
-					t.Fatal("staging bufferWriter remained attached after failed Encode")
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("decoded stream map differs from buffer map")
 				}
+			} else if !bytes.Equal(stream.data, wantBuf.Bytes()) {
+				t.Fatalf("stream wire len %d differs from buffer wire len %d", len(stream.data), wantBuf.Len())
+			}
 
-				if err = enc.Encode(true); err != first || output.writes != writes {
-					t.Fatalf("terminal Encode = %v, writes %d, want (%v, %d)", err, output.writes, first, writes)
-				}
+			if tt.wantSingleWrite && stream.writes != 1 {
+				t.Fatalf("stream writes = %d, want 1", stream.writes)
+			}
 
-				if err = enc.Close(); err != first {
-					t.Fatalf("Close = %v, want %v", err, first)
-				}
-			})
+			if stream.maxRequest > payloadBufferSize {
+				t.Fatalf("maxRequest = %d, exceeds %d", stream.maxRequest, payloadBufferSize)
+			}
+
+			if stream.flushes != 0 || stream.closes != 0 {
+				t.Fatalf("stream flushed (%d) or closed (%d)", stream.flushes, stream.closes)
+			}
+
+			if enc.reflected.writer.state.bufferWriter != nil {
+				t.Fatal("staging bufferWriter remained attached after Encode")
+			}
+
+			if err = enc.Close(); err != nil {
+				t.Fatalf("Close = %v", err)
+			}
+
+			if enc.stage != nil || enc.reflected.writer.state.buffer != nil {
+				t.Fatal("Close retained stage or payload buffer")
+			}
+		})
+	}
+}
+
+func testImmediateWrites(t *testing.T) {
+	var (
+		stream = &encoderTestWriter{}
+		w      = NewWriter(stream)
+		err    error
+	)
+
+	if err = w.EncodeMapHeader(1); err != nil || stream.writes != 1 || !bytes.Equal(stream.data, []byte{0x81}) {
+		t.Fatalf("EncodeMapHeader = (%v, %d writes, %x)", err, stream.writes, stream.data)
+	}
+
+	if err = w.EncodeString("k"); err != nil || stream.writes != 3 || !bytes.Equal(stream.data, []byte{0x81, 0xa1, 'k'}) {
+		t.Fatalf("EncodeString = (%v, %d writes, %x)", err, stream.writes, stream.data)
+	}
+
+	if err = w.EncodeInt64(42); err != nil || stream.writes != 4 || !bytes.Equal(stream.data, []byte{0x81, 0xa1, 'k', 0x2a}) {
+		t.Fatalf("EncodeInt64 = (%v, %d writes, %x)", err, stream.writes, stream.data)
+	}
+}
+
+func testStreamWriteErrors(t *testing.T) {
+	var (
+		writeErr  = errors.New("test: stream coalesced write failure")
+		customErr = errors.New("test: custom hook failure")
+		domain    = newHotPathDomainRecord()
+		message   = applicationMessage{
+			ID:      7,
+			Name:    "Ada",
+			Active:  true,
+			Score:   1.5,
+			Payload: []byte{1, 2},
+			Samples: [2]int64{-1, 2},
 		}
+		tests = []struct {
+			name    string
+			value   any
+			limit   int
+			limited bool
+			err     error
+			wantErr error
+		}{
+			{name: "reflect short write 1B", value: &domain, limit: 1, limited: true, wantErr: io.ErrShortWrite},
+			{name: "reflect short write 32B", value: &domain, limit: 32, limited: true, wantErr: io.ErrShortWrite},
+			{name: "reflect partial error", value: &domain, limit: 11, limited: true, err: writeErr, wantErr: writeErr},
+			{name: "reflect zero write error", value: &domain, limited: true, err: writeErr, wantErr: writeErr},
+			{name: "encodee short write", value: &message, limit: 5, limited: true, wantErr: io.ErrShortWrite},
+			{name: "encodee partial error", value: &message, limit: 5, limited: true, err: writeErr, wantErr: writeErr},
+		}
+	)
 
-		t.Run("mid-encode flush failure stops huge encodee loop", func(t *testing.T) {
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			var (
-				output = &encoderPayloadWriter{failCall: 2, accept: 4, err: writeErr}
+				output = &encoderTestWriter{limit: tt.limit, limited: tt.limited, err: tt.err}
 				enc    = NewEncoder(output)
-				hook   = &encoderTestEncodee{encode: func(w Writer) (err error) {
-					for index := 0; index < 10000; index++ {
-						if err = w.EncodeInt64(int64(index) + 100000); err != nil {
-							return err
-						}
-					}
-					return nil
-				}}
-				first = enc.Encode(hook)
+				first  = enc.Encode(tt.value)
+				writes = output.writes
+				err    error
 			)
 
-			if !errors.Is(first, writeErr) || output.writes != 2 {
-				t.Fatalf("mid-encode flush = %v, writes %d, want wrapped %v after 2 writes", first, output.writes, writeErr)
+			if !errors.Is(first, tt.wantErr) || first == tt.wantErr {
+				t.Fatalf("Encode = %v, want wrapped %v", first, tt.wantErr)
 			}
 
-			if err := enc.Encode(true); err != first || output.writes != 2 {
-				t.Fatalf("post-failure Encode = %v, writes %d", err, output.writes)
+			if writes != 1 || len(output.data) != tt.limit {
+				t.Fatalf("writes = %d, accepted = %d, want (1, %d)", writes, len(output.data), tt.limit)
+			}
+
+			if enc.reflected.writer.state.bufferWriter != nil {
+				t.Fatal("staging bufferWriter remained attached after failed Encode")
+			}
+
+			if err = enc.Encode(true); err != first || output.writes != writes {
+				t.Fatalf("terminal Encode = %v, writes %d, want (%v, %d)", err, output.writes, first, writes)
+			}
+
+			if err = enc.Close(); err != first {
+				t.Fatalf("Close = %v, want %v", err, first)
 			}
 		})
+	}
 
-		t.Run("destination failure takes precedence over hook custom error", func(t *testing.T) {
-			var (
-				output = &encoderTestWriter{limit: 1, limited: true, err: writeErr}
-				enc    = NewEncoder(output)
-				hook   = &encoderTestEncodee{encode: func(w Writer) (err error) {
-					_ = w.EncodeString("staged")
-					return customErr
-				}}
-				first = enc.Encode(hook)
-			)
-
-			if !errors.Is(first, writeErr) || errors.Is(first, customErr) || output.writes != 1 {
-				t.Fatalf("Encode = %v, writes %d, want destination error", first, output.writes)
-			}
-		})
-	})
-
-	t.Run("Encodee hook calling Writer.Reset mid-encode", func(t *testing.T) {
-		t.Run("reset to another streaming io.Writer", func(t *testing.T) {
-			var (
-				firstDst  = &encoderTestWriter{}
-				secondDst = &encoderTestWriter{}
-				enc       = NewEncoder(firstDst)
-				hook      = &encoderTestEncodee{encode: func(w Writer) (err error) {
-					if err = w.EncodeUint64(1); err != nil {
-						return err
-					}
-
-					w.Reset(secondDst)
-					return w.EncodeUint64(2)
-				}}
-				err error
-			)
-
-			if err = enc.Encode(hook); err != nil {
-				t.Fatalf("Encode = %v", err)
-			}
-
-			if !bytes.Equal(firstDst.data, []byte{0x01}) || !bytes.Equal(secondDst.data, []byte{0x02}) {
-				t.Fatalf("first=%x second=%x, want (01, 02)", firstDst.data, secondDst.data)
-			}
-
-			if err = enc.Encode(uint64(3)); err != nil {
-				t.Fatalf("follow-up Encode = %v", err)
-			}
-
-			if !bytes.Equal(firstDst.data, []byte{0x01}) || !bytes.Equal(secondDst.data, []byte{0x02, 0x03}) {
-				t.Fatalf("after follow-up first=%x second=%x, want (01, 0203)", firstDst.data, secondDst.data)
-			}
-		})
-
-		t.Run("reset to bytes.Buffer", func(t *testing.T) {
-			var (
-				firstDst  = &encoderTestWriter{}
-				secondDst bytes.Buffer
-				enc       = NewEncoder(firstDst)
-				hook      = &encoderTestEncodee{encode: func(w Writer) (err error) {
-					if err = w.EncodeUint64(10); err != nil {
-						return err
-					}
-
-					w.Reset(&secondDst)
-					return w.EncodeUint64(20)
-				}}
-				err error
-			)
-
-			if err = enc.Encode(hook); err != nil {
-				t.Fatalf("Encode = %v", err)
-			}
-
-			if !bytes.Equal(firstDst.data, []byte{10}) || !bytes.Equal(secondDst.Bytes(), []byte{20}) {
-				t.Fatalf("first=%x second=%x, want (0a, 14)", firstDst.data, secondDst.Bytes())
-			}
-
-			if enc.reflected.writer.state.bufferWriter != &secondDst {
-				t.Fatal("expected bufferWriter to remain attached to reset bytes.Buffer")
-			}
-
-			if err = enc.Encode(uint64(30)); err != nil {
-				t.Fatalf("follow-up Encode = %v", err)
-			}
-
-			if !bytes.Equal(secondDst.Bytes(), []byte{20, 30}) {
-				t.Fatalf("second=%x, want 141e", secondDst.Bytes())
-			}
-		})
-
-		t.Run("reset to nil", func(t *testing.T) {
-			var (
-				firstDst = &encoderTestWriter{}
-				enc      = NewEncoder(firstDst)
-				hook     = &encoderTestEncodee{encode: func(w Writer) (err error) {
-					if err = w.EncodeUint64(7); err != nil {
-						return err
-					}
-
-					w.Reset(nil)
-					return w.EncodeUint64(8)
-				}}
-				err = enc.Encode(hook)
-			)
-
-			if !errors.Is(err, ErrUninitialized) {
-				t.Fatalf("Encode = %v, want ErrUninitialized", err)
-			}
-
-			if !bytes.Equal(firstDst.data, []byte{7}) {
-				t.Fatalf("first=%x, want 07", firstDst.data)
-			}
-		})
-
-		t.Run("reset to same streaming writer", func(t *testing.T) {
-			var (
-				dst  = &encoderTestWriter{}
-				enc  = NewEncoder(dst)
-				hook = &encoderTestEncodee{encode: func(w Writer) (err error) {
-					if err = w.EncodeUint64(1); err != nil {
-						return err
-					}
-
-					w.Reset(dst)
-					return w.EncodeUint64(2)
-				}}
-				err = enc.Encode(hook)
-			)
-
-			if err != nil || !bytes.Equal(dst.data, []byte{1, 2}) {
-				t.Fatalf("Encode = (%v, %x), want (nil, 0102)", err, dst.data)
-			}
-		})
-
-		t.Run("nested struct Encodee hook calling Reset", func(t *testing.T) {
-			type container struct {
-				Before uint64
-				Mid    *encoderTestEncodee
-				After  uint64
-			}
-
-			var (
-				firstDst  = &encoderTestWriter{}
-				secondDst = &encoderTestWriter{}
-				enc       = NewEncoder(firstDst)
-				value     = container{
-					Before: 1,
-					Mid: &encoderTestEncodee{encode: func(w Writer) (err error) {
-						if err = w.EncodeUint64(2); err != nil {
-							return err
-						}
-
-						w.Reset(secondDst)
-						return nil
-					}},
-					After: 3,
-				}
-				err = enc.Encode(&value)
-			)
-
-			if err != nil {
-				t.Fatalf("Encode = %v", err)
-			}
-
-			var (
-				combined = append(append([]byte(nil), firstDst.data...), secondDst.data...)
-				wantBuf  bytes.Buffer
-			)
-
-			value.Mid = &encoderTestEncodee{encode: func(w Writer) (decodeErr error) { return w.EncodeUint64(2) }}
-			if err = NewEncoder(&wantBuf).Encode(&value); err != nil {
-				t.Fatalf("reference Encode = %v", err)
-			}
-
-			if !bytes.Equal(combined, wantBuf.Bytes()) {
-				t.Fatalf("combined wire %x differs from reference %x", combined, wantBuf.Bytes())
-			}
-
-			if len(firstDst.data) == 0 || len(secondDst.data) == 0 {
-				t.Fatalf("expected split across destinations, got first=%d second=%d", len(firstDst.data), len(secondDst.data))
-			}
-		})
-	})
-
-	t.Run("bounded stage memory on huge streams and zero warmed allocations", func(t *testing.T) {
+	t.Run("mid-encode flush failure stops huge encodee loop", func(t *testing.T) {
 		var (
-			stream  = &encoderTestWriter{}
-			enc     = NewEncoder(stream)
-			wantBuf bytes.Buffer
-			hook    = &encoderTestEncodee{encode: func(w Writer) (err error) {
-				if err = w.EncodeArrayHeader(5000); err != nil {
-					return err
-				}
-
-				for index := 0; index < 5000; index++ {
+			output = &encoderPayloadWriter{failCall: 2, accept: 4, err: writeErr}
+			enc    = NewEncoder(output)
+			hook   = &encoderTestEncodee{encode: func(w Writer) (err error) {
+				for index := 0; index < 10000; index++ {
 					if err = w.EncodeInt64(int64(index) + 100000); err != nil {
 						return err
 					}
 				}
 				return nil
 			}}
+			first = enc.Encode(hook)
+		)
+
+		if !errors.Is(first, writeErr) || output.writes != 2 {
+			t.Fatalf("mid-encode flush = %v, writes %d, want wrapped %v after 2 writes", first, output.writes, writeErr)
+		}
+
+		if err := enc.Encode(true); err != first || output.writes != 2 {
+			t.Fatalf("post-failure Encode = %v, writes %d", err, output.writes)
+		}
+	})
+
+	t.Run("destination failure takes precedence over hook custom error", func(t *testing.T) {
+		var (
+			output = &encoderTestWriter{limit: 1, limited: true, err: writeErr}
+			enc    = NewEncoder(output)
+			hook   = &encoderTestEncodee{encode: func(w Writer) (err error) {
+				_ = w.EncodeString("staged")
+				return customErr
+			}}
+			first = enc.Encode(hook)
+		)
+
+		if !errors.Is(first, writeErr) || errors.Is(first, customErr) || output.writes != 1 {
+			t.Fatalf("Encode = %v, writes %d, want destination error", first, output.writes)
+		}
+	})
+}
+
+func testStreamHookReset(t *testing.T) {
+	t.Run("reset to another streaming io.Writer", func(t *testing.T) {
+		var (
+			firstDst  = &encoderTestWriter{}
+			secondDst = &encoderTestWriter{}
+			enc       = NewEncoder(firstDst)
+			hook      = &encoderTestEncodee{encode: func(w Writer) (err error) {
+				if err = w.EncodeUint64(1); err != nil {
+					return err
+				}
+
+				w.Reset(secondDst)
+				return w.EncodeUint64(2)
+			}}
 			err error
 		)
 
-		if err = NewEncoder(&wantBuf).Encode(hook); err != nil {
-			t.Fatalf("reference Encode = %v", err)
+		if err = enc.Encode(hook); err != nil {
+			t.Fatalf("Encode = %v", err)
 		}
+
+		if !bytes.Equal(firstDst.data, []byte{0x01}) || !bytes.Equal(secondDst.data, []byte{0x02}) {
+			t.Fatalf("first=%x second=%x, want (01, 02)", firstDst.data, secondDst.data)
+		}
+
+		if err = enc.Encode(uint64(3)); err != nil {
+			t.Fatalf("follow-up Encode = %v", err)
+		}
+
+		if !bytes.Equal(firstDst.data, []byte{0x01}) || !bytes.Equal(secondDst.data, []byte{0x02, 0x03}) {
+			t.Fatalf("after follow-up first=%x second=%x, want (01, 0203)", firstDst.data, secondDst.data)
+		}
+	})
+
+	t.Run("reset to bytes.Buffer", func(t *testing.T) {
+		var (
+			firstDst  = &encoderTestWriter{}
+			secondDst bytes.Buffer
+			enc       = NewEncoder(firstDst)
+			hook      = &encoderTestEncodee{encode: func(w Writer) (err error) {
+				if err = w.EncodeUint64(10); err != nil {
+					return err
+				}
+
+				w.Reset(&secondDst)
+				return w.EncodeUint64(20)
+			}}
+			err error
+		)
 
 		if err = enc.Encode(hook); err != nil {
-			t.Fatalf("stream Encode = %v", err)
+			t.Fatalf("Encode = %v", err)
 		}
 
-		if !bytes.Equal(stream.data, wantBuf.Bytes()) {
-			t.Fatal("huge stream wire mismatch")
+		if !bytes.Equal(firstDst.data, []byte{10}) || !bytes.Equal(secondDst.Bytes(), []byte{20}) {
+			t.Fatalf("first=%x second=%x, want (0a, 14)", firstDst.data, secondDst.Bytes())
 		}
 
-		if stream.maxRequest > payloadBufferSize {
-			t.Fatalf("maxRequest = %d, exceeds %d", stream.maxRequest, payloadBufferSize)
+		if enc.reflected.writer.state.bufferWriter != &secondDst {
+			t.Fatal("expected bufferWriter to remain attached to reset bytes.Buffer")
 		}
 
-		if enc.stage == nil || enc.stage.Cap() > stageMaxSize*2 {
-			t.Fatalf("stage buffer cap = %d, want bounded <= %d", enc.stage.Cap(), stageMaxSize*2)
+		if err = enc.Encode(uint64(30)); err != nil {
+			t.Fatalf("follow-up Encode = %v", err)
+		}
+
+		if !bytes.Equal(secondDst.Bytes(), []byte{20, 30}) {
+			t.Fatalf("second=%x, want 141e", secondDst.Bytes())
+		}
+	})
+
+	t.Run("reset to nil", func(t *testing.T) {
+		var (
+			firstDst = &encoderTestWriter{}
+			enc      = NewEncoder(firstDst)
+			hook     = &encoderTestEncodee{encode: func(w Writer) (err error) {
+				if err = w.EncodeUint64(7); err != nil {
+					return err
+				}
+
+				w.Reset(nil)
+				return w.EncodeUint64(8)
+			}}
+			err = enc.Encode(hook)
+		)
+
+		if !errors.Is(err, ErrUninitialized) {
+			t.Fatalf("Encode = %v, want ErrUninitialized", err)
+		}
+
+		if !bytes.Equal(firstDst.data, []byte{7}) {
+			t.Fatalf("first=%x, want 07", firstDst.data)
+		}
+	})
+
+	t.Run("reset to same streaming writer", func(t *testing.T) {
+		var (
+			dst  = &encoderTestWriter{}
+			enc  = NewEncoder(dst)
+			hook = &encoderTestEncodee{encode: func(w Writer) (err error) {
+				if err = w.EncodeUint64(1); err != nil {
+					return err
+				}
+
+				w.Reset(dst)
+				return w.EncodeUint64(2)
+			}}
+			err = enc.Encode(hook)
+		)
+
+		if err != nil || !bytes.Equal(dst.data, []byte{1, 2}) {
+			t.Fatalf("Encode = (%v, %x), want (nil, 0102)", err, dst.data)
+		}
+	})
+
+	t.Run("nested struct Encodee hook calling Reset", func(t *testing.T) {
+		type container struct {
+			Before uint64
+			Mid    *encoderTestEncodee
+			After  uint64
 		}
 
 		var (
-			domain  = newHotPathDomainRecord()
-			message = applicationMessage{
-				ID:      7,
-				Name:    "Ada",
-				Active:  true,
-				Score:   1.5,
-				Payload: []byte{1, 2},
-				Samples: [2]int64{-1, 2},
+			firstDst  = &encoderTestWriter{}
+			secondDst = &encoderTestWriter{}
+			enc       = NewEncoder(firstDst)
+			value     = container{
+				Before: 1,
+				Mid: &encoderTestEncodee{encode: func(w Writer) (err error) {
+					if err = w.EncodeUint64(2); err != nil {
+						return err
+					}
+
+					w.Reset(secondDst)
+					return nil
+				}},
+				After: 3,
 			}
-			discardEnc = NewEncoder(io.Discard)
+			err = enc.Encode(&value)
 		)
 
-		if err = discardEnc.Encode(&domain); err != nil {
-			t.Fatal(err)
+		if err != nil {
+			t.Fatalf("Encode = %v", err)
 		}
 
-		if err = discardEnc.Encode(&message); err != nil {
-			t.Fatal(err)
+		var (
+			combined = append(append([]byte(nil), firstDst.data...), secondDst.data...)
+			wantBuf  bytes.Buffer
+		)
+
+		value.Mid = &encoderTestEncodee{encode: func(w Writer) (decodeErr error) { return w.EncodeUint64(2) }}
+		if err = NewEncoder(&wantBuf).Encode(&value); err != nil {
+			t.Fatalf("reference Encode = %v", err)
 		}
 
-		var reflectAllocs = testing.AllocsPerRun(100, func() {
-			err = discardEnc.Encode(&domain)
-		})
-		if err != nil || reflectAllocs != 0 {
-			t.Fatalf("warmed streaming reflect Encode = %v, %.0f allocs, want 0", err, reflectAllocs)
+		if !bytes.Equal(combined, wantBuf.Bytes()) {
+			t.Fatalf("combined wire %x differs from reference %x", combined, wantBuf.Bytes())
 		}
 
-		var typedAllocs = testing.AllocsPerRun(100, func() {
-			err = discardEnc.Encode(&message)
-		})
-		if err != nil || typedAllocs != 0 {
-			t.Fatalf("warmed streaming typed Encode = %v, %.0f allocs, want 0", err, typedAllocs)
+		if len(firstDst.data) == 0 || len(secondDst.data) == 0 {
+			t.Fatalf("expected split across destinations, got first=%d second=%d", len(firstDst.data), len(secondDst.data))
 		}
 	})
+}
+
+func testStreamStageBounds(t *testing.T) {
+	var (
+		stream  = &encoderTestWriter{}
+		enc     = NewEncoder(stream)
+		wantBuf bytes.Buffer
+		hook    = &encoderTestEncodee{encode: func(w Writer) (err error) {
+			if err = w.EncodeArrayHeader(5000); err != nil {
+				return err
+			}
+
+			for index := 0; index < 5000; index++ {
+				if err = w.EncodeInt64(int64(index) + 100000); err != nil {
+					return err
+				}
+			}
+			return nil
+		}}
+		err error
+	)
+
+	if err = NewEncoder(&wantBuf).Encode(hook); err != nil {
+		t.Fatalf("reference Encode = %v", err)
+	}
+
+	if err = enc.Encode(hook); err != nil {
+		t.Fatalf("stream Encode = %v", err)
+	}
+
+	if !bytes.Equal(stream.data, wantBuf.Bytes()) {
+		t.Fatal("huge stream wire mismatch")
+	}
+
+	if stream.maxRequest > payloadBufferSize {
+		t.Fatalf("maxRequest = %d, exceeds %d", stream.maxRequest, payloadBufferSize)
+	}
+
+	if enc.stage == nil || enc.stage.Cap() > stageMaxSize*2 {
+		t.Fatalf("stage buffer cap = %d, want bounded <= %d", enc.stage.Cap(), stageMaxSize*2)
+	}
+
+	var (
+		domain  = newHotPathDomainRecord()
+		message = applicationMessage{
+			ID:      7,
+			Name:    "Ada",
+			Active:  true,
+			Score:   1.5,
+			Payload: []byte{1, 2},
+			Samples: [2]int64{-1, 2},
+		}
+		discardEnc = NewEncoder(io.Discard)
+	)
+
+	if err = discardEnc.Encode(&domain); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = discardEnc.Encode(&message); err != nil {
+		t.Fatal(err)
+	}
+
+	var reflectAllocs = testing.AllocsPerRun(100, func() {
+		err = discardEnc.Encode(&domain)
+	})
+	if err != nil || reflectAllocs != 0 {
+		t.Fatalf("warmed streaming reflect Encode = %v, %.0f allocs, want 0", err, reflectAllocs)
+	}
+
+	var typedAllocs = testing.AllocsPerRun(100, func() {
+		err = discardEnc.Encode(&message)
+	})
+	if err != nil || typedAllocs != 0 {
+		t.Fatalf("warmed streaming typed Encode = %v, %.0f allocs, want 0", err, typedAllocs)
+	}
 }
 
 func TestStreamingReaderNoOverRead(t *testing.T) {
@@ -6183,10 +6189,10 @@ func TestStreamingReaderNoOverRead(t *testing.T) {
 			name:   "struct",
 			frame1: frameStruct{ID: 1, Name: "alpha", Tags: []string{"a", "b"}},
 			frame2: frameStruct{ID: 2, Name: "beta", Tags: []string{"c"}},
-			newTarget: func() any {
+			newTarget: func() (result any) {
 				return new(frameStruct)
 			},
-			equal: func(got any, want any) bool {
+			equal: func(got any, want any) (matches bool) {
 				return reflect.DeepEqual(*got.(*frameStruct), want.(frameStruct))
 			},
 		},
@@ -6194,10 +6200,10 @@ func TestStreamingReaderNoOverRead(t *testing.T) {
 			name:   "map[string]any",
 			frame1: map[string]any{"k": "v", "n": uint64(42)},
 			frame2: map[string]any{"other": true},
-			newTarget: func() any {
+			newTarget: func() (result any) {
 				return new(map[string]any)
 			},
-			equal: func(got any, want any) bool {
+			equal: func(got any, want any) (matches bool) {
 				return reflect.DeepEqual(*got.(*map[string]any), want.(map[string]any))
 			},
 		},
@@ -6205,10 +6211,10 @@ func TestStreamingReaderNoOverRead(t *testing.T) {
 			name:   "[]any",
 			frame1: []any{uint64(1), "two", true, nil},
 			frame2: []any{"three", uint64(4)},
-			newTarget: func() any {
+			newTarget: func() (result any) {
 				return new([]any)
 			},
-			equal: func(got any, want any) bool {
+			equal: func(got any, want any) (matches bool) {
 				return reflect.DeepEqual(*got.(*[]any), want.([]any))
 			},
 		},
@@ -6216,10 +6222,10 @@ func TestStreamingReaderNoOverRead(t *testing.T) {
 			name:   "[]string",
 			frame1: []string{"one", "two", "three"},
 			frame2: []string{"four", "five"},
-			newTarget: func() any {
+			newTarget: func() (result any) {
 				return new([]string)
 			},
-			equal: func(got any, want any) bool {
+			equal: func(got any, want any) (matches bool) {
 				return reflect.DeepEqual(*got.(*[]string), want.([]string))
 			},
 		},
@@ -6227,10 +6233,10 @@ func TestStreamingReaderNoOverRead(t *testing.T) {
 			name:   "[]int64",
 			frame1: []int64{-5, 0, 127, 100000},
 			frame2: []int64{-999999, 42},
-			newTarget: func() any {
+			newTarget: func() (result any) {
 				return new([]int64)
 			},
-			equal: func(got any, want any) bool {
+			equal: func(got any, want any) (matches bool) {
 				return reflect.DeepEqual(*got.(*[]int64), want.([]int64))
 			},
 		},
@@ -6238,10 +6244,10 @@ func TestStreamingReaderNoOverRead(t *testing.T) {
 			name:   "map[string]int64",
 			frame1: map[string]int64{"a": -1, "b": 2},
 			frame2: map[string]int64{"c": 3},
-			newTarget: func() any {
+			newTarget: func() (result any) {
 				return new(map[string]int64)
 			},
-			equal: func(got any, want any) bool {
+			equal: func(got any, want any) (matches bool) {
 				return reflect.DeepEqual(*got.(*map[string]int64), want.(map[string]int64))
 			},
 		},
@@ -6249,10 +6255,10 @@ func TestStreamingReaderNoOverRead(t *testing.T) {
 			name:   "map[string]string",
 			frame1: map[string]string{"x": "foo", "y": "bar"},
 			frame2: map[string]string{"z": "baz"},
-			newTarget: func() any {
+			newTarget: func() (result any) {
 				return new(map[string]string)
 			},
-			equal: func(got any, want any) bool {
+			equal: func(got any, want any) (matches bool) {
 				return reflect.DeepEqual(*got.(*map[string]string), want.(map[string]string))
 			},
 		},
@@ -6260,10 +6266,10 @@ func TestStreamingReaderNoOverRead(t *testing.T) {
 			name:   "map[string]int",
 			frame1: map[string]int{"a": -100, "b": 42, "c": 100000},
 			frame2: map[string]int{"d": 7, "e": -9},
-			newTarget: func() any {
+			newTarget: func() (result any) {
 				return new(map[string]int)
 			},
-			equal: func(got any, want any) bool {
+			equal: func(got any, want any) (matches bool) {
 				return reflect.DeepEqual(*got.(*map[string]int), want.(map[string]int))
 			},
 		},
@@ -6271,10 +6277,10 @@ func TestStreamingReaderNoOverRead(t *testing.T) {
 			name:   "map[string]uint64",
 			frame1: map[string]uint64{"u1": 1, "u2": 200, "u3": 1 << 40},
 			frame2: map[string]uint64{"u4": 40000, "u5": 0},
-			newTarget: func() any {
+			newTarget: func() (result any) {
 				return new(map[string]uint64)
 			},
-			equal: func(got any, want any) bool {
+			equal: func(got any, want any) (matches bool) {
 				return reflect.DeepEqual(*got.(*map[string]uint64), want.(map[string]uint64))
 			},
 		},
@@ -6282,10 +6288,10 @@ func TestStreamingReaderNoOverRead(t *testing.T) {
 			name:   "map[string]float64",
 			frame1: map[string]float64{"f1": 1.5, "f2": -2.25},
 			frame2: map[string]float64{"f3": 0.125, "f4": 3.5},
-			newTarget: func() any {
+			newTarget: func() (result any) {
 				return new(map[string]float64)
 			},
-			equal: func(got any, want any) bool {
+			equal: func(got any, want any) (matches bool) {
 				return reflect.DeepEqual(*got.(*map[string]float64), want.(map[string]float64))
 			},
 		},
@@ -6293,10 +6299,10 @@ func TestStreamingReaderNoOverRead(t *testing.T) {
 			name:   "map[string]bool",
 			frame1: map[string]bool{"t": true, "f": false},
 			frame2: map[string]bool{"x": false, "y": true},
-			newTarget: func() any {
+			newTarget: func() (result any) {
 				return new(map[string]bool)
 			},
-			equal: func(got any, want any) bool {
+			equal: func(got any, want any) (matches bool) {
 				return reflect.DeepEqual(*got.(*map[string]bool), want.(map[string]bool))
 			},
 		},
@@ -6315,10 +6321,10 @@ func TestStreamingReaderNoOverRead(t *testing.T) {
 				"after":  "tail",
 			},
 			frame2: map[string]any{"k": "v", "ok": false},
-			newTarget: func() any {
+			newTarget: func() (result any) {
 				return new(map[string]any)
 			},
-			equal: func(got any, want any) bool {
+			equal: func(got any, want any) (matches bool) {
 				if reflect.DeepEqual(*got.(*map[string]any), want.(map[string]any)) {
 					return true
 				}
