@@ -4026,3 +4026,88 @@ func checkDecoderValueAndTail[T any](t *testing.T, wire []byte, want T) {
 		})
 	}
 }
+
+func TestDecoderScalarMapTruncation(t *testing.T) {
+	t.Run("int", func(t *testing.T) { testDecoderScalarMapTruncation[int](t, []byte{0xd2, 0xff}) })
+	t.Run("int64", func(t *testing.T) { testDecoderScalarMapTruncation[int64](t, []byte{0xd3, 0xff}) })
+	t.Run("uint64", func(t *testing.T) { testDecoderScalarMapTruncation[uint64](t, []byte{0xcf, 1}) })
+	t.Run("float64", func(t *testing.T) { testDecoderScalarMapTruncation[float64](t, []byte{0xcb, 0x3f}) })
+	t.Run("bool", func(t *testing.T) { testDecoderScalarMapTruncation[bool](t, []byte{0xc3}) })
+	t.Run("string", func(t *testing.T) { testDecoderScalarMapTruncation[string](t, []byte{0xd9, 0x06, 'x'}) })
+}
+
+func testDecoderScalarMapTruncation[T any](t *testing.T, partialValue []byte) {
+	t.Helper()
+	// The first fragment ends in an outlier key. The second supplies that
+	// key but omits its value. The third cuts a typed value short.
+	var (
+		outlier    = strings.Repeat("x", stringSlabMaxItem+1)
+		encodedKey = []byte{0x82, 0xda, byte(len(outlier) >> 8), byte(len(outlier))}
+		cases      = []struct {
+			name string
+			wire []byte
+		}{
+			{name: "outlier key body", wire: append(bytes.Clone(encodedKey), 'x')},
+			{name: "outlier key without value", wire: append(bytes.Clone(encodedKey), outlier...)},
+			{name: "first value", wire: append([]byte{0x82, 0xa1, 'a'}, partialValue...)},
+		}
+	)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requireDecoderMapTruncation[T](t, tc.wire)
+		})
+	}
+}
+
+func requireDecoderMapTruncation[T any](t *testing.T, wire []byte) {
+	t.Helper()
+	for _, source := range decoderReuseReaders() {
+		t.Run(source.name, func(t *testing.T) {
+			var (
+				d      = NewDecoder(source.make(wire))
+				target map[string]T
+				err    error
+			)
+
+			if err = d.Decode(&target); !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("Decode = %v, want unexpected EOF", err)
+			}
+
+			if retryErr := d.Decode(&target); retryErr != err {
+				t.Fatalf("Decode after failure = %v, want %v", retryErr, err)
+			}
+		})
+	}
+}
+
+func TestDecoderArrayTailTags(t *testing.T) {
+	var tests = []struct {
+		name string
+		wire []byte
+		want any
+	}{
+		{name: "signed int tail", wire: []byte{0x92, 0x01, 0xd1, 0xfe, 0xff}, want: []int{1, -257}},
+		{name: "unsigned slice signed tag", wire: []byte{0x92, 0x01, 0xd1, 0x01, 0x02}, want: []uint64{1, 258}},
+		{name: "unsigned slice signed 64-bit tag", wire: []byte{0x92, 0x01, 0xd3, 0, 0, 0, 0, 0, 0, 0x01, 0x02}, want: []uint64{1, 258}},
+		{name: "float32 tail", wire: []byte{0x92, 0xcb, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0, 0xca, 0x40, 0, 0, 0}, want: []float64{1, 2}},
+		{name: "empty str8 tail", wire: []byte{0x92, 0xa1, 'x', 0xd9, 0}, want: []string{"x", ""}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, source := range decoderReuseReaders() {
+				t.Run(source.name, func(t *testing.T) {
+					var target = reflect.New(reflect.TypeOf(tc.want))
+					if err := NewDecoder(source.make(tc.wire)).Decode(target.Interface()); err != nil {
+						t.Fatal(err)
+					}
+
+					if got := target.Elem().Interface(); !reflect.DeepEqual(got, tc.want) {
+						t.Fatalf("decoded %v, want %v", got, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
