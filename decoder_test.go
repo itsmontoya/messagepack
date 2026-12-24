@@ -3061,3 +3061,216 @@ func TestDecoderCoverageEdgesPass3(t *testing.T) {
 		}
 	})
 }
+
+func TestDecoderScalarMapBatchBoundaries(t *testing.T) {
+	t.Run("int", func(t *testing.T) { testDecoderScalarMapBatches(t, -33000) })
+	t.Run("int64", func(t *testing.T) { testDecoderScalarMapBatches(t, int64(-1<<40)) })
+	t.Run("uint64", func(t *testing.T) { testDecoderScalarMapBatches(t, uint64(1<<40)) })
+	t.Run("float64", func(t *testing.T) { testDecoderScalarMapBatches(t, 1.25) })
+	t.Run("bool", func(t *testing.T) { testDecoderScalarMapBatches(t, false) })
+	t.Run("string", func(t *testing.T) { testDecoderScalarMapBatches(t, "value") })
+}
+
+func testDecoderScalarMapBatches[T comparable](t *testing.T, value T) {
+	t.Helper()
+	var (
+		shortKeys = make([]string, stringMapSlabBatch+1)
+		longKeys  = []string{
+			strings.Repeat("a", stringSlabMaxItem),
+			strings.Repeat("b", stringSlabMaxItem-1),
+			"cc",
+			strings.Repeat("d", stringSlabMaxItem+1),
+			"tail",
+		}
+	)
+
+	for index := range shortKeys {
+		shortKeys[index] = fmt.Sprintf("key-%02d", index)
+	}
+
+	t.Run("entry capacity", func(t *testing.T) {
+		requireDecoderScalarMapBatch(t, shortKeys, value)
+	})
+	t.Run("byte capacity", func(t *testing.T) {
+		requireDecoderScalarMapBatch(t, longKeys, value)
+	})
+}
+
+func requireDecoderScalarMapBatch[T comparable](t *testing.T, keys []string, value T) {
+	t.Helper()
+	var (
+		body bytes.Buffer
+		w    = NewWriter(&body)
+		e    = NewEncoder(&body)
+		want = make(map[string]T, len(keys))
+		err  error
+	)
+
+	if err = w.EncodeMapHeader(uint32(len(keys))); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, key := range keys {
+		if err = w.EncodeString(key); err != nil {
+			t.Fatal(err)
+		}
+
+		if err = e.Encode(value); err != nil {
+			t.Fatal(err)
+		}
+
+		want[key] = value
+	}
+
+	if err = w.EncodeBool(true); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, source := range []struct {
+		name string
+		r    io.Reader
+	}{
+		{name: "buffer", r: bytes.NewBuffer(bytes.Clone(body.Bytes()))},
+		{name: "bytes reader", r: bytes.NewReader(body.Bytes())},
+		{name: "stream", r: &decoderTestReader{data: body.Bytes(), maxRead: 19}},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			var (
+				d         = NewDecoder(source.r)
+				got       map[string]T
+				next      bool
+				decodeErr error
+			)
+
+			if decodeErr = d.Decode(&got); decodeErr != nil {
+				t.Fatal(decodeErr)
+			}
+
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("decoded %d entries, want %d entries with matching keys and values", len(got), len(want))
+			}
+
+			if decodeErr = d.Decode(&next); decodeErr != nil || !next {
+				t.Fatalf("decode after map = %t, %v", next, decodeErr)
+			}
+		})
+	}
+}
+
+func TestDecoderAnyStringByteCapacity(t *testing.T) {
+	var (
+		items = make([]any, stringSlabSize/240+2)
+		wire  bytes.Buffer
+		err   error
+	)
+
+	for index := range items {
+		items[index] = strings.Repeat(string(rune('a'+index)), 240)
+	}
+
+	var encoder = NewEncoder(&wire)
+	if err = encoder.Encode(items); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = encoder.Encode(true); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, source := range []struct {
+		name string
+		r    io.Reader
+	}{
+		{name: "buffer", r: bytes.NewBuffer(bytes.Clone(wire.Bytes()))},
+		{name: "bytes reader", r: bytes.NewReader(wire.Bytes())},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			var (
+				d         = NewDecoder(source.r)
+				got       []any
+				next      bool
+				decodeErr error
+			)
+
+			if decodeErr = d.Decode(&got); decodeErr != nil {
+				t.Fatal(decodeErr)
+			}
+
+			if !reflect.DeepEqual(got, items) {
+				t.Fatalf("decoded %d strings, want %d matching strings", len(got), len(items))
+			}
+
+			if decodeErr = d.Decode(&next); decodeErr != nil || !next {
+				t.Fatalf("decode after array = %t, %v", next, decodeErr)
+			}
+		})
+	}
+}
+
+func TestDecoderDynamicMapStringBatchCarry(t *testing.T) {
+	// The sixth key fits with the pending strings, but its fixstr value forces a flush.
+	var (
+		longValue = strings.Repeat("v", 196)
+		wire      bytes.Buffer
+		want      = make(map[string]any)
+		err       error
+	)
+
+	var writer = NewWriter(&wire)
+	const pairs = 7
+	if err = writer.EncodeMapHeader(pairs); err != nil {
+		t.Fatal(err)
+	}
+
+	for index := range pairs {
+		var key = fmt.Sprintf("key-%02d", index)
+		if err = writer.EncodeString(key); err != nil {
+			t.Fatal(err)
+		}
+
+		var value = longValue
+		if index == 5 {
+			value = "short-str"
+		}
+
+		if err = writer.EncodeString(value); err != nil {
+			t.Fatal(err)
+		}
+
+		want[key] = value
+	}
+
+	if err = writer.EncodeBool(true); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, source := range []struct {
+		name string
+		r    io.Reader
+	}{
+		{name: "buffer", r: bytes.NewBuffer(bytes.Clone(wire.Bytes()))},
+		{name: "bytes reader", r: bytes.NewReader(wire.Bytes())},
+		{name: "stream", r: &decoderTestReader{data: wire.Bytes(), maxRead: 19}},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			var (
+				d         = NewDecoder(source.r)
+				got       map[string]any
+				next      bool
+				decodeErr error
+			)
+
+			if decodeErr = d.Decode(&got); decodeErr != nil {
+				t.Fatal(decodeErr)
+			}
+
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("decoded %d entries, want %d entries with matching keys and values", len(got), len(want))
+			}
+
+			if decodeErr = d.Decode(&next); decodeErr != nil || !next {
+				t.Fatalf("decode after map = %t, %v", next, decodeErr)
+			}
+		})
+	}
+}
