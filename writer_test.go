@@ -1682,3 +1682,26 @@ func testWriterHeaderAndChunkBounds(t *testing.T) {
 		t.Fatal("int64WireLen(-100000) != 5")
 	}
 }
+
+func TestWriterStringSliceStr32Capacity(t *testing.T) {
+	var (
+		item   = strings.Repeat("a", math.MaxUint16+1)
+		values = []string{item}
+		size   = 1 + 5 + len(item)
+		dst    = make([]byte, size)
+	)
+
+	for _, available := range []int{5, size - 1} {
+		if n, ok := encodeStringSliceInto(dst[:available], 1, values); ok || n != 0 {
+			t.Fatalf("%d bytes available, wrote %d, ok = %t", available, n, ok)
+		}
+	}
+
+	if n, ok := encodeStringSliceInto(dst, 1, values); !ok || n != size {
+		t.Fatalf("exact capacity wrote %d, ok = %t", n, ok)
+	}
+
+	if !bytes.Equal(dst[:6], []byte{0x91, 0xdb, 0, 1, 0, 0}) || string(dst[6:]) != item {
+		t.Fatal("unexpected array header or str32 body")
+	}
+}
