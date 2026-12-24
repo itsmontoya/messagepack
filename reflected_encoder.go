@@ -1282,8 +1282,7 @@ func (e *reflectedEncoder) encodeStructBuffer(buf *bytes.Buffer, plan *reflectio
 	)
 
 	dst = dst[:cap(dst)]
-	buf, dst, pos, err = e.encodeStructBufferInto(buf, dst, pos, plan, value, depth)
-	if err != nil {
+	if buf, dst, pos, err = e.encodeStructBufferInto(buf, dst, pos, plan, value, depth); err != nil {
 		return err
 	}
 
@@ -1405,15 +1404,7 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 			}
 
 			if staging && vLen > stageMaxSize-5-len(prefix) {
-				if pos > 0 {
-					_, _ = buf.Write(dst[:pos])
-				}
-
-				if err = e.writer.flushStaged("encode value"); err != nil {
-					return nil, nil, 0, err
-				}
-
-				if err = e.writer.writeEncoded(prefix); err != nil {
+				if err = e.flushFieldPrefix(buf, dst[:pos], prefix); err != nil {
 					return nil, nil, 0, err
 				}
 
@@ -1421,8 +1412,7 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 					return nil, nil, 0, err
 				}
 
-				dst = buf.AvailableBuffer()
-				dst = dst[:cap(dst)]
+				dst = availableFieldBuffer(buf)
 				pos = 0
 				continue
 			}
@@ -1431,8 +1421,7 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 				_, _ = buf.Write(dst[:pos])
 				_, _ = buf.Write(prefix)
 				e.writer.writeBufferString(v)
-				dst = buf.AvailableBuffer()
-				dst = dst[:cap(dst)]
+				dst = availableFieldBuffer(buf)
 				pos = 0
 				continue
 			}
@@ -1500,15 +1489,7 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 			}
 
 			if staging && vLen > stageMaxSize-5-len(prefix) {
-				if pos > 0 {
-					_, _ = buf.Write(dst[:pos])
-				}
-
-				if err = e.writer.flushStaged("encode value"); err != nil {
-					return nil, nil, 0, err
-				}
-
-				if err = e.writer.writeEncoded(prefix); err != nil {
+				if err = e.flushFieldPrefix(buf, dst[:pos], prefix); err != nil {
 					return nil, nil, 0, err
 				}
 
@@ -1516,8 +1497,7 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 					return nil, nil, 0, err
 				}
 
-				dst = buf.AvailableBuffer()
-				dst = dst[:cap(dst)]
+				dst = availableFieldBuffer(buf)
 				pos = 0
 				continue
 			}
@@ -1526,8 +1506,7 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 				_, _ = buf.Write(dst[:pos])
 				_, _ = buf.Write(prefix)
 				e.writer.writeBufferBytes(buf, v)
-				dst = buf.AvailableBuffer()
-				dst = dst[:cap(dst)]
+				dst = availableFieldBuffer(buf)
 				pos = 0
 				continue
 			}
@@ -1594,6 +1573,23 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 		}
 	}
 	return buf, dst, pos, nil
+}
+
+func (e *reflectedEncoder) flushFieldPrefix(buf *bytes.Buffer, pending, prefix []byte) (err error) {
+	if len(pending) > 0 {
+		_, _ = buf.Write(pending)
+	}
+
+	if err = e.writer.flushStaged("encode value"); err != nil {
+		return err
+	}
+
+	return e.writer.writeEncoded(prefix)
+}
+
+func availableFieldBuffer(buf *bytes.Buffer) (dst []byte) {
+	dst = buf.AvailableBuffer()
+	return dst[:cap(dst)]
 }
 
 func (e *reflectedEncoder) flushPrefixAndOverflow(
