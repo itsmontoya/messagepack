@@ -39,46 +39,31 @@ func (d *Decoder) Decode(value any) (err error) {
 		return err
 	}
 
-	var (
-		decodee Decodee
-		ok      bool
-	)
-
-	if decodee, ok = value.(Decodee); ok {
-		err = decodee.DecodeMessagePack(d.reflected.reader)
+	if hook, ok := value.(Decodee); ok {
+		err = hook.DecodeMessagePack(d.reflected.reader)
 	} else {
-		var (
-			handled   bool
-			supported bool
-		)
-
-		handled, supported, err = d.reflected.decodeConcrete(value)
-		if !supported {
+		var target = reflect.ValueOf(value)
+		if target.Kind() != reflect.Pointer || target.IsNil() {
 			return ErrUnsupportedType
 		}
 
-		if !handled {
-			var reflected = reflect.ValueOf(value)
-
-			if !reflected.IsValid() || reflected.Kind() != reflect.Pointer || reflected.IsNil() {
-				return ErrUnsupportedType
-			}
-
-			if !supportsReflection(reflected.Elem().Kind()) {
+		var handled bool
+		if handled, err = d.reflected.decodeConcrete(value); !handled {
+			target = target.Elem()
+			if !supportsReflection(target.Kind()) {
 				return ErrUnsupportedType
 			}
 
 			d.reflected.remainingVisits = maximumReflectionVisits
-			d.reflected.started = false
-			err = d.reflected.decode(reflected.Elem(), 0)
+			err = d.reflected.decode(target, 0)
 		}
 
 		if err == nil {
 			err = d.reflected.reader.state.err
 		}
 
-		if d.reflected.started && err == d.reflected.reader.state.err && errors.Is(err, io.EOF) {
-			err = d.reflected.reader.fail(fmt.Errorf("messagepack: decode reflected value: %w", io.ErrUnexpectedEOF))
+		if err != nil && d.reflected.started && err == d.reflected.reader.state.err && errors.Is(err, io.EOF) {
+			return d.reflected.reader.fail(fmt.Errorf("messagepack: decode reflected value: %w", io.ErrUnexpectedEOF))
 		}
 	}
 
