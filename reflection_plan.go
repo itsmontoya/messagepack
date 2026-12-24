@@ -2,7 +2,6 @@ package messagepack
 
 import (
 	"bytes"
-	"encoding/binary"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -223,56 +222,15 @@ func (p *reflectionPlan) initializePrefixes() {
 			return
 		}
 
-		var encoded = append([]byte(nil), prefix.Bytes()...)
-		p.fields[index].prefix = encoded
-		if len(encoded) <= 8 {
-			var raw [8]byte
-			copy(raw[:], encoded)
-			p.fields[index].prefix8 = binary.LittleEndian.Uint64(raw[:])
-		}
-
-		var keyEncoded = encoded[keyStart:]
-		if len(keyEncoded) <= 8 {
-			var raw [8]byte
-			copy(raw[:], keyEncoded)
-			p.fields[index].keyPrefix8 = binary.LittleEndian.Uint64(raw[:])
-			if len(keyEncoded) > 0 {
-				p.fields[index].keyMask = ^uint64(0) >> ((8 - len(keyEncoded)) * 8)
-				p.fields[index].keyLen = uint8(len(keyEncoded))
-			}
-		}
-
-		if len(encoded) > stageMaxSize-16 {
+		var field = &p.fields[index]
+		field.setPrefix(prefix.Bytes(), keyStart)
+		if len(field.prefix) > stageMaxSize-16 {
 			fastPrefixes = false
 		}
 
 		prefix.Reset()
-
 		if hint < maxStructGrowHint {
-			var add = len(encoded)
-			switch p.fields[index].encodeKind {
-			case planKindBool:
-				add += 1
-			case planKindFloat32:
-				add += 5
-			case planKindInt, planKindUint, planKindFloat64:
-				add += 9
-			case planKindString, planKindBytes:
-				add += 24
-			case planKindSliceString, planKindSliceInt, planKindSliceInt64,
-				planKindSliceUint64, planKindSliceFloat64, planKindSliceBool:
-				add += 32
-			case planKindStruct:
-				add += p.fields[index].plan.structGrowHint
-			default:
-				add += 8
-			}
-
-			if add >= maxStructGrowHint-hint {
-				hint = maxStructGrowHint
-			} else {
-				hint += add
-			}
+			hint = min(maxStructGrowHint, hint+field.growHint())
 		}
 	}
 	p.structGrowHint = hint
