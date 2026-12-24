@@ -2800,366 +2800,398 @@ func testTruncatedMap32(t *testing.T) {
 }
 
 func TestCloseBufferReleaseAndResetReuse(t *testing.T) {
-	type payloadRecord struct {
-		Body string
+	t.Run("struct size ceilings", testCodecSizes)
+	t.Run("Writer.Reset retains state.buffer capacity", testWriterBufferReuse)
+	t.Run("Reader.Reset retains state.buffer capacity", testReaderBufferReuse)
+	t.Run("Encoder.Close releases state.buffer and is idempotent", testEncoderBufferRelease)
+	t.Run("Encoder.Close releases state.buffer on stored failure and zero value", testEncoderCloseFailure)
+	t.Run("Decoder.Close releases state.buffer and is idempotent", testDecoderBufferRelease)
+	t.Run("Decoder.Close releases state.buffer on stored failure and zero value", testDecoderCloseFailure)
+}
+
+func testCodecSizes(t *testing.T) {
+	var (
+		writerSize      = reflect.TypeOf(Writer{}).Size()
+		writerStateSize = reflect.TypeOf(writerState{}).Size()
+		readerSize      = reflect.TypeOf(Reader{}).Size()
+		readerStateSize = reflect.TypeOf(readerState{}).Size()
+	)
+
+	if writerSize > 8 {
+		t.Fatalf("Writer size = %d, want <= 8", writerSize)
 	}
 
+	if writerStateSize > 80 {
+		t.Fatalf("writerState size = %d, want <= 80", writerStateSize)
+	}
+
+	if readerSize > 8 {
+		t.Fatalf("Reader size = %d, want <= 8", readerSize)
+	}
+
+	if readerStateSize > 112 {
+		t.Fatalf("readerState size = %d, want <= 112", readerStateSize)
+	}
+}
+
+func testWriterBufferReuse(t *testing.T) {
+	var (
+		over32KiB = strings.Repeat("a", payloadBufferSize+1024)
+	)
+
+	var (
+		first  = &encoderTestWriter{}
+		second = &encoderTestWriter{}
+		w      = NewWriter(first)
+		err    error
+	)
+
+	if err = w.EncodeString(over32KiB); err != nil {
+		t.Fatal(err)
+	}
+
+	if cap(w.state.buffer) < payloadBufferSize {
+		t.Fatalf("state.buffer cap = %d, want >= %d", cap(w.state.buffer), payloadBufferSize)
+	}
+
+	var (
+		beforeCap = cap(w.state.buffer)
+		beforePtr = &w.state.buffer[0]
+	)
+
+	w.Reset(second)
+	if w.state.buffer == nil || cap(w.state.buffer) != beforeCap || &w.state.buffer[0] != beforePtr {
+		t.Fatalf("Writer.Reset did not retain state.buffer (cap %d, want %d)", cap(w.state.buffer), beforeCap)
+	}
+
+	if err = w.EncodeString(over32KiB); err != nil {
+		t.Fatal(err)
+	}
+
+	if &w.state.buffer[0] != beforePtr {
+		t.Fatal("Writer reallocated state.buffer after Reset")
+	}
+}
+
+func testReaderBufferReuse(t *testing.T) {
 	var (
 		over32KiB  = strings.Repeat("a", payloadBufferSize+1024)
 		exact32KiB = strings.Repeat("b", payloadBufferSize)
 	)
 
-	t.Run("struct size ceilings", func(t *testing.T) {
-		var (
-			writerSize      = reflect.TypeOf(Writer{}).Size()
-			writerStateSize = reflect.TypeOf(writerState{}).Size()
-			readerSize      = reflect.TypeOf(Reader{}).Size()
-			readerStateSize = reflect.TypeOf(readerState{}).Size()
-		)
+	var (
+		wireBuf bytes.Buffer
+		err     error
+	)
 
-		if writerSize > 8 {
-			t.Fatalf("Writer size = %d, want <= 8", writerSize)
+	if err = NewWriter(&wireBuf).EncodeString(exact32KiB); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = NewWriter(&wireBuf).EncodeBytes([]byte(over32KiB)); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		wire = wireBuf.Bytes()
+		r    = NewReader(&decoderTestReader{data: wire})
+		got  string
+	)
+
+	if got, err = r.DecodeString(); err != nil || got != exact32KiB {
+		t.Fatalf("DecodeString = (len %d, %v), want (len %d, nil)", len(got), err, len(exact32KiB))
+	}
+
+	if err = r.Skip(); err != nil {
+		t.Fatal(err)
+	}
+
+	if cap(r.state.buffer) < payloadBufferSize {
+		t.Fatalf("state.buffer cap = %d, want >= %d", cap(r.state.buffer), payloadBufferSize)
+	}
+
+	var (
+		beforeCap = cap(r.state.buffer)
+		beforePtr = &r.state.buffer[0]
+	)
+
+	r.Reset(&decoderTestReader{data: wire})
+	if r.state.buffer == nil || cap(r.state.buffer) != beforeCap || &r.state.buffer[0] != beforePtr {
+		t.Fatalf("Reader.Reset did not retain state.buffer (cap %d, want %d)", cap(r.state.buffer), beforeCap)
+	}
+
+	if got, err = r.DecodeString(); err != nil || got != exact32KiB {
+		t.Fatalf("DecodeString after Reset = (len %d, %v)", len(got), err)
+	}
+
+	if &r.state.buffer[0] != beforePtr {
+		t.Fatal("Reader reallocated state.buffer after Reset")
+	}
+}
+
+func testEncoderBufferRelease(t *testing.T) {
+	type payloadRecord struct {
+		Body string
+	}
+
+	var (
+		over32KiB = strings.Repeat("a", payloadBufferSize+1024)
+	)
+
+	var (
+		output  = &encoderTestWriter{}
+		enc     = NewEncoder(output)
+		stashed Writer
+		capture = &encoderTestEncodee{encode: func(w Writer) (err error) { stashed = w; return w.EncodeString(over32KiB) }}
+		record  = payloadRecord{Body: over32KiB}
+		err     error
+	)
+
+	if err = enc.Encode(capture); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = enc.Encode(&record); err != nil {
+		t.Fatal(err)
+	}
+
+	if cap(enc.reflected.writer.state.buffer) < payloadBufferSize {
+		t.Fatalf("state.buffer cap = %d, want >= %d", cap(enc.reflected.writer.state.buffer), payloadBufferSize)
+	}
+
+	if enc.reflected.lastType == nil || enc.reflected.lastPlan == nil {
+		t.Fatal("expected reflected plan cache to be populated before Close")
+	}
+
+	for count := 0; count < 2; count++ {
+		if err = enc.Close(); err != nil {
+			t.Fatalf("Close #%d = %v, want nil", count+1, err)
 		}
+	}
 
-		if writerStateSize > 80 {
-			t.Fatalf("writerState size = %d, want <= 80", writerStateSize)
+	if enc.reflected.writer.state.buffer != nil {
+		t.Fatalf("Encoder.Close retained state.buffer (cap %d)", cap(enc.reflected.writer.state.buffer))
+	}
+
+	if enc.reflected.writer.state.writer != nil || enc.reflected.writer.state.bufferWriter != nil {
+		t.Fatal("Encoder.Close retained writer or bufferWriter")
+	}
+
+	if enc.reflected.lastType != nil || enc.reflected.lastPlan != nil {
+		t.Fatal("Encoder.Close retained reflected plan cache")
+	}
+
+	if err = enc.Encode(over32KiB); err != ErrClosed {
+		t.Fatalf("Encode after Close = %v, want ErrClosed", err)
+	}
+
+	if err = stashed.EncodeString("after-close"); err != ErrUninitialized {
+		t.Fatalf("stashed Writer.EncodeString after Close = %v, want ErrUninitialized", err)
+	}
+
+	if err = stashed.EncodeNil(); err != ErrUninitialized {
+		t.Fatalf("stashed Writer.EncodeNil after Close = %v, want ErrUninitialized", err)
+	}
+}
+
+func testEncoderCloseFailure(t *testing.T) {
+	var (
+		over32KiB = strings.Repeat("a", payloadBufferSize+1024)
+	)
+
+	var (
+		failErr = errors.New("write boom")
+		output  = &encoderTestWriter{}
+		enc     = NewEncoder(output)
+		err     error
+	)
+
+	if err = enc.Encode(over32KiB); err != nil {
+		t.Fatal(err)
+	}
+
+	if cap(enc.reflected.writer.state.buffer) < payloadBufferSize {
+		t.Fatalf("expected state.buffer allocated before failure, got cap %d", cap(enc.reflected.writer.state.buffer))
+	}
+
+	output.err = failErr
+	var first = enc.Encode(over32KiB)
+	if !errors.Is(first, failErr) {
+		t.Fatalf("Encode = %v, want %v", first, failErr)
+	}
+
+	for count := 0; count < 2; count++ {
+		if err = enc.Close(); err != first {
+			t.Fatalf("Close #%d = %v, want %v", count+1, err, first)
 		}
+	}
 
-		if readerSize > 8 {
-			t.Fatalf("Reader size = %d, want <= 8", readerSize)
+	if enc.reflected.writer.state.buffer != nil {
+		t.Fatal("Encoder.Close after failure retained state.buffer")
+	}
+
+	var zero Encoder
+	for count := 0; count < 2; count++ {
+		if err = zero.Close(); err != nil {
+			t.Fatalf("zero Encoder.Close #%d = %v, want nil", count+1, err)
 		}
+	}
 
-		if readerStateSize > 112 {
-			t.Fatalf("readerState size = %d, want <= 112", readerStateSize)
+	if err = zero.Encode("x"); err != ErrClosed {
+		t.Fatalf("zero Encoder.Encode after Close = %v, want ErrClosed", err)
+	}
+}
+
+func testDecoderBufferRelease(t *testing.T) {
+	type payloadRecord struct {
+		Body string
+	}
+
+	var (
+		exact32KiB = strings.Repeat("b", payloadBufferSize)
+	)
+
+	var (
+		wireBuf bytes.Buffer
+		enc     = NewEncoder(&wireBuf)
+		err     error
+	)
+
+	if err = enc.Encode(exact32KiB); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = enc.Encode(&payloadRecord{Body: exact32KiB}); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		wire    = wireBuf.Bytes()
+		sources = []struct {
+			name  string
+			build func() io.Reader
+		}{
+			{name: "generic io.Reader", build: func() (inputReader io.Reader) { return &decoderTestReader{data: wire} }},
+			{name: "bytes.Reader", build: func() (inputReader io.Reader) { return bytes.NewReader(wire) }},
 		}
-	})
+	)
 
-	t.Run("Writer.Reset retains state.buffer capacity", func(t *testing.T) {
-		var (
-			first  = &encoderTestWriter{}
-			second = &encoderTestWriter{}
-			w      = NewWriter(first)
-			err    error
-		)
-
-		if err = w.EncodeString(over32KiB); err != nil {
-			t.Fatal(err)
-		}
-
-		if cap(w.state.buffer) < payloadBufferSize {
-			t.Fatalf("state.buffer cap = %d, want >= %d", cap(w.state.buffer), payloadBufferSize)
-		}
-
-		var (
-			beforeCap = cap(w.state.buffer)
-			beforePtr = &w.state.buffer[0]
-		)
-
-		w.Reset(second)
-		if w.state.buffer == nil || cap(w.state.buffer) != beforeCap || &w.state.buffer[0] != beforePtr {
-			t.Fatalf("Writer.Reset did not retain state.buffer (cap %d, want %d)", cap(w.state.buffer), beforeCap)
-		}
-
-		if err = w.EncodeString(over32KiB); err != nil {
-			t.Fatal(err)
-		}
-
-		if &w.state.buffer[0] != beforePtr {
-			t.Fatal("Writer reallocated state.buffer after Reset")
-		}
-	})
-
-	t.Run("Reader.Reset retains state.buffer capacity", func(t *testing.T) {
-		var (
-			wireBuf bytes.Buffer
-			err     error
-		)
-
-		if err = NewWriter(&wireBuf).EncodeString(exact32KiB); err != nil {
-			t.Fatal(err)
-		}
-
-		if err = NewWriter(&wireBuf).EncodeBytes([]byte(over32KiB)); err != nil {
-			t.Fatal(err)
-		}
-
-		var (
-			wire = wireBuf.Bytes()
-			r    = NewReader(&decoderTestReader{data: wire})
-			got  string
-		)
-
-		if got, err = r.DecodeString(); err != nil || got != exact32KiB {
-			t.Fatalf("DecodeString = (len %d, %v), want (len %d, nil)", len(got), err, len(exact32KiB))
-		}
-
-		if err = r.Skip(); err != nil {
-			t.Fatal(err)
-		}
-
-		if cap(r.state.buffer) < payloadBufferSize {
-			t.Fatalf("state.buffer cap = %d, want >= %d", cap(r.state.buffer), payloadBufferSize)
-		}
-
-		var (
-			beforeCap = cap(r.state.buffer)
-			beforePtr = &r.state.buffer[0]
-		)
-
-		r.Reset(&decoderTestReader{data: wire})
-		if r.state.buffer == nil || cap(r.state.buffer) != beforeCap || &r.state.buffer[0] != beforePtr {
-			t.Fatalf("Reader.Reset did not retain state.buffer (cap %d, want %d)", cap(r.state.buffer), beforeCap)
-		}
-
-		if got, err = r.DecodeString(); err != nil || got != exact32KiB {
-			t.Fatalf("DecodeString after Reset = (len %d, %v)", len(got), err)
-		}
-
-		if &r.state.buffer[0] != beforePtr {
-			t.Fatal("Reader reallocated state.buffer after Reset")
-		}
-	})
-
-	t.Run("Encoder.Close releases state.buffer and is idempotent", func(t *testing.T) {
-		var (
-			output  = &encoderTestWriter{}
-			enc     = NewEncoder(output)
-			stashed Writer
-			capture = &encoderTestEncodee{encode: func(w Writer) (err error) { stashed = w; return w.EncodeString(over32KiB) }}
-			record  = payloadRecord{Body: over32KiB}
-			err     error
-		)
-
-		if err = enc.Encode(capture); err != nil {
-			t.Fatal(err)
-		}
-
-		if err = enc.Encode(&record); err != nil {
-			t.Fatal(err)
-		}
-
-		if cap(enc.reflected.writer.state.buffer) < payloadBufferSize {
-			t.Fatalf("state.buffer cap = %d, want >= %d", cap(enc.reflected.writer.state.buffer), payloadBufferSize)
-		}
-
-		if enc.reflected.lastType == nil || enc.reflected.lastPlan == nil {
-			t.Fatal("expected reflected plan cache to be populated before Close")
-		}
-
-		for count := 0; count < 2; count++ {
-			if err = enc.Close(); err != nil {
-				t.Fatalf("Close #%d = %v, want nil", count+1, err)
-			}
-		}
-
-		if enc.reflected.writer.state.buffer != nil {
-			t.Fatalf("Encoder.Close retained state.buffer (cap %d)", cap(enc.reflected.writer.state.buffer))
-		}
-
-		if enc.reflected.writer.state.writer != nil || enc.reflected.writer.state.bufferWriter != nil {
-			t.Fatal("Encoder.Close retained writer or bufferWriter")
-		}
-
-		if enc.reflected.lastType != nil || enc.reflected.lastPlan != nil {
-			t.Fatal("Encoder.Close retained reflected plan cache")
-		}
-
-		if err = enc.Encode(over32KiB); err != ErrClosed {
-			t.Fatalf("Encode after Close = %v, want ErrClosed", err)
-		}
-
-		if err = stashed.EncodeString("after-close"); err != ErrUninitialized {
-			t.Fatalf("stashed Writer.EncodeString after Close = %v, want ErrUninitialized", err)
-		}
-
-		if err = stashed.EncodeNil(); err != ErrUninitialized {
-			t.Fatalf("stashed Writer.EncodeNil after Close = %v, want ErrUninitialized", err)
-		}
-	})
-
-	t.Run("Encoder.Close releases state.buffer on stored failure and zero value", func(t *testing.T) {
-		var (
-			failErr = errors.New("write boom")
-			output  = &encoderTestWriter{}
-			enc     = NewEncoder(output)
-			err     error
-		)
-
-		if err = enc.Encode(over32KiB); err != nil {
-			t.Fatal(err)
-		}
-
-		if cap(enc.reflected.writer.state.buffer) < payloadBufferSize {
-			t.Fatalf("expected state.buffer allocated before failure, got cap %d", cap(enc.reflected.writer.state.buffer))
-		}
-
-		output.err = failErr
-		var first = enc.Encode(over32KiB)
-		if !errors.Is(first, failErr) {
-			t.Fatalf("Encode = %v, want %v", first, failErr)
-		}
-
-		for count := 0; count < 2; count++ {
-			if err = enc.Close(); err != first {
-				t.Fatalf("Close #%d = %v, want %v", count+1, err, first)
-			}
-		}
-
-		if enc.reflected.writer.state.buffer != nil {
-			t.Fatal("Encoder.Close after failure retained state.buffer")
-		}
-
-		var zero Encoder
-		for count := 0; count < 2; count++ {
-			if err = zero.Close(); err != nil {
-				t.Fatalf("zero Encoder.Close #%d = %v, want nil", count+1, err)
-			}
-		}
-
-		if err = zero.Encode("x"); err != ErrClosed {
-			t.Fatalf("zero Encoder.Encode after Close = %v, want ErrClosed", err)
-		}
-	})
-
-	t.Run("Decoder.Close releases state.buffer and is idempotent", func(t *testing.T) {
-		var (
-			wireBuf bytes.Buffer
-			enc     = NewEncoder(&wireBuf)
-			err     error
-		)
-
-		if err = enc.Encode(exact32KiB); err != nil {
-			t.Fatal(err)
-		}
-
-		if err = enc.Encode(&payloadRecord{Body: exact32KiB}); err != nil {
-			t.Fatal(err)
-		}
-
-		var (
-			wire    = wireBuf.Bytes()
-			sources = []struct {
-				name  string
-				build func() io.Reader
-			}{
-				{name: "generic io.Reader", build: func() io.Reader { return &decoderTestReader{data: wire} }},
-				{name: "bytes.Reader", build: func() io.Reader { return bytes.NewReader(wire) }},
-			}
-		)
-
-		for _, src := range sources {
-			t.Run(src.name, func(t *testing.T) {
-				var (
-					dec     = NewDecoder(src.build())
-					stashed Reader
-					capture = &decoderTestDecodee{decode: func(r Reader) (decodeErr error) {
-						stashed = r
-						var text string
-						text, decodeErr = r.DecodeString()
-						if decodeErr == nil && text != exact32KiB {
-							return ErrInvalidFormat
-						}
-
-						return decodeErr
-					}}
-					record payloadRecord
-				)
-
-				if err = dec.Decode(capture); err != nil {
-					t.Fatal(err)
-				}
-
-				if err = dec.Decode(&record); err != nil || record.Body != exact32KiB {
-					t.Fatalf("Decode record = (%d bytes, %v)", len(record.Body), err)
-				}
-
-				if cap(dec.reflected.reader.state.buffer) < payloadBufferSize {
-					t.Fatalf("state.buffer cap = %d, want >= %d", cap(dec.reflected.reader.state.buffer), payloadBufferSize)
-				}
-
-				if dec.reflected.lastType == nil || dec.reflected.lastPlan == nil {
-					t.Fatal("expected reflected plan cache to be populated before Close")
-				}
-
-				for count := 0; count < 2; count++ {
-					if err = dec.Close(); err != nil {
-						t.Fatalf("Close #%d = %v, want nil", count+1, err)
+	for _, src := range sources {
+		t.Run(src.name, func(t *testing.T) {
+			var (
+				dec     = NewDecoder(src.build())
+				stashed Reader
+				capture = &decoderTestDecodee{decode: func(r Reader) (decodeErr error) {
+					stashed = r
+					var text string
+					text, decodeErr = r.DecodeString()
+					if decodeErr == nil && text != exact32KiB {
+						return ErrInvalidFormat
 					}
-				}
 
-				if dec.reflected.reader.state.buffer != nil {
-					t.Fatalf("Decoder.Close retained state.buffer (cap %d)", cap(dec.reflected.reader.state.buffer))
-				}
+					return decodeErr
+				}}
+				record payloadRecord
+			)
 
-				if dec.reflected.reader.state.reader != nil || dec.reflected.reader.state.kind != readerKindGeneric {
-					t.Fatal("Decoder.Close retained reader or reader kind")
-				}
-
-				if dec.reflected.lastType != nil || dec.reflected.lastPlan != nil {
-					t.Fatal("Decoder.Close retained reflected plan cache")
-				}
-
-				if err = dec.Decode(&record); err != ErrClosed {
-					t.Fatalf("Decode after Close = %v, want ErrClosed", err)
-				}
-
-				if _, err = stashed.DecodeString(); err != ErrUninitialized {
-					t.Fatalf("stashed Reader.DecodeString after Close = %v, want ErrUninitialized", err)
-				}
-
-				if err = stashed.Skip(); err != ErrUninitialized {
-					t.Fatalf("stashed Reader.Skip after Close = %v, want ErrUninitialized", err)
-				}
-			})
-		}
-	})
-
-	t.Run("Decoder.Close releases state.buffer on stored failure and zero value", func(t *testing.T) {
-		var (
-			wireBuf bytes.Buffer
-			err     error
-		)
-
-		if err = NewWriter(&wireBuf).EncodeString(exact32KiB); err != nil {
-			t.Fatal(err)
-		}
-
-		var (
-			truncated = wireBuf.Bytes()[:64]
-			dec       = NewDecoder(&decoderTestReader{data: truncated})
-			got       string
-			first     = dec.Decode(&got)
-		)
-
-		if !errors.Is(first, io.ErrUnexpectedEOF) {
-			t.Fatalf("Decode truncated = %v, want io.ErrUnexpectedEOF", first)
-		}
-
-		if cap(dec.reflected.reader.state.buffer) < payloadBufferSize {
-			t.Fatalf("expected state.buffer allocated before failure, got cap %d", cap(dec.reflected.reader.state.buffer))
-		}
-
-		for count := 0; count < 2; count++ {
-			if err = dec.Close(); err != first {
-				t.Fatalf("Close #%d = %v, want %v", count+1, err, first)
+			if err = dec.Decode(capture); err != nil {
+				t.Fatal(err)
 			}
-		}
 
-		if dec.reflected.reader.state.buffer != nil {
-			t.Fatal("Decoder.Close after failure retained state.buffer")
-		}
-
-		var zero Decoder
-		for count := 0; count < 2; count++ {
-			if err = zero.Close(); err != nil {
-				t.Fatalf("zero Decoder.Close #%d = %v, want nil", count+1, err)
+			if err = dec.Decode(&record); err != nil || record.Body != exact32KiB {
+				t.Fatalf("Decode record = (%d bytes, %v)", len(record.Body), err)
 			}
-		}
 
-		if err = zero.Decode(&got); err != ErrClosed {
-			t.Fatalf("zero Decoder.Decode after Close = %v, want ErrClosed", err)
+			if cap(dec.reflected.reader.state.buffer) < payloadBufferSize {
+				t.Fatalf("state.buffer cap = %d, want >= %d", cap(dec.reflected.reader.state.buffer), payloadBufferSize)
+			}
+
+			if dec.reflected.lastType == nil || dec.reflected.lastPlan == nil {
+				t.Fatal("expected reflected plan cache to be populated before Close")
+			}
+
+			for count := 0; count < 2; count++ {
+				if err = dec.Close(); err != nil {
+					t.Fatalf("Close #%d = %v, want nil", count+1, err)
+				}
+			}
+
+			if dec.reflected.reader.state.buffer != nil {
+				t.Fatalf("Decoder.Close retained state.buffer (cap %d)", cap(dec.reflected.reader.state.buffer))
+			}
+
+			if dec.reflected.reader.state.reader != nil || dec.reflected.reader.state.kind != readerKindGeneric {
+				t.Fatal("Decoder.Close retained reader or reader kind")
+			}
+
+			if dec.reflected.lastType != nil || dec.reflected.lastPlan != nil {
+				t.Fatal("Decoder.Close retained reflected plan cache")
+			}
+
+			if err = dec.Decode(&record); err != ErrClosed {
+				t.Fatalf("Decode after Close = %v, want ErrClosed", err)
+			}
+
+			if _, err = stashed.DecodeString(); err != ErrUninitialized {
+				t.Fatalf("stashed Reader.DecodeString after Close = %v, want ErrUninitialized", err)
+			}
+
+			if err = stashed.Skip(); err != ErrUninitialized {
+				t.Fatalf("stashed Reader.Skip after Close = %v, want ErrUninitialized", err)
+			}
+		})
+	}
+}
+
+func testDecoderCloseFailure(t *testing.T) {
+	var (
+		exact32KiB = strings.Repeat("b", payloadBufferSize)
+	)
+
+	var (
+		wireBuf bytes.Buffer
+		err     error
+	)
+
+	if err = NewWriter(&wireBuf).EncodeString(exact32KiB); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		truncated = wireBuf.Bytes()[:64]
+		dec       = NewDecoder(&decoderTestReader{data: truncated})
+		got       string
+		first     = dec.Decode(&got)
+	)
+
+	if !errors.Is(first, io.ErrUnexpectedEOF) {
+		t.Fatalf("Decode truncated = %v, want io.ErrUnexpectedEOF", first)
+	}
+
+	if cap(dec.reflected.reader.state.buffer) < payloadBufferSize {
+		t.Fatalf("expected state.buffer allocated before failure, got cap %d", cap(dec.reflected.reader.state.buffer))
+	}
+
+	for count := 0; count < 2; count++ {
+		if err = dec.Close(); err != first {
+			t.Fatalf("Close #%d = %v, want %v", count+1, err, first)
 		}
-	})
+	}
+
+	if dec.reflected.reader.state.buffer != nil {
+		t.Fatal("Decoder.Close after failure retained state.buffer")
+	}
+
+	var zero Decoder
+	for count := 0; count < 2; count++ {
+		if err = zero.Close(); err != nil {
+			t.Fatalf("zero Decoder.Close #%d = %v, want nil", count+1, err)
+		}
+	}
+
+	if err = zero.Decode(&got); err != ErrClosed {
+		t.Fatalf("zero Decoder.Decode after Close = %v, want ErrClosed", err)
+	}
 }
 
 func TestStructCursorDifferentialParity(t *testing.T) {
