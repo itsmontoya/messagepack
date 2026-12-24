@@ -848,28 +848,12 @@ func (e *reflectedEncoder) encodeBufferMapStringAny(value map[string]any, depth 
 
 		if keyLen > math.MaxInt-14 {
 			_, _ = buf.Write(dst[:pos])
-			pos = 0
 			e.writer.writeBufferString(key)
-			if err = e.encodeAny(item, depth+1); err != nil {
+			if buf, dst, err = e.encodeMapItem(buf, item, depth); err != nil {
 				return err
 			}
 
-			if e.writer.state == nil {
-				return ErrUninitialized
-			}
-
-			if e.writer.state.err != nil {
-				return e.writer.state.err
-			}
-
-			if e.writer.state.writer == nil || e.writer.state.bufferWriter != buf {
-				buf = nil
-				dst = nil
-				continue
-			}
-
-			dst = buf.AvailableBuffer()
-			dst = dst[:cap(dst)]
+			pos = 0
 			continue
 		}
 
@@ -1003,27 +987,11 @@ func (e *reflectedEncoder) encodeBufferMapStringAny(value map[string]any, depth 
 				e.writer.writeBufferString(key)
 			}
 
-			pos = 0
-			if err = e.encodeAny(item, depth+1); err != nil {
+			if buf, dst, err = e.encodeMapItem(buf, item, depth); err != nil {
 				return err
 			}
 
-			if e.writer.state == nil {
-				return ErrUninitialized
-			}
-
-			if e.writer.state.err != nil {
-				return e.writer.state.err
-			}
-
-			if e.writer.state.writer == nil || e.writer.state.bufferWriter != buf {
-				buf = nil
-				dst = nil
-				continue
-			}
-
-			dst = buf.AvailableBuffer()
-			dst = dst[:cap(dst)]
+			pos = 0
 		}
 	}
 	if buf != nil {
@@ -1031,6 +999,29 @@ func (e *reflectedEncoder) encodeBufferMapStringAny(value map[string]any, depth 
 	}
 
 	return nil
+}
+
+// A nested hook can detach the original buffer. Resume only if it is still active.
+func (e *reflectedEncoder) encodeMapItem(buf *bytes.Buffer, item any, depth int) (active *bytes.Buffer, dst []byte, err error) {
+	if err = e.encodeAny(item, depth+1); err != nil {
+		return nil, nil, err
+	}
+
+	var s = e.writer.state
+	if s == nil {
+		return nil, nil, ErrUninitialized
+	}
+
+	if s.err != nil {
+		return nil, nil, s.err
+	}
+
+	if s.writer == nil || s.bufferWriter != buf {
+		return nil, nil, nil
+	}
+
+	dst = buf.AvailableBuffer()
+	return buf, dst[:cap(dst)], nil
 }
 
 func (e *reflectedEncoder) encodeMapAnyAny(value map[any]any, depth int) (err error) {
