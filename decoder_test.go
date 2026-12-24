@@ -4487,3 +4487,98 @@ func TestDecoderUnsignedArrayRejectsSignedNegatives(t *testing.T) {
 		})
 	}
 }
+
+func TestDecoderMissingCollectionBodies(t *testing.T) {
+	var (
+		longHeader = binary.BigEndian.AppendUint16([]byte{0xda}, stringSlabMaxItem+1)
+		longKey    = append(bytes.Clone(longHeader), bytes.Repeat([]byte{'k'}, stringSlabMaxItem+1)...)
+		tests      = []struct {
+			name   string
+			wire   []byte
+			target any
+		}{
+			{name: "string slice", wire: append([]byte{0x92, 0xa0}, longHeader...), target: new([]string)},
+			{name: "string map", wire: append([]byte{0x82, 0xa1, 'k'}, longHeader...), target: new(map[string]string)},
+			{name: "dynamic map missing value", wire: append([]byte{0x82}, longKey...), target: new(map[string]any)},
+			{name: "final float32", wire: []byte{0x82, 0xa1, 'a', 0xca, 0, 0, 0, 0, 0xa1, 'b', 0xca, 0}, target: new(map[string]float64)},
+			{name: "large string array", wire: []byte{0xdc, 0, maxInitialSliceCap + 1, 0xa0}, target: new([]string)},
+		}
+	)
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, src := range decoderReuseReaders() {
+				t.Run(src.name, func(t *testing.T) {
+					var (
+						d      = NewDecoder(src.make(tc.wire))
+						target = reflect.New(reflect.TypeOf(tc.target).Elem()).Interface()
+						err    error
+					)
+
+					if err = d.Decode(target); !errors.Is(err, io.ErrUnexpectedEOF) {
+						t.Fatalf("Decode = %v, want unexpected EOF", err)
+					}
+
+					if retry := d.Decode(target); retry != err {
+						t.Fatalf("second Decode = %v, want stored error %v", retry, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestDecoderGrowingInt64Slice(t *testing.T) {
+	var (
+		want = make([]int64, maxInitialSliceCap+1)
+		wire []byte
+	)
+
+	for i := range want {
+		want[i] = int64(i) - 32
+	}
+	wire = append(encodeDecoderFixture(t, want), 0xc3)
+	checkDecoderValueAndTail(t, wire, want)
+}
+
+func TestDecoderFragmentedBinaryLength(t *testing.T) {
+	var (
+		src = &decoderTestReader{data: []byte{0xc4, 1, 42}, emptyBetween: 1}
+		got []byte
+	)
+
+	if err := NewDecoder(src).Decode(&got); err != nil || !bytes.Equal(got, []byte{42}) {
+		t.Fatalf("binary = %x, %v", got, err)
+	}
+}
+
+func TestDecoderEmptyStringArrayField(t *testing.T) {
+	type record struct{ S []string }
+	checkDecoderValueAndTail(t, []byte{0x81, 0xa1, 'S', 0x90, 0xc3}, record{S: []string{}})
+}
+
+func TestDecoderIgnoredFieldReadError(t *testing.T) {
+	type record struct{ H decoderTestDecodee }
+	for _, src := range decoderReuseReaders() {
+		t.Run(src.name, func(t *testing.T) {
+			var (
+				input  = src.make([]byte{0x81, 0xa1, 'H', 0xc1, 0xc3})
+				d      = NewDecoder(input)
+				target record
+				err    error
+			)
+
+			target.H.decode = func(r Reader) (hookErr error) {
+				_, _ = r.DecodeBool()
+				return nil
+			}
+			if err = d.Decode(&target); !errors.Is(err, ErrInvalidFormat) || target.H.calls != 1 {
+				t.Fatalf("Decode = %v, hook calls = %d", err, target.H.calls)
+			}
+
+			if retry := d.Decode(&target); retry != err || target.H.calls != 1 {
+				t.Fatalf("retry = %v, hook calls = %d", retry, target.H.calls)
+			}
+		})
+	}
+}
