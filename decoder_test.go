@@ -4111,3 +4111,159 @@ func TestDecoderArrayTailTags(t *testing.T) {
 		})
 	}
 }
+
+func TestDecoderMapVisitBudgetBetweenEntries(t *testing.T) {
+	// The first entry uses one visit for the key and three for its array
+	// value and contained nil. The second key should remain unread.
+	var (
+		wire   = []byte{0x82, 0xa1, 'a', 0x91, 0xc0, 0xa1, 'b', 0xc0}
+		buffer = bytes.NewBuffer(bytes.Clone(wire))
+		reader = bytes.NewReader(wire)
+		stream = &decoderTestReader{data: wire, maxRead: 1}
+	)
+
+	var tests = []struct {
+		name      string
+		source    io.Reader
+		remaining func() int
+	}{
+		{name: "buffer", source: buffer, remaining: buffer.Len},
+		{name: "bytes reader", source: reader, remaining: reader.Len},
+		{name: "stream", source: stream, remaining: func() (n int) { return len(wire) - stream.position }},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				d      = NewDecoder(tc.source)
+				target map[string]any
+				err    error
+			)
+
+			d.reflected.remainingVisits = 4
+			if err = d.reflected.decodeMapStringAny(&target, 0); !errors.Is(err, ErrLimitExceeded) {
+				t.Fatalf("decodeMapStringAny = %v, want ErrLimitExceeded", err)
+			}
+
+			if remaining := tc.remaining(); remaining != 3 {
+				t.Fatalf("remaining bytes = %d, want 3", remaining)
+			}
+		})
+	}
+}
+
+func TestDecoderBatchStringValueLimit(t *testing.T) {
+	var tests = []struct {
+		name  string
+		value []byte
+	}{
+		{name: "fixstr", value: []byte{0xa2, 'a', 'b'}},
+		{name: "str8", value: []byte{0xd9, 2, 'a', 'b'}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				wire   = append([]byte{0x82, 0xa1, 'k'}, tc.value...)
+				source = &decoderTestReader{data: wire, maxRead: 1}
+				d      = NewDecoder(source)
+				target map[string]any
+				err    error
+			)
+
+			if err = d.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 1}); err != nil {
+				t.Fatal(err)
+			}
+
+			if err = d.Decode(&target); !errors.Is(err, ErrLimitExceeded) {
+				t.Fatalf("Decode = %v, want ErrLimitExceeded", err)
+			}
+
+			if source.position != len(wire)-2 {
+				t.Fatalf("consumed %d bytes, want %d", source.position, len(wire)-2)
+			}
+		})
+	}
+}
+
+func TestDecoderStructVisitBudget(t *testing.T) {
+	var tests = []struct {
+		name   string
+		key    string
+		budget uint64
+	}{
+		{name: "before next key", key: "Scalar", budget: 4},
+		{name: "before unknown field", key: "Unknown", budget: 5},
+		{name: "before scalar field", key: "Scalar", budget: 5},
+		{name: "before nested struct", key: "Child", budget: 5},
+		{name: "before binary field", key: "Payload", budget: 5},
+		{name: "before array field", key: "Array", budget: 5},
+		{name: "before string slice", key: "Names", budget: 5},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var wire = append([]byte{0x82, 0xa1, 'A', 0x91, 0xc0, 0xa0 | byte(len(tc.key))}, tc.key...)
+			wire = append(wire, 0xc0)
+			requireDecoderStructVisitLimit(t, wire, tc.budget, 0)
+		})
+	}
+}
+
+func TestDecoderStructStringSliceBudget(t *testing.T) {
+	var wire = []byte{0x81, 0xa5, 'N', 'a', 'm', 'e', 's', 0x92, 0xa0, 0xa0}
+
+	t.Run("visit limit", func(t *testing.T) {
+		requireDecoderStructVisitLimit(t, wire, 3, 0)
+	})
+	t.Run("depth limit", func(t *testing.T) {
+		requireDecoderStructVisitLimit(t, wire, 10, maximumReflectionDepth-2)
+	})
+}
+
+func requireDecoderStructVisitLimit(t *testing.T, wire []byte, budget uint64, depth int) {
+	t.Helper()
+	type record struct {
+		A       any
+		Scalar  uint64
+		Child   struct{ Item uint64 }
+		Payload []byte
+		Array   [1]uint64
+		Names   []string
+	}
+
+	for _, source := range []struct {
+		name string
+		r    io.Reader
+		peek bool
+	}{
+		{name: "buffer", r: bytes.NewBuffer(bytes.Clone(wire))},
+		{name: "bytes reader", r: bytes.NewReader(wire)},
+		{name: "stream", r: &decoderTestReader{data: wire, maxRead: 1}},
+		{name: "peeked header", r: bytes.NewReader(wire), peek: true},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			var (
+				d      = NewDecoder(source.r)
+				target record
+				plan   = loadReflectionPlan(reflect.TypeFor[record]())
+				err    error
+			)
+
+			if source.peek {
+				if _, err = d.reflected.reader.peekTag(); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			d.reflected.remainingVisits = budget
+			if err = d.reflected.decodeStruct(reflect.ValueOf(&target).Elem(), plan.fields, plan.fieldsByName, depth); !errors.Is(err, ErrLimitExceeded) {
+				t.Fatalf("decodeStruct = %v, want ErrLimitExceeded", err)
+			}
+
+			if retryErr := d.Decode(&target); retryErr != err {
+				t.Fatalf("Decode after failure = %v, want %v", retryErr, err)
+			}
+		})
+	}
+}
