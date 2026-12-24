@@ -5010,3 +5010,102 @@ func TestReaderCoalescedString32(t *testing.T) {
 		})
 	}
 }
+
+func TestReaderBatchRejectsMismatchedSources(t *testing.T) {
+	// An optimized read must decline a source that fails its concrete type check.
+	var tests = []struct {
+		name string
+		kind uint8
+	}{
+		{name: "buffer", kind: readerKindBytesBuffer},
+		{name: "reader", kind: readerKindBytesReader},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				src = &decoderTestReader{data: []byte{0xc3}}
+				r   = NewReader(src)
+			)
+
+			r.state.kind = tc.kind
+			if bb, br, ok := r.batchSource(); ok || bb != nil || br != nil {
+				t.Fatal("unexpected batch source")
+			}
+
+			checkDeclinedSliceReads(t, r)
+			if src.position != 0 {
+				t.Fatalf("declined reads consumed %d bytes", src.position)
+			}
+
+			if value, err := r.DecodeBool(); err != nil || !value {
+				t.Fatalf("fallback = %t, %v", value, err)
+			}
+		})
+	}
+}
+
+func checkDeclinedSliceReads(t *testing.T, r *Reader) {
+	t.Helper()
+	if ok, err := r.decodeIntSlice(make([]int, 2)); ok || err != nil {
+		t.Fatalf("int = %t, %v", ok, err)
+	}
+
+	if ok, err := r.decodeInt64Slice(make([]int64, 2)); ok || err != nil {
+		t.Fatalf("int64 = %t, %v", ok, err)
+	}
+
+	if ok, err := r.decodeUint64Slice(make([]uint64, 2)); ok || err != nil {
+		t.Fatalf("uint64 = %t, %v", ok, err)
+	}
+
+	if ok, err := r.decodeFloat64Slice(make([]float64, 2)); ok || err != nil {
+		t.Fatalf("float64 = %t, %v", ok, err)
+	}
+
+	if ok, err := r.decodeBoolSlice(make([]bool, 2)); ok || err != nil {
+		t.Fatalf("bool = %t, %v", ok, err)
+	}
+
+	if ok, err := r.decodeStringSlice(make([]string, 2)); ok || err != nil {
+		t.Fatalf("string = %t, %v", ok, err)
+	}
+}
+
+func TestReaderBatchPreservesPeekedTag(t *testing.T) {
+	var r = NewReader(bytes.NewBuffer([]byte{0xc2, 0xc3}))
+	if tag, err := r.peekTag(); err != nil || tag != 0xc2 {
+		t.Fatalf("peek = %#x, %v", tag, err)
+	}
+
+	checkDeclinedSliceReads(t, r)
+	if ok, err := r.decodeMapStringInt(make(map[string]int), 2); ok || err != nil {
+		t.Fatalf("int = %t, %v", ok, err)
+	}
+
+	if ok, err := r.decodeMapStringInt64(make(map[string]int64), 2); ok || err != nil {
+		t.Fatalf("int64 = %t, %v", ok, err)
+	}
+
+	if ok, err := r.decodeMapStringUint64(make(map[string]uint64), 2); ok || err != nil {
+		t.Fatalf("uint64 = %t, %v", ok, err)
+	}
+
+	if ok, err := r.decodeMapStringFloat64(make(map[string]float64), 2); ok || err != nil {
+		t.Fatalf("float64 = %t, %v", ok, err)
+	}
+
+	if ok, err := r.decodeMapStringBool(make(map[string]bool), 2); ok || err != nil {
+		t.Fatalf("bool = %t, %v", ok, err)
+	}
+
+	if ok, err := r.decodeMapStringString(make(map[string]string), 2); ok || err != nil {
+		t.Fatalf("string = %t, %v", ok, err)
+	}
+
+	for _, want := range []bool{false, true} {
+		if got, err := r.DecodeBool(); err != nil || got != want {
+			t.Fatalf("DecodeBool = %t, %v, want %t", got, err, want)
+		}
+	}
+}
