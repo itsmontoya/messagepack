@@ -3274,3 +3274,240 @@ func TestDecoderDynamicMapStringBatchCarry(t *testing.T) {
 		})
 	}
 }
+
+func TestDecoderScalarMapTruncation(t *testing.T) {
+	t.Run("int", func(t *testing.T) { testDecoderScalarMapTruncation[int](t, []byte{0xd2, 0xff}) })
+	t.Run("int64", func(t *testing.T) { testDecoderScalarMapTruncation[int64](t, []byte{0xd3, 0xff}) })
+	t.Run("uint64", func(t *testing.T) { testDecoderScalarMapTruncation[uint64](t, []byte{0xcf, 1}) })
+	t.Run("float64", func(t *testing.T) { testDecoderScalarMapTruncation[float64](t, []byte{0xcb, 0x3f}) })
+	t.Run("bool", func(t *testing.T) { testDecoderScalarMapTruncation[bool](t, []byte{0xc3}) })
+	t.Run("string", func(t *testing.T) { testDecoderScalarMapTruncation[string](t, []byte{0xd9, 0x06, 'x'}) })
+}
+
+func testDecoderScalarMapTruncation[T comparable](t *testing.T, partialValue []byte) {
+	t.Helper()
+	// The first fragment ends in an outlier key. The second supplies that
+	// key but omits its value. The third cuts a typed value short.
+	var (
+		outlier    = strings.Repeat("x", stringSlabMaxItem+1)
+		encodedKey = []byte{0x82, 0xda, byte(len(outlier) >> 8), byte(len(outlier))}
+		cases      = []struct {
+			name string
+			wire []byte
+		}{
+			{name: "outlier key body", wire: append(bytes.Clone(encodedKey), 'x')},
+			{name: "outlier key without value", wire: append(bytes.Clone(encodedKey), outlier...)},
+			{name: "first value", wire: append([]byte{0x82, 0xa1, 'a'}, partialValue...)},
+		}
+	)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requireDecoderMapTruncation[T](t, tc.wire)
+		})
+	}
+}
+
+func requireDecoderMapTruncation[T comparable](t *testing.T, wire []byte) {
+	t.Helper()
+	for _, source := range []struct {
+		name string
+		r    io.Reader
+	}{
+		{name: "buffer", r: bytes.NewBuffer(bytes.Clone(wire))},
+		{name: "bytes reader", r: bytes.NewReader(wire)},
+		{name: "stream", r: &decoderTestReader{data: wire, maxRead: 1}},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			var (
+				d      = NewDecoder(source.r)
+				target map[string]T
+				err    error
+			)
+
+			if err = d.Decode(&target); !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("Decode = %v, want unexpected EOF", err)
+			}
+
+			if retryErr := d.Decode(&target); retryErr != err {
+				t.Fatalf("Decode after failure = %v, want %v", retryErr, err)
+			}
+		})
+	}
+}
+
+func TestDecoderArrayTailTags(t *testing.T) {
+	var tests = []struct {
+		name string
+		wire []byte
+		want any
+	}{
+		{name: "signed int tail", wire: []byte{0x92, 0x01, 0xd1, 0xfe, 0xff}, want: []int{1, -257}},
+		{name: "unsigned slice signed tag", wire: []byte{0x92, 0x01, 0xd1, 0x01, 0x02}, want: []uint64{1, 258}},
+		{name: "unsigned slice signed 64-bit tag", wire: []byte{0x92, 0x01, 0xd3, 0, 0, 0, 0, 0, 0, 0x01, 0x02}, want: []uint64{1, 258}},
+		{name: "float32 tail", wire: []byte{0x92, 0xcb, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0, 0xca, 0x40, 0, 0, 0}, want: []float64{1, 2}},
+		{name: "empty str8 tail", wire: []byte{0x92, 0xa1, 'x', 0xd9, 0}, want: []string{"x", ""}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, source := range []struct {
+				name string
+				r    io.Reader
+			}{
+				{name: "buffer", r: bytes.NewBuffer(bytes.Clone(tc.wire))},
+				{name: "bytes reader", r: bytes.NewReader(tc.wire)},
+			} {
+				t.Run(source.name, func(t *testing.T) {
+					var target = reflect.New(reflect.TypeOf(tc.want))
+					if err := NewDecoder(source.r).Decode(target.Interface()); err != nil {
+						t.Fatal(err)
+					}
+
+					if got := target.Elem().Interface(); !reflect.DeepEqual(got, tc.want) {
+						t.Fatalf("decoded %v, want %v", got, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestDecoderBinaryReadBoundaries(t *testing.T) {
+	var (
+		readFailure = errors.New("source unavailable")
+		retained    = []byte{9, 9, 9}
+		tests       = []struct {
+			name    string
+			source  decoderTestReader
+			want    []byte
+			wantErr error
+		}{
+			{
+				name:   "empty bin8 reuses storage",
+				source: decoderTestReader{data: []byte{0xc4, 0}},
+				want:   []byte{},
+			},
+			{
+				name:   "empty reads before tag and length",
+				source: decoderTestReader{data: []byte{0xc4, 2, 4, 5}, initialEmpty: 1, emptyBetween: 1},
+				want:   []byte{4, 5},
+			},
+			{
+				name:   "one read for bin8 body",
+				source: decoderTestReader{data: []byte{0xc4, 3, 4, 5, 6}},
+				want:   []byte{4, 5, 6},
+			},
+			{
+				name:    "truncated bin8 length after an empty read",
+				source:  decoderTestReader{data: []byte{0xc4}, emptyBetween: 1},
+				wantErr: io.ErrUnexpectedEOF,
+			},
+			{
+				name:    "truncated bin32 length",
+				source:  decoderTestReader{data: []byte{0xc6, 1}, maxRead: 1},
+				wantErr: io.ErrUnexpectedEOF,
+			},
+			{
+				name:    "source failure before tag",
+				source:  decoderTestReader{endErr: readFailure},
+				wantErr: readFailure,
+			},
+		}
+	)
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				d      = NewDecoder(&tc.source)
+				target = bytes.Clone(retained)
+				first  = &target[0]
+				err    error
+			)
+
+			if err = d.Decode(&target); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Decode = %v, want %v", err, tc.wantErr)
+			}
+
+			if tc.wantErr == nil {
+				if target == nil || !bytes.Equal(target, tc.want) || &target[:cap(target)][0] != first {
+					t.Fatalf("decoded %x, want %x in retained storage", target, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestDecoderMapVisitBudgetBetweenEntries(t *testing.T) {
+	// The first entry uses one visit for the key and three for its array
+	// value and contained nil. The second key should remain unread.
+	var wire = []byte{0x82, 0xa1, 'a', 0x91, 0xc0, 0xa1, 'b', 0xc0}
+	var (
+		buffer = bytes.NewBuffer(bytes.Clone(wire))
+		reader = bytes.NewReader(wire)
+		stream = &decoderTestReader{data: wire, maxRead: 1}
+	)
+
+	var tests = []struct {
+		name      string
+		source    io.Reader
+		remaining func() int
+	}{
+		{name: "buffer", source: buffer, remaining: buffer.Len},
+		{name: "bytes reader", source: reader, remaining: reader.Len},
+		{name: "stream", source: stream, remaining: func() (n int) { return len(wire) - stream.position }},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				d      = NewDecoder(tc.source)
+				target map[string]any
+				err    error
+			)
+
+			d.reflected.remainingVisits = 4
+			if err = d.reflected.decodeMapStringAny(&target, 0); !errors.Is(err, ErrLimitExceeded) {
+				t.Fatalf("decodeMapStringAny = %v, want ErrLimitExceeded", err)
+			}
+
+			if remaining := tc.remaining(); remaining != 3 {
+				t.Fatalf("remaining bytes = %d, want 3", remaining)
+			}
+		})
+	}
+}
+
+func TestDecoderBatchStringValueLimit(t *testing.T) {
+	var tests = []struct {
+		name  string
+		value []byte
+	}{
+		{name: "fixstr", value: []byte{0xa2, 'a', 'b'}},
+		{name: "str8", value: []byte{0xd9, 2, 'a', 'b'}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				wire   = append([]byte{0x82, 0xa1, 'k'}, tc.value...)
+				source = &decoderTestReader{data: wire, maxRead: 1}
+				d      = NewDecoder(source)
+				target map[string]any
+				err    error
+			)
+
+			if err = d.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 1}); err != nil {
+				t.Fatal(err)
+			}
+
+			if err = d.Decode(&target); !errors.Is(err, ErrLimitExceeded) {
+				t.Fatalf("Decode = %v, want ErrLimitExceeded", err)
+			}
+
+			if source.position != len(wire)-2 {
+				t.Fatalf("consumed %d bytes, want %d", source.position, len(wire)-2)
+			}
+		})
+	}
+}
