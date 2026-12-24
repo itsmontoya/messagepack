@@ -999,10 +999,6 @@ func (r *Reader) readStringPayloadTagged(tag byte) (value []byte, err error) {
 		}
 	}
 
-	return r.readStringBody(length)
-}
-
-func (r *Reader) readStringBody(length uint64) (value []byte, err error) {
 	if length > r.state.limits.MaxPayloadBytes {
 		return nil, r.fail(ErrLimitExceeded)
 	}
@@ -1048,7 +1044,12 @@ func (r *Reader) readStringBody(length uint64) (value []byte, err error) {
 		return r.readStreamingPayload("decode string", int(length))
 	}
 
-	value = r.payloadTarget(true, int(length), nil)
+	if length <= uint64(len(s.scratch)) {
+		value = s.scratch[:int(length)]
+	} else {
+		value = r.payloadBuffer(int(length))
+	}
+
 	if _, err = r.readFull("decode string", value, true); err != nil {
 		return nil, r.fail(err)
 	}
