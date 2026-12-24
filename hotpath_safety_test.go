@@ -978,159 +978,30 @@ func parseSafetyMapWireEntries(t *testing.T, wire []byte) (header []byte, entrie
 }
 
 func TestBatchConcreteMapEncodeParity(t *testing.T) {
-	var (
-		keyFix31 = strings.Repeat("a", 31)
-		keyStr8  = strings.Repeat("b", 32)
-		keyStr8M = strings.Repeat("c", 255)
-		keyStr16 = strings.Repeat("d", 256)
-		keyStr32 = strings.Repeat("e", 65536)
-		keyRaw   = "\xff\xfe\x00\x80"
+	checkEmptyMaps(t)
+	checkMapEntries(t)
+	t.Run("exact capacity buffer avoids extra growth", testExactMapCapacity)
+	t.Run("preserves existing buffer prefix and unread offset", testMapPrefix)
+	t.Run("pointer and leaf map depth parity inside []any", testMapDepth)
+	t.Run("map[string]any unsupported value and terminal failure parity", testMapTerminalFailure)
+}
 
+func checkEmptyMaps(t *testing.T) {
+	var (
 		nilMapInt64      map[string]int64
 		emptyMapInt64    = map[string]int64{}
-		boundaryMapInt64 = map[string]int64{
-			"":         math.MinInt64,
-			"min32-1":  math.MinInt32 - 1,
-			"min32":    math.MinInt32,
-			"min16-1":  math.MinInt16 - 1,
-			"min16":    math.MinInt16,
-			"min8-1":   math.MinInt8 - 1,
-			"min8":     math.MinInt8,
-			"-33":      -33,
-			"-32":      -32,
-			"-1":       -1,
-			"0":        0,
-			"127":      127,
-			"128":      128,
-			"maxu8":    math.MaxUint8,
-			"maxu8+1":  math.MaxUint8 + 1,
-			"maxu16":   math.MaxUint16,
-			"maxu16+1": math.MaxUint16 + 1,
-			"maxu32":   math.MaxUint32,
-			"maxu32+1": math.MaxUint32 + 1,
-			"max64":    math.MaxInt64,
-			keyFix31:   -1000,
-			keyStr8:    42,
-			keyStr8M:   65536,
-			keyStr16:   -70000,
-			keyStr32:   1 << 40,
-			keyRaw:     -1,
-		}
-		largeMapInt64 = make(map[string]int64, 140)
-
-		nilMapInt      map[string]int
-		emptyMapInt    = map[string]int{}
-		boundaryMapInt = map[string]int{
-			"":         math.MinInt32,
-			"min16-1":  math.MinInt16 - 1,
-			"min16":    math.MinInt16,
-			"min8-1":   math.MinInt8 - 1,
-			"min8":     math.MinInt8,
-			"-33":      -33,
-			"-32":      -32,
-			"-1":       -1,
-			"0":        0,
-			"127":      127,
-			"128":      128,
-			"maxu8":    math.MaxUint8,
-			"maxu8+1":  math.MaxUint8 + 1,
-			"maxu16":   math.MaxUint16,
-			"maxu16+1": math.MaxUint16 + 1,
-			"max32":    math.MaxInt32,
-			keyStr16:   -999,
-		}
-
-		nilMapUint64      map[string]uint64
-		emptyMapUint64    = map[string]uint64{}
-		boundaryMapUint64 = map[string]uint64{
-			"":         0,
-			"127":      127,
-			"128":      128,
-			"maxu8":    math.MaxUint8,
-			"maxu8+1":  math.MaxUint8 + 1,
-			"maxu16":   math.MaxUint16,
-			"maxu16+1": math.MaxUint16 + 1,
-			"maxu32":   math.MaxUint32,
-			"maxu32+1": math.MaxUint32 + 1,
-			"maxu64":   math.MaxUint64,
-			keyStr8:    40000,
-			keyStr16:   1 << 50,
-		}
-
-		nilMapFloat64      map[string]float64
-		emptyMapFloat64    = map[string]float64{}
-		boundaryMapFloat64 = map[string]float64{
-			"zero":     0,
-			"negzero":  math.Copysign(0, -1),
-			"pos":      1.5,
-			"neg":      -1.5,
-			"posinf":   math.Inf(1),
-			"neginf":   math.Inf(-1),
-			"nan1":     math.Float64frombits(0x7ff0000000000001),
-			"nan2":     math.Float64frombits(0x7ff8000000000005),
-			"smallest": math.SmallestNonzeroFloat64,
-			"max":      math.MaxFloat64,
-			keyStr16:   3.25,
-		}
-
-		nilMapBool      map[string]bool
-		emptyMapBool    = map[string]bool{}
-		boundaryMapBool = make(map[string]bool, 100)
-
-		nilMapString      map[string]string
-		emptyMapString    = map[string]string{}
-		boundaryMapString = map[string]string{
-			"":       "",
-			"a":      "b",
-			keyFix31: strings.Repeat("x", 31),
-			keyStr8:  strings.Repeat("y", 32),
-			keyStr8M: strings.Repeat("z", 255),
-			keyStr16: strings.Repeat("w", 256),
-			keyStr32: strings.Repeat("u", 65536),
-			keyRaw:   "\xff\xfe\x00\x80",
-		}
-
-		ptrHookVal     = safetyPtrMapHook{"x": 1}
-		nilValHook     safetyValMapHook
-		nestedIntMap   = map[string]int{"inner": 99}
-		nestedSlice    = []int64{-5, 0, 50000}
-		nilMapAny      map[string]any
-		emptyMapAny    = map[string]any{}
-		boundaryMapAny = map[string]any{
-			"nil":          nil,
-			"true":         true,
-			"false":        false,
-			"str-empty":    "",
-			"str-fix":      "hello",
-			"str-str8":     strings.Repeat("s", 40),
-			"str-str16":    strings.Repeat("t", 300),
-			"str-str32":    strings.Repeat("u", 65536),
-			"str-raw":      "\xff\x00\x80",
-			"int-neg":      -42,
-			"int-pos":      100000,
-			"int64-min":    int64(math.MinInt64),
-			"int64-max":    int64(math.MaxInt64),
-			"uint64-zero":  uint64(0),
-			"uint64-max":   uint64(math.MaxUint64),
-			"float64-nan":  math.Float64frombits(0x7ff8000000000005),
-			"float64-neg0": math.Copysign(0, -1),
-			"float32":      float32(1.25),
-			"int32":        int32(-7),
-			"bytes":        []byte{0x01, 0x02, 0x03},
-			"nested-slice": nestedSlice,
-			"ptr-slice":    &nestedSlice,
-			"nested-map":   nestedIntMap,
-			"ptr-map":      &nestedIntMap,
-			"nested-any":   map[string]any{"k": "v", "n": int64(7)},
-			"named-map":    safetyNamedStringInt64Map{"n": 3},
-			"named-slice":  safetyNamedInt64Slice{1, 2},
-			"named-f32":    safetyNamedFloat32(2.5),
-			"val-hook":     safetyValMapHook{"a": 1},
-			"nil-val-hook": nilValHook,
-			"ptr-hook":     &ptrHookVal,
-			keyStr16:       "long-key-value",
-		}
-
+		nilMapInt        map[string]int
+		emptyMapInt      = map[string]int{}
+		nilMapUint64     map[string]uint64
+		emptyMapUint64   = map[string]uint64{}
+		nilMapFloat64    map[string]float64
+		emptyMapFloat64  = map[string]float64{}
+		nilMapBool       map[string]bool
+		emptyMapBool     = map[string]bool{}
+		nilMapString     map[string]string
+		emptyMapString   = map[string]string{}
+		nilMapAny        map[string]any
+		emptyMapAny      = map[string]any{}
 		nilPtrMapInt64   *map[string]int64
 		nilPtrMapInt     *map[string]int
 		nilPtrMapUint64  *map[string]uint64
@@ -1139,18 +1010,6 @@ func TestBatchConcreteMapEncodeParity(t *testing.T) {
 		nilPtrMapString  *map[string]string
 		nilPtrMapAny     *map[string]any
 	)
-
-	for index := 0; index < 140; index++ {
-		if index%2 == 0 {
-			largeMapInt64[fmt.Sprintf("k-%03d", index)] = math.MaxInt64 - int64(index)
-		} else {
-			largeMapInt64[fmt.Sprintf("k-%03d", index)] = math.MinInt64 + int64(index)
-		}
-	}
-
-	for index := 0; index < 100; index++ {
-		boundaryMapBool[fmt.Sprintf("flag-%03d", index)] = index%3 == 0
-	}
 
 	var exactWireCases = []struct {
 		name  string
@@ -1211,6 +1070,161 @@ func TestBatchConcreteMapEncodeParity(t *testing.T) {
 				t.Fatalf("wire mismatch: fast=%x stream=%x", fastBuf.Bytes(), streamBuf.Bytes())
 			}
 		})
+	}
+
+}
+
+func checkMapEntries(t *testing.T) {
+	var (
+		keyFix31 = strings.Repeat("a", 31)
+		keyStr8  = strings.Repeat("b", 32)
+		keyStr8M = strings.Repeat("c", 255)
+		keyStr16 = strings.Repeat("d", 256)
+		keyStr32 = strings.Repeat("e", 65536)
+		keyRaw   = "\xff\xfe\x00\x80"
+
+		boundaryMapInt64 = map[string]int64{
+			"":         math.MinInt64,
+			"min32-1":  math.MinInt32 - 1,
+			"min32":    math.MinInt32,
+			"min16-1":  math.MinInt16 - 1,
+			"min16":    math.MinInt16,
+			"min8-1":   math.MinInt8 - 1,
+			"min8":     math.MinInt8,
+			"-33":      -33,
+			"-32":      -32,
+			"-1":       -1,
+			"0":        0,
+			"127":      127,
+			"128":      128,
+			"maxu8":    math.MaxUint8,
+			"maxu8+1":  math.MaxUint8 + 1,
+			"maxu16":   math.MaxUint16,
+			"maxu16+1": math.MaxUint16 + 1,
+			"maxu32":   math.MaxUint32,
+			"maxu32+1": math.MaxUint32 + 1,
+			"max64":    math.MaxInt64,
+			keyFix31:   -1000,
+			keyStr8:    42,
+			keyStr8M:   65536,
+			keyStr16:   -70000,
+			keyStr32:   1 << 40,
+			keyRaw:     -1,
+		}
+		largeMapInt64 = make(map[string]int64, 140)
+
+		boundaryMapInt = map[string]int{
+			"":         math.MinInt32,
+			"min16-1":  math.MinInt16 - 1,
+			"min16":    math.MinInt16,
+			"min8-1":   math.MinInt8 - 1,
+			"min8":     math.MinInt8,
+			"-33":      -33,
+			"-32":      -32,
+			"-1":       -1,
+			"0":        0,
+			"127":      127,
+			"128":      128,
+			"maxu8":    math.MaxUint8,
+			"maxu8+1":  math.MaxUint8 + 1,
+			"maxu16":   math.MaxUint16,
+			"maxu16+1": math.MaxUint16 + 1,
+			"max32":    math.MaxInt32,
+			keyStr16:   -999,
+		}
+
+		boundaryMapUint64 = map[string]uint64{
+			"":         0,
+			"127":      127,
+			"128":      128,
+			"maxu8":    math.MaxUint8,
+			"maxu8+1":  math.MaxUint8 + 1,
+			"maxu16":   math.MaxUint16,
+			"maxu16+1": math.MaxUint16 + 1,
+			"maxu32":   math.MaxUint32,
+			"maxu32+1": math.MaxUint32 + 1,
+			"maxu64":   math.MaxUint64,
+			keyStr8:    40000,
+			keyStr16:   1 << 50,
+		}
+
+		boundaryMapFloat64 = map[string]float64{
+			"zero":     0,
+			"negzero":  math.Copysign(0, -1),
+			"pos":      1.5,
+			"neg":      -1.5,
+			"posinf":   math.Inf(1),
+			"neginf":   math.Inf(-1),
+			"nan1":     math.Float64frombits(0x7ff0000000000001),
+			"nan2":     math.Float64frombits(0x7ff8000000000005),
+			"smallest": math.SmallestNonzeroFloat64,
+			"max":      math.MaxFloat64,
+			keyStr16:   3.25,
+		}
+
+		boundaryMapBool = make(map[string]bool, 100)
+
+		boundaryMapString = map[string]string{
+			"":       "",
+			"a":      "b",
+			keyFix31: strings.Repeat("x", 31),
+			keyStr8:  strings.Repeat("y", 32),
+			keyStr8M: strings.Repeat("z", 255),
+			keyStr16: strings.Repeat("w", 256),
+			keyStr32: strings.Repeat("u", 65536),
+			keyRaw:   "\xff\xfe\x00\x80",
+		}
+
+		ptrHookVal     = safetyPtrMapHook{"x": 1}
+		nilValHook     safetyValMapHook
+		nestedIntMap   = map[string]int{"inner": 99}
+		nestedSlice    = []int64{-5, 0, 50000}
+		boundaryMapAny = map[string]any{
+			"nil":          nil,
+			"true":         true,
+			"false":        false,
+			"str-empty":    "",
+			"str-fix":      "hello",
+			"str-str8":     strings.Repeat("s", 40),
+			"str-str16":    strings.Repeat("t", 300),
+			"str-str32":    strings.Repeat("u", 65536),
+			"str-raw":      "\xff\x00\x80",
+			"int-neg":      -42,
+			"int-pos":      100000,
+			"int64-min":    int64(math.MinInt64),
+			"int64-max":    int64(math.MaxInt64),
+			"uint64-zero":  uint64(0),
+			"uint64-max":   uint64(math.MaxUint64),
+			"float64-nan":  math.Float64frombits(0x7ff8000000000005),
+			"float64-neg0": math.Copysign(0, -1),
+			"float32":      float32(1.25),
+			"int32":        int32(-7),
+			"bytes":        []byte{0x01, 0x02, 0x03},
+			"nested-slice": nestedSlice,
+			"ptr-slice":    &nestedSlice,
+			"nested-map":   nestedIntMap,
+			"ptr-map":      &nestedIntMap,
+			"nested-any":   map[string]any{"k": "v", "n": int64(7)},
+			"named-map":    safetyNamedStringInt64Map{"n": 3},
+			"named-slice":  safetyNamedInt64Slice{1, 2},
+			"named-f32":    safetyNamedFloat32(2.5),
+			"val-hook":     safetyValMapHook{"a": 1},
+			"nil-val-hook": nilValHook,
+			"ptr-hook":     &ptrHookVal,
+			keyStr16:       "long-key-value",
+		}
+	)
+
+	for index := 0; index < 140; index++ {
+		if index%2 == 0 {
+			largeMapInt64[fmt.Sprintf("k-%03d", index)] = math.MaxInt64 - int64(index)
+		} else {
+			largeMapInt64[fmt.Sprintf("k-%03d", index)] = math.MinInt64 + int64(index)
+		}
+	}
+
+	for index := 0; index < 100; index++ {
+		boundaryMapBool[fmt.Sprintf("flag-%03d", index)] = index%3 == 0
 	}
 
 	var mapWireCases = []struct {
@@ -1291,208 +1305,209 @@ func TestBatchConcreteMapEncodeParity(t *testing.T) {
 		})
 	}
 
-	t.Run("exact capacity buffer avoids extra growth", func(t *testing.T) {
-		var (
-			sample = newConcreteMapStringInt64(16)
-			refBuf bytes.Buffer
-			err    error
-		)
+}
 
-		if err = NewEncoder(&refBuf).Encode(&sample); err != nil {
-			t.Fatal(err)
+func testExactMapCapacity(t *testing.T) {
+	var (
+		sample = newConcreteMapStringInt64(16)
+		refBuf bytes.Buffer
+		err    error
+	)
+
+	if err = NewEncoder(&refBuf).Encode(&sample); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		exactBuf bytes.Buffer
+		enc      = NewEncoder(&exactBuf)
+	)
+
+	exactBuf.Grow(refBuf.Len())
+	var beforeCap = exactBuf.Cap()
+	if err = enc.Encode(&sample); err != nil {
+		t.Fatal(err)
+	}
+
+	if exactBuf.Cap() != beforeCap {
+		t.Fatalf("exact-capacity buffer grew from %d to %d", beforeCap, exactBuf.Cap())
+	}
+
+	if exactBuf.Len() != refBuf.Len() {
+		t.Fatalf("encoded length = %d, want %d", exactBuf.Len(), refBuf.Len())
+	}
+}
+
+func testMapPrefix(t *testing.T) {
+	var (
+		sample = map[string]int64{"only": -123456}
+		buf    bytes.Buffer
+		enc    = NewEncoder(&buf)
+		err    error
+	)
+
+	buf.WriteString("discard-me")
+	_ = buf.Next(len("discard-me"))
+	buf.WriteString("prefix:")
+	if err = enc.Encode(&sample); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		streamBuf bytes.Buffer
+		streamDst = &hotPathStreamWriter{buffer: &streamBuf}
+	)
+
+	streamBuf.WriteString("prefix:")
+	if err = NewEncoder(streamDst).Encode(&sample); err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(buf.Bytes(), streamBuf.Bytes()) {
+		t.Fatalf("prefixed buffer wire mismatch: got %x want %x", buf.Bytes(), streamBuf.Bytes())
+	}
+}
+
+func testMapDepth(t *testing.T) {
+	var (
+		nonEmptyInt64 = map[string]int64{"k": 1}
+		emptyInt64    = map[string]int64{}
+		nilInt64Map   map[string]int64
+		nilPtrInt64   *map[string]int64
+		nonEmptyAny   = map[string]any{"k": 1}
+		nilValAny     = map[string]any{"k": nil}
+		hookValAny    = map[string]any{"k": safetyValMapHook{"a": 1}}
+		emptyAny      = map[string]any{}
+		nilPtrAny     *map[string]any
+		cases         = []struct {
+			name    string
+			fast    any
+			generic any
+			wantErr error
+		}{
+			{
+				name:    "levels 126 non-empty *map[string]int64",
+				fast:    buildSafetyAnySlice(126, &nonEmptyInt64),
+				generic: buildSafetyMyAnySlice(126, &nonEmptyInt64),
+			},
+			{
+				name:    "levels 127 non-empty *map[string]int64",
+				fast:    buildSafetyAnySlice(127, &nonEmptyInt64),
+				generic: buildSafetyMyAnySlice(127, &nonEmptyInt64),
+				wantErr: ErrLimitExceeded,
+			},
+			{
+				name:    "levels 127 empty *map[string]int64",
+				fast:    buildSafetyAnySlice(127, &emptyInt64),
+				generic: buildSafetyMyAnySlice(127, &emptyInt64),
+			},
+			{
+				name:    "levels 127 ptr-to-nil *map[string]int64",
+				fast:    buildSafetyAnySlice(127, &nilInt64Map),
+				generic: buildSafetyMyAnySlice(127, &nilInt64Map),
+			},
+			{
+				name:    "levels 127 nil *map[string]int64",
+				fast:    buildSafetyAnySlice(127, nilPtrInt64),
+				generic: buildSafetyMyAnySlice(127, nilPtrInt64),
+			},
+			{
+				name:    "levels 128 empty *map[string]int64",
+				fast:    buildSafetyAnySlice(128, &emptyInt64),
+				generic: buildSafetyMyAnySlice(128, &emptyInt64),
+				wantErr: ErrLimitExceeded,
+			},
+			{
+				name:    "levels 126 non-empty *map[string]any",
+				fast:    buildSafetyAnySlice(126, &nonEmptyAny),
+				generic: buildSafetyMyAnySlice(126, &nonEmptyAny),
+			},
+			{
+				name:    "levels 127 non-empty *map[string]any",
+				fast:    buildSafetyAnySlice(127, &nonEmptyAny),
+				generic: buildSafetyMyAnySlice(127, &nonEmptyAny),
+				wantErr: ErrLimitExceeded,
+			},
+			{
+				name:    "levels 127 empty *map[string]any",
+				fast:    buildSafetyAnySlice(127, &emptyAny),
+				generic: buildSafetyMyAnySlice(127, &emptyAny),
+			},
+			{
+				name:    "levels 127 nil *map[string]any",
+				fast:    buildSafetyAnySlice(127, nilPtrAny),
+				generic: buildSafetyMyAnySlice(127, nilPtrAny),
+			},
+			{
+				name:    "levels 127 map[string]any with nil value",
+				fast:    buildSafetyAnySlice(127, nilValAny),
+				generic: buildSafetyMyAnySlice(127, nilValAny),
+			},
+			{
+				name:    "levels 127 map[string]any with Encodee value",
+				fast:    buildSafetyAnySlice(127, hookValAny),
+				generic: buildSafetyMyAnySlice(127, hookValAny),
+			},
+			{
+				name:    "levels 127 map[string]any with non-nil scalar value",
+				fast:    buildSafetyAnySlice(127, nonEmptyAny),
+				generic: buildSafetyMyAnySlice(127, nonEmptyAny),
+				wantErr: ErrLimitExceeded,
+			},
 		}
+	)
 
-		var (
-			exactBuf bytes.Buffer
-			enc      = NewEncoder(&exactBuf)
-		)
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				fastBuf    bytes.Buffer
+				genericBuf bytes.Buffer
+				fastErr    = NewEncoder(&fastBuf).Encode(tt.fast)
+				genericErr = NewEncoder(&genericBuf).Encode(tt.generic)
+			)
 
-		exactBuf.Grow(refBuf.Len())
-		var beforeCap = exactBuf.Cap()
-		if err = enc.Encode(&sample); err != nil {
-			t.Fatal(err)
-		}
-
-		if exactBuf.Cap() != beforeCap {
-			t.Fatalf("exact-capacity buffer grew from %d to %d", beforeCap, exactBuf.Cap())
-		}
-
-		if exactBuf.Len() != refBuf.Len() {
-			t.Fatalf("encoded length = %d, want %d", exactBuf.Len(), refBuf.Len())
-		}
-	})
-
-	t.Run("preserves existing buffer prefix and unread offset", func(t *testing.T) {
-		var (
-			sample = map[string]int64{"only": -123456}
-			buf    bytes.Buffer
-			enc    = NewEncoder(&buf)
-			err    error
-		)
-
-		buf.WriteString("discard-me")
-		_ = buf.Next(len("discard-me"))
-		buf.WriteString("prefix:")
-		if err = enc.Encode(&sample); err != nil {
-			t.Fatal(err)
-		}
-
-		var (
-			streamBuf bytes.Buffer
-			streamDst = &hotPathStreamWriter{buffer: &streamBuf}
-		)
-
-		streamBuf.WriteString("prefix:")
-		if err = NewEncoder(streamDst).Encode(&sample); err != nil {
-			t.Fatal(err)
-		}
-
-		if !bytes.Equal(buf.Bytes(), streamBuf.Bytes()) {
-			t.Fatalf("prefixed buffer wire mismatch: got %x want %x", buf.Bytes(), streamBuf.Bytes())
-		}
-	})
-
-	t.Run("pointer and leaf map depth parity inside []any", func(t *testing.T) {
-		var (
-			nonEmptyInt64 = map[string]int64{"k": 1}
-			emptyInt64    = map[string]int64{}
-			nilInt64Map   map[string]int64
-			nilPtrInt64   *map[string]int64
-			nonEmptyAny   = map[string]any{"k": 1}
-			nilValAny     = map[string]any{"k": nil}
-			hookValAny    = map[string]any{"k": safetyValMapHook{"a": 1}}
-			emptyAny      = map[string]any{}
-			nilPtrAny     *map[string]any
-			cases         = []struct {
-				name    string
-				fast    any
-				generic any
-				wantErr error
-			}{
-				{
-					name:    "levels 126 non-empty *map[string]int64",
-					fast:    buildSafetyAnySlice(126, &nonEmptyInt64),
-					generic: buildSafetyMyAnySlice(126, &nonEmptyInt64),
-				},
-				{
-					name:    "levels 127 non-empty *map[string]int64",
-					fast:    buildSafetyAnySlice(127, &nonEmptyInt64),
-					generic: buildSafetyMyAnySlice(127, &nonEmptyInt64),
-					wantErr: ErrLimitExceeded,
-				},
-				{
-					name:    "levels 127 empty *map[string]int64",
-					fast:    buildSafetyAnySlice(127, &emptyInt64),
-					generic: buildSafetyMyAnySlice(127, &emptyInt64),
-				},
-				{
-					name:    "levels 127 ptr-to-nil *map[string]int64",
-					fast:    buildSafetyAnySlice(127, &nilInt64Map),
-					generic: buildSafetyMyAnySlice(127, &nilInt64Map),
-				},
-				{
-					name:    "levels 127 nil *map[string]int64",
-					fast:    buildSafetyAnySlice(127, nilPtrInt64),
-					generic: buildSafetyMyAnySlice(127, nilPtrInt64),
-				},
-				{
-					name:    "levels 128 empty *map[string]int64",
-					fast:    buildSafetyAnySlice(128, &emptyInt64),
-					generic: buildSafetyMyAnySlice(128, &emptyInt64),
-					wantErr: ErrLimitExceeded,
-				},
-				{
-					name:    "levels 126 non-empty *map[string]any",
-					fast:    buildSafetyAnySlice(126, &nonEmptyAny),
-					generic: buildSafetyMyAnySlice(126, &nonEmptyAny),
-				},
-				{
-					name:    "levels 127 non-empty *map[string]any",
-					fast:    buildSafetyAnySlice(127, &nonEmptyAny),
-					generic: buildSafetyMyAnySlice(127, &nonEmptyAny),
-					wantErr: ErrLimitExceeded,
-				},
-				{
-					name:    "levels 127 empty *map[string]any",
-					fast:    buildSafetyAnySlice(127, &emptyAny),
-					generic: buildSafetyMyAnySlice(127, &emptyAny),
-				},
-				{
-					name:    "levels 127 nil *map[string]any",
-					fast:    buildSafetyAnySlice(127, nilPtrAny),
-					generic: buildSafetyMyAnySlice(127, nilPtrAny),
-				},
-				{
-					name:    "levels 127 map[string]any with nil value",
-					fast:    buildSafetyAnySlice(127, nilValAny),
-					generic: buildSafetyMyAnySlice(127, nilValAny),
-				},
-				{
-					name:    "levels 127 map[string]any with Encodee value",
-					fast:    buildSafetyAnySlice(127, hookValAny),
-					generic: buildSafetyMyAnySlice(127, hookValAny),
-				},
-				{
-					name:    "levels 127 map[string]any with non-nil scalar value",
-					fast:    buildSafetyAnySlice(127, nonEmptyAny),
-					generic: buildSafetyMyAnySlice(127, nonEmptyAny),
-					wantErr: ErrLimitExceeded,
-				},
+			if fastErr != tt.wantErr || genericErr != tt.wantErr {
+				t.Fatalf("Encode fast=%v generic=%v, want %v", fastErr, genericErr, tt.wantErr)
 			}
-		)
 
-		for _, tt := range cases {
-			t.Run(tt.name, func(t *testing.T) {
-				var (
-					fastBuf    bytes.Buffer
-					genericBuf bytes.Buffer
-					fastErr    = NewEncoder(&fastBuf).Encode(tt.fast)
-					genericErr = NewEncoder(&genericBuf).Encode(tt.generic)
-				)
+			if tt.wantErr == nil && !bytes.Equal(fastBuf.Bytes(), genericBuf.Bytes()) {
+				t.Fatalf("wire mismatch: fast=%x generic=%x", fastBuf.Bytes(), genericBuf.Bytes())
+			}
+		})
+	}
+}
 
-				if fastErr != tt.wantErr || genericErr != tt.wantErr {
-					t.Fatalf("Encode fast=%v generic=%v, want %v", fastErr, genericErr, tt.wantErr)
-				}
+func testMapTerminalFailure(t *testing.T) {
+	var (
+		badMap    = map[string]any{"bad": func() {}}
+		fastBuf   bytes.Buffer
+		streamBuf bytes.Buffer
+		fastEnc   = NewEncoder(&fastBuf)
+		streamEnc = NewEncoder(&hotPathStreamWriter{buffer: &streamBuf})
+		fastErr   = fastEnc.Encode(&badMap)
+		streamErr = streamEnc.Encode(&badMap)
+	)
 
-				if tt.wantErr == nil && !bytes.Equal(fastBuf.Bytes(), genericBuf.Bytes()) {
-					t.Fatalf("wire mismatch: fast=%x generic=%x", fastBuf.Bytes(), genericBuf.Bytes())
-				}
-			})
-		}
-	})
+	if fastErr != ErrUnsupportedType || streamErr != ErrUnsupportedType {
+		t.Fatalf("Encode bad map fast=%v stream=%v, want %v", fastErr, streamErr, ErrUnsupportedType)
+	}
 
-	t.Run("map[string]any unsupported value and terminal failure parity", func(t *testing.T) {
-		var (
-			badMap    = map[string]any{"bad": func() {}}
-			fastBuf   bytes.Buffer
-			streamBuf bytes.Buffer
-			fastEnc   = NewEncoder(&fastBuf)
-			streamEnc = NewEncoder(&hotPathStreamWriter{buffer: &streamBuf})
-			fastErr   = fastEnc.Encode(&badMap)
-			streamErr = streamEnc.Encode(&badMap)
-		)
+	if !bytes.Equal(fastBuf.Bytes(), streamBuf.Bytes()) {
+		t.Fatalf("partial wire mismatch: fast=%x stream=%x", fastBuf.Bytes(), streamBuf.Bytes())
+	}
 
-		if fastErr != ErrUnsupportedType || streamErr != ErrUnsupportedType {
-			t.Fatalf("Encode bad map fast=%v stream=%v, want %v", fastErr, streamErr, ErrUnsupportedType)
-		}
+	var (
+		beforeLen = fastBuf.Len()
+		followUp  = map[string]int64{"a": 1}
+	)
 
-		if !bytes.Equal(fastBuf.Bytes(), streamBuf.Bytes()) {
-			t.Fatalf("partial wire mismatch: fast=%x stream=%x", fastBuf.Bytes(), streamBuf.Bytes())
-		}
+	if err := fastEnc.Encode(&followUp); err != ErrUnsupportedType {
+		t.Fatalf("follow-up Encode = %v, want %v", err, ErrUnsupportedType)
+	}
 
-		var (
-			beforeLen = fastBuf.Len()
-			followUp  = map[string]int64{"a": 1}
-		)
-
-		if err := fastEnc.Encode(&followUp); err != ErrUnsupportedType {
-			t.Fatalf("follow-up Encode = %v, want %v", err, ErrUnsupportedType)
-		}
-
-		if fastBuf.Len() != beforeLen {
-			t.Fatalf("follow-up Encode wrote %d bytes after terminal error", fastBuf.Len()-beforeLen)
-		}
-	})
+	if fastBuf.Len() != beforeLen {
+		t.Fatalf("follow-up Encode wrote %d bytes after terminal error", fastBuf.Len()-beforeLen)
+	}
 }
 
 func TestBatchConcreteMapDecodeParity(t *testing.T) {
