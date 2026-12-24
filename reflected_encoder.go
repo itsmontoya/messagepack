@@ -274,48 +274,6 @@ func (e *reflectedEncoder) encodePlanned(value reflect.Value, plan *reflectionPl
 		return e.encodeStructPlan(plan, value, depth)
 	case planKindPointer:
 		return e.encodePointer(plan, value, depth)
-	case planKindSliceString:
-		if value.CanAddr() {
-			return e.encodeStringSlice(*value.Addr().Interface().(*[]string), depth)
-		}
-
-		return e.encodeArray(plan, value, depth)
-	case planKindSliceInt:
-		if value.CanAddr() {
-			return e.encodeIntSlice(*value.Addr().Interface().(*[]int), depth)
-		}
-
-		return e.encodeArray(plan, value, depth)
-	case planKindSliceInt64:
-		if value.CanAddr() {
-			return e.encodeInt64Slice(*value.Addr().Interface().(*[]int64), depth)
-		}
-
-		return e.encodeArray(plan, value, depth)
-	case planKindSliceUint64:
-		if value.CanAddr() {
-			return e.encodeUint64Slice(*value.Addr().Interface().(*[]uint64), depth)
-		}
-
-		return e.encodeArray(plan, value, depth)
-	case planKindSliceFloat64:
-		if value.CanAddr() {
-			return e.encodeFloat64Slice(*value.Addr().Interface().(*[]float64), depth)
-		}
-
-		return e.encodeArray(plan, value, depth)
-	case planKindSliceBool:
-		if value.CanAddr() {
-			return e.encodeBoolSlice(*value.Addr().Interface().(*[]bool), depth)
-		}
-
-		return e.encodeArray(plan, value, depth)
-	case planKindSliceAny:
-		if value.CanAddr() {
-			return e.encodeAnySlice(*value.Addr().Interface().(*[]any), depth)
-		}
-
-		return e.encodeArray(plan, value, depth)
 	case planKindMapStringString:
 		return e.encodeMapStringString(value.Interface().(map[string]string), depth)
 	case planKindMapStringInt:
@@ -332,28 +290,54 @@ func (e *reflectedEncoder) encodePlanned(value reflect.Value, plan *reflectionPl
 		return e.encodeMapStringAny(value.Interface().(map[string]any), depth)
 	case planKindMapAnyAny:
 		return e.encodeMapAnyAny(value.Interface().(map[any]any), depth)
+	case planKindSliceString, planKindSliceInt, planKindSliceInt64, planKindSliceUint64, planKindSliceFloat64, planKindSliceBool, planKindSliceAny:
+		return e.encodePlannedSlice(value, plan, depth)
+	}
+
+	if (plan.encodeHook || plan.kind == reflect.Interface) && value.CanInterface() {
+		if hook, ok := value.Interface().(Encodee); ok {
+			if err = e.writer.flushStaged("encode cached prefix"); err != nil {
+				return err
+			}
+
+			return hook.EncodeMessagePack(e.writer)
+		}
+	}
+
+	if !e.nonAddressable && plan.encodeAddressHook && value.CanAddr() && value.Addr().CanInterface() {
+		if hook, ok := value.Addr().Interface().(Encodee); ok {
+			if err = e.writer.flushStaged("encode cached prefix"); err != nil {
+				return err
+			}
+
+			return hook.EncodeMessagePack(e.writer)
+		}
+	}
+
+	return plan.encode(e, plan, value, depth)
+}
+
+func (e *reflectedEncoder) encodePlannedSlice(value reflect.Value, plan *reflectionPlan, depth int) (err error) {
+	if !value.CanAddr() {
+		return e.encodeArray(plan, value, depth)
+	}
+
+	var src = value.Addr().Interface()
+	switch plan.encodeKind {
+	case planKindSliceString:
+		return e.encodeStringSlice(*src.(*[]string), depth)
+	case planKindSliceInt:
+		return e.encodeIntSlice(*src.(*[]int), depth)
+	case planKindSliceInt64:
+		return e.encodeInt64Slice(*src.(*[]int64), depth)
+	case planKindSliceUint64:
+		return e.encodeUint64Slice(*src.(*[]uint64), depth)
+	case planKindSliceFloat64:
+		return e.encodeFloat64Slice(*src.(*[]float64), depth)
+	case planKindSliceBool:
+		return e.encodeBoolSlice(*src.(*[]bool), depth)
 	default:
-		if (plan.encodeHook || plan.kind == reflect.Interface) && value.CanInterface() {
-			if hook, ok := value.Interface().(Encodee); ok {
-				if err = e.writer.flushStaged("encode cached prefix"); err != nil {
-					return err
-				}
-
-				return hook.EncodeMessagePack(e.writer)
-			}
-		}
-
-		if !e.nonAddressable && plan.encodeAddressHook && value.CanAddr() && value.Addr().CanInterface() {
-			if hook, ok := value.Addr().Interface().(Encodee); ok {
-				if err = e.writer.flushStaged("encode cached prefix"); err != nil {
-					return err
-				}
-
-				return hook.EncodeMessagePack(e.writer)
-			}
-		}
-
-		return plan.encode(e, plan, value, depth)
+		return e.encodeAnySlice(*src.(*[]any), depth)
 	}
 }
 
