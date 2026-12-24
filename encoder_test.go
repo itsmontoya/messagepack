@@ -1919,62 +1919,62 @@ func checkSlicePrefixFailures(t *testing.T, boom error, field reflectionField, l
 	var bigStr = []string{strings.Repeat("L", stageMaxSize)}
 	for _, avail := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8} {
 		for _, run := range []func(*reflectedEncoder, *bytes.Buffer, []byte){
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndStringSlice(s, t, 0, &field, nil)
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndStringSlice(s, dst, 0, &field, nil)
 			},
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndStringSlice(s, t, 0, &field, []string{})
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndStringSlice(s, dst, 0, &field, []string{})
 			},
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndStringSlice(s, t, 0, &field, large.SS)
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndStringSlice(s, dst, 0, &field, large.SS)
 			},
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndStringSlice(s, t, 0, &field, bigStr)
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndStringSlice(s, dst, 0, &field, bigStr)
 			},
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndInt64Slice(s, t, 0, field.prefix, nil)
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndInt64Slice(s, dst, 0, field.prefix, nil)
 			},
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndInt64Slice(s, t, 0, field.prefix, []int64{})
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndInt64Slice(s, dst, 0, field.prefix, []int64{})
 			},
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndInt64Slice(s, t, 0, field.prefix, large.SI6)
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndInt64Slice(s, dst, 0, field.prefix, large.SI6)
 			},
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndIntSlice(s, t, 0, field.prefix, nil)
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndIntSlice(s, dst, 0, field.prefix, nil)
 			},
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndIntSlice(s, t, 0, field.prefix, []int{})
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndIntSlice(s, dst, 0, field.prefix, []int{})
 			},
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndIntSlice(s, t, 0, field.prefix, large.SI)
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndIntSlice(s, dst, 0, field.prefix, large.SI)
 			},
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndUint64Slice(s, t, 0, field.prefix, nil)
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndUint64Slice(s, dst, 0, field.prefix, nil)
 			},
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndUint64Slice(s, t, 0, field.prefix, []uint64{})
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndUint64Slice(s, dst, 0, field.prefix, []uint64{})
 			},
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndUint64Slice(s, t, 0, field.prefix, large.SU6)
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndUint64Slice(s, dst, 0, field.prefix, large.SU6)
 			},
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndFloat64Slice(s, t, 0, field.prefix, nil)
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndFloat64Slice(s, dst, 0, field.prefix, nil)
 			},
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndFloat64Slice(s, t, 0, field.prefix, []float64{})
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndFloat64Slice(s, dst, 0, field.prefix, []float64{})
 			},
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndFloat64Slice(s, t, 0, field.prefix, large.SF6)
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndFloat64Slice(s, dst, 0, field.prefix, large.SF6)
 			},
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndBoolSlice(s, t, 0, field.prefix, nil)
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndBoolSlice(s, dst, 0, field.prefix, nil)
 			},
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndBoolSlice(s, t, 0, field.prefix, []bool{})
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndBoolSlice(s, dst, 0, field.prefix, []bool{})
 			},
-			func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-				_, _, _ = e.appendBufferPrefixAndBoolSlice(s, t, 0, field.prefix, large.SB)
+			func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+				_, _, _ = e.appendBufferPrefixAndBoolSlice(s, dst, 0, field.prefix, large.SB)
 			},
 		} {
 			var e, sb2 = failingStage(boom, stageMaxSize)
@@ -1984,14 +1984,14 @@ func checkSlicePrefixFailures(t *testing.T, boom error, field reflectionField, l
 
 	// Force mid-loop chunk==0 flush error inside appendBufferPrefixAnd{Int,Uint64,Float64}Slice.
 	for _, run := range []func(*reflectedEncoder, *bytes.Buffer, []byte){
-		func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-			_, _, _ = e.appendBufferPrefixAndIntSlice(s, t, 0, field.prefix, large.SI)
+		func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+			_, _, _ = e.appendBufferPrefixAndIntSlice(s, dst, 0, field.prefix, large.SI)
 		},
-		func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-			_, _, _ = e.appendBufferPrefixAndUint64Slice(s, t, 0, field.prefix, large.SU6)
+		func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+			_, _, _ = e.appendBufferPrefixAndUint64Slice(s, dst, 0, field.prefix, large.SU6)
 		},
-		func(e *reflectedEncoder, s *bytes.Buffer, t []byte) {
-			_, _, _ = e.appendBufferPrefixAndFloat64Slice(s, t, 0, field.prefix, large.SF6)
+		func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) {
+			_, _, _ = e.appendBufferPrefixAndFloat64Slice(s, dst, 0, field.prefix, large.SF6)
 		},
 	} {
 		var e, sb2 = failingStage(boom, stageMaxSize-100)
@@ -2051,16 +2051,16 @@ func checkOversizedFields(t *testing.T, boom error, field reflectionField) {
 func checkSliceChunkFlush(t *testing.T, field reflectionField, large encoderBoundaryRecord) {
 	// Force mid-loop chunk==0 flush success inside appendBufferPrefixAnd{Int,Uint64,Float64}Slice.
 	for _, run := range []func(*reflectedEncoder, *bytes.Buffer, []byte) error{
-		func(e *reflectedEncoder, s *bytes.Buffer, t []byte) (callErr error) {
-			var _, _, err = e.appendBufferPrefixAndIntSlice(s, t, 0, field.prefix, large.SI)
+		func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) (callErr error) {
+			var _, _, err = e.appendBufferPrefixAndIntSlice(s, dst, 0, field.prefix, large.SI)
 			return err
 		},
-		func(e *reflectedEncoder, s *bytes.Buffer, t []byte) (callErr error) {
-			var _, _, err = e.appendBufferPrefixAndUint64Slice(s, t, 0, field.prefix, large.SU6)
+		func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) (callErr error) {
+			var _, _, err = e.appendBufferPrefixAndUint64Slice(s, dst, 0, field.prefix, large.SU6)
 			return err
 		},
-		func(e *reflectedEncoder, s *bytes.Buffer, t []byte) (callErr error) {
-			var _, _, err = e.appendBufferPrefixAndFloat64Slice(s, t, 0, field.prefix, large.SF6)
+		func(e *reflectedEncoder, s *bytes.Buffer, dst []byte) (callErr error) {
+			var _, _, err = e.appendBufferPrefixAndFloat64Slice(s, dst, 0, field.prefix, large.SF6)
 			return err
 		},
 	} {
