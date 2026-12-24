@@ -34,8 +34,7 @@ func (d *reflectedDecoder) decodeConcrete(value any) (handled bool, supported bo
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		var decoded bool
 		if decoded, err = d.reader.DecodeBool(); err != nil {
 			return true, true, err
@@ -45,213 +44,33 @@ func (d *reflectedDecoder) decodeConcrete(value any) (handled bool, supported bo
 		*dst = decoded
 		return true, true, nil
 	case *int:
-		if dst == nil {
-			return false, false, nil
-		}
-
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
-		var decoded int64
-		if decoded, err = d.reader.DecodeInt64(); err != nil {
-			return true, true, err
-		}
-
-		d.started = true
-		if int64(int(decoded)) != decoded {
-			return true, true, d.reader.fail(ErrOverflow)
-		}
-
-		*dst = int(decoded)
-		return true, true, nil
+		return decodeConcreteSigned(d, dst)
 	case *int8:
-		if dst == nil {
-			return false, false, nil
-		}
-
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
-		var decoded int64
-		if decoded, err = d.reader.DecodeInt64(); err != nil {
-			return true, true, err
-		}
-
-		d.started = true
-		if decoded < math.MinInt8 || decoded > math.MaxInt8 {
-			return true, true, d.reader.fail(ErrOverflow)
-		}
-
-		*dst = int8(decoded)
-		return true, true, nil
+		return decodeConcreteSigned(d, dst)
 	case *int16:
-		if dst == nil {
-			return false, false, nil
-		}
-
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
-		var decoded int64
-		if decoded, err = d.reader.DecodeInt64(); err != nil {
-			return true, true, err
-		}
-
-		d.started = true
-		if decoded < math.MinInt16 || decoded > math.MaxInt16 {
-			return true, true, d.reader.fail(ErrOverflow)
-		}
-
-		*dst = int16(decoded)
-		return true, true, nil
+		return decodeConcreteSigned(d, dst)
 	case *int32:
-		if dst == nil {
-			return false, false, nil
-		}
-
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
-		var decoded int64
-		if decoded, err = d.reader.DecodeInt64(); err != nil {
-			return true, true, err
-		}
-
-		d.started = true
-		if decoded < math.MinInt32 || decoded > math.MaxInt32 {
-			return true, true, d.reader.fail(ErrOverflow)
-		}
-
-		*dst = int32(decoded)
-		return true, true, nil
+		return decodeConcreteSigned(d, dst)
 	case *int64:
-		if dst == nil {
-			return false, false, nil
-		}
-
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
-		var decoded int64
-		if decoded, err = d.reader.DecodeInt64(); err != nil {
-			return true, true, err
-		}
-
-		d.started = true
-		*dst = decoded
-		return true, true, nil
+		return decodeConcreteSigned(d, dst)
 	case *uint:
-		if dst == nil {
-			return false, false, nil
-		}
-
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
-		var decoded uint64
-		if decoded, err = d.reader.DecodeUint64(); err != nil {
-			return true, true, err
-		}
-
-		d.started = true
-		if uint64(uint(decoded)) != decoded {
-			return true, true, d.reader.fail(ErrOverflow)
-		}
-
-		*dst = uint(decoded)
-		return true, true, nil
+		return decodeConcreteUnsigned(d, dst)
 	case *uint8:
-		if dst == nil {
-			return false, false, nil
-		}
-
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
-		var decoded uint64
-		if decoded, err = d.reader.DecodeUint64(); err != nil {
-			return true, true, err
-		}
-
-		d.started = true
-		if decoded > math.MaxUint8 {
-			return true, true, d.reader.fail(ErrOverflow)
-		}
-
-		*dst = uint8(decoded)
-		return true, true, nil
+		return decodeConcreteUnsigned(d, dst)
 	case *uint16:
-		if dst == nil {
-			return false, false, nil
-		}
-
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
-		var decoded uint64
-		if decoded, err = d.reader.DecodeUint64(); err != nil {
-			return true, true, err
-		}
-
-		d.started = true
-		if decoded > math.MaxUint16 {
-			return true, true, d.reader.fail(ErrOverflow)
-		}
-
-		*dst = uint16(decoded)
-		return true, true, nil
+		return decodeConcreteUnsigned(d, dst)
 	case *uint32:
-		if dst == nil {
-			return false, false, nil
-		}
-
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
-		var decoded uint64
-		if decoded, err = d.reader.DecodeUint64(); err != nil {
-			return true, true, err
-		}
-
-		d.started = true
-		if decoded > math.MaxUint32 {
-			return true, true, d.reader.fail(ErrOverflow)
-		}
-
-		*dst = uint32(decoded)
-		return true, true, nil
+		return decodeConcreteUnsigned(d, dst)
 	case *uint64:
-		if dst == nil {
-			return false, false, nil
-		}
-
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
-		var decoded uint64
-		if decoded, err = d.reader.DecodeUint64(); err != nil {
-			return true, true, err
-		}
-
-		d.started = true
-		*dst = decoded
-		return true, true, nil
+		return decodeConcreteUnsigned(d, dst)
 	case *uintptr:
-		if dst == nil {
-			return false, false, nil
-		}
-
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
-		var decoded uint64
-		if decoded, err = d.reader.DecodeUint64(); err != nil {
-			return true, true, err
-		}
-
-		d.started = true
-		if uint64(uintptr(decoded)) != decoded {
-			return true, true, d.reader.fail(ErrOverflow)
-		}
-
-		*dst = uintptr(decoded)
-		return true, true, nil
+		return decodeConcreteUnsigned(d, dst)
 	case *float32:
 		if dst == nil {
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		var decoded float32
 		if decoded, err = d.reader.DecodeFloat32(); err != nil {
 			return true, true, err
@@ -265,8 +84,7 @@ func (d *reflectedDecoder) decodeConcrete(value any) (handled bool, supported bo
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		var decoded float64
 		if decoded, err = d.reader.DecodeFloat64(); err != nil {
 			return true, true, err
@@ -280,8 +98,7 @@ func (d *reflectedDecoder) decodeConcrete(value any) (handled bool, supported bo
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		var decoded string
 		if decoded, err = d.reader.DecodeString(); err != nil {
 			return true, true, err
@@ -295,128 +112,112 @@ func (d *reflectedDecoder) decodeConcrete(value any) (handled bool, supported bo
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		return true, true, d.decodeBytesTarget(dst)
 	case *[]string:
 		if dst == nil {
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		return true, true, d.decodeStringSlice(dst, 0)
 	case *[]int:
 		if dst == nil {
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		return true, true, d.decodeIntSlice(dst, 0)
 	case *[]int64:
 		if dst == nil {
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		return true, true, d.decodeInt64Slice(dst, 0)
 	case *[]uint64:
 		if dst == nil {
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		return true, true, d.decodeUint64Slice(dst, 0)
 	case *[]float64:
 		if dst == nil {
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		return true, true, d.decodeFloat64Slice(dst, 0)
 	case *[]bool:
 		if dst == nil {
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		return true, true, d.decodeBoolSlice(dst, 0)
 	case *[]any:
 		if dst == nil {
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		return true, true, d.decodeAnySlice(dst, 0)
 	case *map[string]string:
 		if dst == nil {
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		return true, true, d.decodeMapStringString(dst, 0)
 	case *map[string]int:
 		if dst == nil {
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		return true, true, d.decodeMapStringInt(dst, 0)
 	case *map[string]int64:
 		if dst == nil {
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		return true, true, d.decodeMapStringInt64(dst, 0)
 	case *map[string]uint64:
 		if dst == nil {
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		return true, true, d.decodeMapStringUint64(dst, 0)
 	case *map[string]float64:
 		if dst == nil {
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		return true, true, d.decodeMapStringFloat64(dst, 0)
 	case *map[string]bool:
 		if dst == nil {
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		return true, true, d.decodeMapStringBool(dst, 0)
 	case *map[string]any:
 		if dst == nil {
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		return true, true, d.decodeMapStringAny(dst, 0)
 	case *map[any]any:
 		if dst == nil {
 			return false, false, nil
 		}
 
-		d.remainingVisits = maximumReflectionVisits - 1
-		d.started = false
+		d.beginConcreteValue()
 		return true, true, d.decodeMapAnyAny(dst, 0)
 	case *any:
 		if dst == nil {
@@ -439,6 +240,53 @@ func (d *reflectedDecoder) decodeConcrete(value any) (handled bool, supported bo
 	default:
 		return false, true, nil
 	}
+}
+
+func (d *reflectedDecoder) beginConcreteValue() {
+	d.remainingVisits = maximumReflectionVisits - 1
+	d.started = false
+}
+
+func decodeConcreteSigned[T int | int8 | int16 | int32 | int64](d *reflectedDecoder, dst *T) (handled bool, supported bool, err error) {
+	if dst == nil {
+		return false, false, nil
+	}
+
+	d.beginConcreteValue()
+	var decoded int64
+	if decoded, err = d.reader.DecodeInt64(); err != nil {
+		return true, true, err
+	}
+
+	d.started = true
+	var value = T(decoded)
+	if int64(value) != decoded {
+		return true, true, d.reader.fail(ErrOverflow)
+	}
+
+	*dst = value
+	return true, true, nil
+}
+
+func decodeConcreteUnsigned[T uint | uint8 | uint16 | uint32 | uint64 | uintptr](d *reflectedDecoder, dst *T) (handled bool, supported bool, err error) {
+	if dst == nil {
+		return false, false, nil
+	}
+
+	d.beginConcreteValue()
+	var decoded uint64
+	if decoded, err = d.reader.DecodeUint64(); err != nil {
+		return true, true, err
+	}
+
+	d.started = true
+	var value = T(decoded)
+	if uint64(value) != decoded {
+		return true, true, d.reader.fail(ErrOverflow)
+	}
+
+	*dst = value
+	return true, true, nil
 }
 
 func (d *reflectedDecoder) decode(value reflect.Value, depth int) (err error) {
