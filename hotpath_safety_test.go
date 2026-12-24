@@ -3217,7 +3217,7 @@ func TestStructCursorDifferentialParity(t *testing.T) {
 		Meta    inner
 	}
 
-	var buildWire = func(encode func(*Writer)) []byte {
+	var buildWire = func(encode func(*Writer)) (wireBytes []byte) {
 		var (
 			buf bytes.Buffer
 			w   = NewWriter(&buf)
@@ -3316,7 +3316,7 @@ func TestStructCursorDifferentialParity(t *testing.T) {
 		},
 		{
 			name: "empty_tags_and_map16_header",
-			wire: func() []byte {
+			wire: func() (wireBytes []byte) {
 				var buf bytes.Buffer
 				buf.Write([]byte{0xde, 0x00, 0x03})
 				var w = NewWriter(&buf)
@@ -3358,8 +3358,11 @@ func TestStructCursorDifferentialParity(t *testing.T) {
 			return got, 0, err
 		}
 
-		var next byte
-		var nextBuf [1]byte
+		var (
+			next    byte
+			nextBuf [1]byte
+		)
+
 		if n, readErr := reader.Read(nextBuf[:]); n == 1 && readErr == nil {
 			next = nextBuf[0]
 		}
@@ -3423,9 +3426,12 @@ func TestStructCursorDifferentialParity(t *testing.T) {
 		},
 		{
 			name: "c1_unknown_value",
-			wire: func() []byte {
-				var buf bytes.Buffer
-				var w = NewWriter(&buf)
+			wire: func() (wireBytes []byte) {
+				var (
+					buf bytes.Buffer
+					w   = NewWriter(&buf)
+				)
+
 				_ = w.EncodeMapHeader(1)
 				_ = w.EncodeString("Unknown")
 				buf.WriteByte(0xc1)
@@ -3493,157 +3499,162 @@ func TestStructCursorDifferentialParity(t *testing.T) {
 }
 
 func TestMapStringAnyResetReentrancy(t *testing.T) {
-	t.Run("reset to other buffer and generic writer", func(t *testing.T) {
-		var cases = []struct {
-			name        string
-			makeDest    func(dst *bytes.Buffer) io.Writer
-			makeInitial func(dst *bytes.Buffer) io.Writer
-		}{
-			{
-				name:        "buffer_to_other_buffer",
-				makeDest:    func(dst *bytes.Buffer) io.Writer { return dst },
-				makeInitial: func(dst *bytes.Buffer) io.Writer { return dst },
-			},
-			{
-				name:        "buffer_to_generic_writer",
-				makeDest:    func(dst *bytes.Buffer) io.Writer { return &hotPathStreamWriter{buffer: dst} },
-				makeInitial: func(dst *bytes.Buffer) io.Writer { return dst },
-			},
-			{
-				name:        "generic_to_other_buffer_parity",
-				makeDest:    func(dst *bytes.Buffer) io.Writer { return dst },
-				makeInitial: func(dst *bytes.Buffer) io.Writer { return &hotPathStreamWriter{buffer: dst} },
-			},
-		}
+	t.Run("reset to other buffer and generic writer", testMapWriterSwitch)
+	t.Run("reset to nil matches generic encoder", testMapWriterDetach)
+}
 
-		var want = map[string]any{
-			"hook":   "switched",
-			"str":    "value",
-			"int":    uint64(42),
-			"neg":    int64(-7),
-			"uint":   uint64(99),
-			"float":  1.5,
-			"bool":   true,
-			"nilval": nil,
-		}
+func testMapWriterSwitch(t *testing.T) {
+	var cases = []struct {
+		name        string
+		makeDest    func(dst *bytes.Buffer) io.Writer
+		makeInitial func(dst *bytes.Buffer) io.Writer
+	}{
+		{
+			name:        "buffer_to_other_buffer",
+			makeDest:    func(dst *bytes.Buffer) (outputWriter io.Writer) { return dst },
+			makeInitial: func(dst *bytes.Buffer) (outputWriter io.Writer) { return dst },
+		},
+		{
+			name:        "buffer_to_generic_writer",
+			makeDest:    func(dst *bytes.Buffer) (outputWriter io.Writer) { return &hotPathStreamWriter{buffer: dst} },
+			makeInitial: func(dst *bytes.Buffer) (outputWriter io.Writer) { return dst },
+		},
+		{
+			name:        "generic_to_other_buffer_parity",
+			makeDest:    func(dst *bytes.Buffer) (outputWriter io.Writer) { return dst },
+			makeInitial: func(dst *bytes.Buffer) (outputWriter io.Writer) { return &hotPathStreamWriter{buffer: dst} },
+		},
+	}
 
-		for _, tt := range cases {
-			t.Run(tt.name, func(t *testing.T) {
-				var sawSubsequent bool
-				for attempt := 0; attempt < 64; attempt++ {
-					var (
-						firstBuf  bytes.Buffer
-						secondBuf bytes.Buffer
-						hook      = &encoderTestEncodee{encode: func(w Writer) (err error) {
-							w.Reset(tt.makeDest(&secondBuf))
-							return w.EncodeString("switched")
-						}}
-						input = map[string]any{
-							"hook":   hook,
-							"str":    "value",
-							"int":    int(42),
-							"neg":    int64(-7),
-							"uint":   uint64(99),
-							"float":  float64(1.5),
-							"bool":   true,
-							"nilval": nil,
-						}
-						err error
-					)
+	var want = map[string]any{
+		"hook":   "switched",
+		"str":    "value",
+		"int":    uint64(42),
+		"neg":    int64(-7),
+		"uint":   uint64(99),
+		"float":  1.5,
+		"bool":   true,
+		"nilval": nil,
+	}
 
-					if err = NewEncoder(tt.makeInitial(&firstBuf)).Encode(input); err != nil {
-						t.Fatalf("attempt %d: Encode = %v, want nil", attempt, err)
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			var sawSubsequent bool
+			for attempt := 0; attempt < 64; attempt++ {
+				var (
+					firstBuf  bytes.Buffer
+					secondBuf bytes.Buffer
+					hook      = &encoderTestEncodee{encode: func(w Writer) (err error) {
+						w.Reset(tt.makeDest(&secondBuf))
+						return w.EncodeString("switched")
+					}}
+					input = map[string]any{
+						"hook":   hook,
+						"str":    "value",
+						"int":    int(42),
+						"neg":    int64(-7),
+						"uint":   uint64(99),
+						"float":  float64(1.5),
+						"bool":   true,
+						"nilval": nil,
 					}
+					err error
+				)
 
-					if secondBuf.Len() > len("switched")+1 {
-						sawSubsequent = true
-					}
-
-					var (
-						combined = append(append([]byte(nil), firstBuf.Bytes()...), secondBuf.Bytes()...)
-						decoded  map[string]any
-					)
-
-					if err = NewDecoder(bytes.NewReader(combined)).Decode(&decoded); err != nil {
-						t.Fatalf("attempt %d: Decode combined = %v", attempt, err)
-					}
-
-					if !reflect.DeepEqual(decoded, want) {
-						t.Fatalf("attempt %d: decoded = %#v, want %#v", attempt, decoded, want)
-					}
+				if err = NewEncoder(tt.makeInitial(&firstBuf)).Encode(input); err != nil {
+					t.Fatalf("attempt %d: Encode = %v, want nil", attempt, err)
 				}
 
-				if !sawSubsequent {
-					t.Fatal("never observed map entries encoded after w.Reset")
+				if secondBuf.Len() > len("switched")+1 {
+					sawSubsequent = true
 				}
+
+				var (
+					combined = append(append([]byte(nil), firstBuf.Bytes()...), secondBuf.Bytes()...)
+					decoded  map[string]any
+				)
+
+				if err = NewDecoder(bytes.NewReader(combined)).Decode(&decoded); err != nil {
+					t.Fatalf("attempt %d: Decode combined = %v", attempt, err)
+				}
+
+				if !reflect.DeepEqual(decoded, want) {
+					t.Fatalf("attempt %d: decoded = %#v, want %#v", attempt, decoded, want)
+				}
+			}
+
+			if !sawSubsequent {
+				t.Fatal("never observed map entries encoded after w.Reset")
+			}
+		})
+	}
+}
+
+func testMapWriterDetach(t *testing.T) {
+	var (
+		makeHook = func() (out *encoderTestEncodee) {
+			var hook encoderTestEncodee
+			hook.encode = func(w Writer) (err error) {
+				if err = w.EncodeInt64(1); err != nil {
+					return err
+				}
+
+				w.Reset(nil)
+				return nil
+			}
+			return &hook
+		}
+		singleFast    bytes.Buffer
+		singleGeneric bytes.Buffer
+		singleFastErr = NewEncoder(&singleFast).Encode(map[string]any{"only": makeHook()})
+		singleGenErr  = NewEncoder(&hotPathStreamWriter{buffer: &singleGeneric}).Encode(map[string]any{"only": makeHook()})
+	)
+
+	if singleFastErr != nil || singleGenErr != nil {
+		t.Fatalf("single entry reset(nil): fast=%v generic=%v, want nil", singleFastErr, singleGenErr)
+	}
+
+	if !bytes.Equal(singleFast.Bytes(), singleGeneric.Bytes()) {
+		t.Fatalf("single entry wire mismatch: fast=%x generic=%x", singleFast.Bytes(), singleGeneric.Bytes())
+	}
+
+	var (
+		multiFast    bytes.Buffer
+		multiGeneric bytes.Buffer
+		multiFastErr = NewEncoder(&multiFast).Encode(map[string]any{"a": makeHook(), "b": makeHook()})
+		multiGenErr  = NewEncoder(&hotPathStreamWriter{buffer: &multiGeneric}).Encode(map[string]any{"a": makeHook(), "b": makeHook()})
+	)
+
+	if !errors.Is(multiFastErr, ErrUninitialized) || !errors.Is(multiGenErr, ErrUninitialized) {
+		t.Fatalf("multi hook reset(nil): fast=%v generic=%v, want ErrUninitialized", multiFastErr, multiGenErr)
+	}
+
+	var sawLeafErr bool
+	for attempt := 0; attempt < 64; attempt++ {
+		var (
+			leafBuf bytes.Buffer
+			leafErr = NewEncoder(&leafBuf).Encode(map[string]any{
+				"hook": makeHook(),
+				"k1":   "v1",
+				"k2":   int64(2),
+				"k3":   true,
+				"k4":   nil,
 			})
-		}
-	})
-
-	t.Run("reset to nil matches generic encoder", func(t *testing.T) {
-		var (
-			makeHook = func() *encoderTestEncodee {
-				return &encoderTestEncodee{encode: func(w Writer) (err error) {
-					if err = w.EncodeInt64(1); err != nil {
-						return err
-					}
-
-					w.Reset(nil)
-					return nil
-				}}
-			}
-			singleFast    bytes.Buffer
-			singleGeneric bytes.Buffer
-			singleFastErr = NewEncoder(&singleFast).Encode(map[string]any{"only": makeHook()})
-			singleGenErr  = NewEncoder(&hotPathStreamWriter{buffer: &singleGeneric}).Encode(map[string]any{"only": makeHook()})
 		)
 
-		if singleFastErr != nil || singleGenErr != nil {
-			t.Fatalf("single entry reset(nil): fast=%v generic=%v, want nil", singleFastErr, singleGenErr)
-		}
-
-		if !bytes.Equal(singleFast.Bytes(), singleGeneric.Bytes()) {
-			t.Fatalf("single entry wire mismatch: fast=%x generic=%x", singleFast.Bytes(), singleGeneric.Bytes())
-		}
-
-		var (
-			multiFast    bytes.Buffer
-			multiGeneric bytes.Buffer
-			multiFastErr = NewEncoder(&multiFast).Encode(map[string]any{"a": makeHook(), "b": makeHook()})
-			multiGenErr  = NewEncoder(&hotPathStreamWriter{buffer: &multiGeneric}).Encode(map[string]any{"a": makeHook(), "b": makeHook()})
-		)
-
-		if !errors.Is(multiFastErr, ErrUninitialized) || !errors.Is(multiGenErr, ErrUninitialized) {
-			t.Fatalf("multi hook reset(nil): fast=%v generic=%v, want ErrUninitialized", multiFastErr, multiGenErr)
-		}
-
-		var sawLeafErr bool
-		for attempt := 0; attempt < 64; attempt++ {
-			var (
-				leafBuf bytes.Buffer
-				leafErr = NewEncoder(&leafBuf).Encode(map[string]any{
-					"hook": makeHook(),
-					"k1":   "v1",
-					"k2":   int64(2),
-					"k3":   true,
-					"k4":   nil,
-				})
-			)
-
-			if leafErr != nil {
-				if !errors.Is(leafErr, ErrUninitialized) {
-					t.Fatalf("leaf after reset(nil) = %v, want ErrUninitialized", leafErr)
-				}
-
-				sawLeafErr = true
-				break
+		if leafErr != nil {
+			if !errors.Is(leafErr, ErrUninitialized) {
+				t.Fatalf("leaf after reset(nil) = %v, want ErrUninitialized", leafErr)
 			}
-		}
 
-		if !sawLeafErr {
-			t.Fatal("never observed ErrUninitialized for leaf entries after w.Reset(nil)")
+			sawLeafErr = true
+			break
 		}
-	})
+	}
+
+	if !sawLeafErr {
+		t.Fatal("never observed ErrUninitialized for leaf entries after w.Reset(nil)")
+	}
 }
 
 func TestStructCursorNestedResetReentrancy(t *testing.T) {
@@ -3674,7 +3685,7 @@ func TestStructCursorNestedResetReentrancy(t *testing.T) {
 		Count int64
 	}
 
-	var buildWire = func(encode func(w *Writer)) []byte {
+	var buildWire = func(encode func(w *Writer)) (wireBytes []byte) {
 		var (
 			buf bytes.Buffer
 			w   = NewWriter(&buf)
@@ -3684,7 +3695,7 @@ func TestStructCursorNestedResetReentrancy(t *testing.T) {
 		return buf.Bytes()
 	}
 
-	var makeReader = func(kind string, data []byte) io.Reader {
+	var makeReader = func(kind string, data []byte) (inputReader io.Reader) {
 		switch kind {
 		case "buffer":
 			return bytes.NewBuffer(append([]byte(nil), data...))
@@ -3894,7 +3905,7 @@ func TestStructCursorSetLimitsReentrancy(t *testing.T) {
 		T           []string
 	}
 
-	var buildWire = func(encode func(w *Writer)) []byte {
+	var buildWire = func(encode func(w *Writer)) (wireBytes []byte) {
 		var (
 			buf bytes.Buffer
 			w   = NewWriter(&buf)
@@ -3904,7 +3915,7 @@ func TestStructCursorSetLimitsReentrancy(t *testing.T) {
 		return buf.Bytes()
 	}
 
-	var makeReader = func(kind string, data []byte) io.Reader {
+	var makeReader = func(kind string, data []byte) (inputReader io.Reader) {
 		switch kind {
 		case "buffer":
 			return bytes.NewBuffer(append([]byte(nil), data...))
@@ -3915,7 +3926,7 @@ func TestStructCursorSetLimitsReentrancy(t *testing.T) {
 		}
 	}
 
-	var limitHook = func(newLimit uint64) func(r Reader) (err error) {
+	var limitHook = func(newLimit uint64) (hookOut func(r Reader) (err error)) {
 		return func(r Reader) (err error) {
 			if err = r.DecodeNil(); err != nil {
 				return err
@@ -4134,288 +4145,295 @@ func TestStructCursorSetLimitsReentrancy(t *testing.T) {
 }
 
 func TestStructEncodeCursorParityAndReentrancy(t *testing.T) {
-	t.Run("field name length boundaries fixstr str8 str16 str32", func(t *testing.T) {
-		var lengths = []int{1, 7, 8, 9, 31, 32, 255, 256, 65535, 65536}
-		for _, length := range lengths {
-			var (
-				fieldName  = "F" + strings.Repeat("a", length-1)
-				structType = reflect.StructOf([]reflect.StructField{
-					{Name: fieldName, Type: reflect.TypeFor[uint64]()},
-					{Name: "Tail", Type: reflect.TypeFor[string]()},
-				})
-				instance = reflect.New(structType)
-				fastBuf  bytes.Buffer
-				genBuf   bytes.Buffer
-				err      error
-			)
+	t.Run("field name length boundaries fixstr str8 str16 str32", testStructKeyLengths)
+	t.Run("all field kinds addressable and non-addressable", testStructFieldAddressability)
+	t.Run("nested hook reset reentrancy parity", testStructNestedReset)
+	t.Run("depth limit parity on nested struct and slice fields", testStructFieldDepth)
+}
 
-			instance.Elem().Field(0).SetUint(42)
-			instance.Elem().Field(1).SetString("ok")
-
-			if err = NewEncoder(&fastBuf).Encode(instance.Interface()); err != nil {
-				t.Fatalf("len=%d fast Encode = %v", length, err)
-			}
-
-			if err = NewEncoder(&hotPathStreamWriter{buffer: &genBuf}).Encode(instance.Interface()); err != nil {
-				t.Fatalf("len=%d generic Encode = %v", length, err)
-			}
-
-			if !bytes.Equal(fastBuf.Bytes(), genBuf.Bytes()) {
-				t.Fatalf("len=%d wire mismatch: fast=%d bytes generic=%d bytes", length, fastBuf.Len(), genBuf.Len())
-			}
-		}
-	})
-
-	t.Run("all field kinds addressable and non-addressable", func(t *testing.T) {
-		type emptyNested struct{}
-		type innerRecord struct {
-			Source  string
-			Version uint64
-			Empty   emptyNested
-		}
-		type fullRecord struct {
-			U       uint64
-			U8      uint8
-			I       int64
-			I32     int32
-			F64     float64
-			F32     float32
-			NamedF  safetyNamedFloat32
-			Flag    bool
-			Off     bool
-			Text    string
-			LongTxt string
-			Raw     []byte
-			NilRaw  []byte
-			Strs    []string
-			NilStrs []string
-			EmpStrs []string
-			I64s    []int64
-			Ints    []int
-			U64s    []uint64
-			F64s    []float64
-			Bools   []bool
-			Inner   innerRecord
-			Empty   emptyNested
-		}
-
-		var sample = fullRecord{
-			U:       1<<50 | 9,
-			U8:      200,
-			I:       -100000,
-			I32:     -17,
-			F64:     math.Float64frombits(0x7ff8000000001234),
-			F32:     math.Float32frombits(0x7fc01234),
-			NamedF:  safetyNamedFloat32(math.Float32frombits(0x7fc04321)),
-			Flag:    true,
-			Off:     false,
-			Text:    "short",
-			LongTxt: strings.Repeat("x", 300),
-			Raw:     bytes.Repeat([]byte{0xab}, 70),
-			NilRaw:  nil,
-			Strs:    []string{"prod", "us-west", strings.Repeat("z", 40)},
-			NilStrs: nil,
-			EmpStrs: []string{},
-			I64s:    []int64{-1 << 40, -100, -5, 0, 42, 300, 1 << 40},
-			Ints:    []int{-33, -1, 0, 127, 128, 70000},
-			U64s:    []uint64{0, 127, 255, 65535, 1 << 32},
-			F64s:    []float64{-1.5, 0, 3.25},
-			Bools:   []bool{true, false, true},
-			Inner:   innerRecord{Source: "svc", Version: 7},
-		}
-
-		for _, tc := range []struct {
-			name  string
-			value any
-		}{
-			{name: "pointer", value: &sample},
-			{name: "value", value: sample},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				var (
-					fastBuf bytes.Buffer
-					genBuf  bytes.Buffer
-					err     error
-				)
-
-				if err = NewEncoder(&fastBuf).Encode(tc.value); err != nil {
-					t.Fatalf("fast Encode = %v", err)
-				}
-
-				if err = NewEncoder(&hotPathStreamWriter{buffer: &genBuf}).Encode(tc.value); err != nil {
-					t.Fatalf("generic Encode = %v", err)
-				}
-
-				if !bytes.Equal(fastBuf.Bytes(), genBuf.Bytes()) {
-					t.Fatalf("wire mismatch:\nfast=%x\ngen =%x", fastBuf.Bytes(), genBuf.Bytes())
-				}
+func testStructKeyLengths(t *testing.T) {
+	var lengths = []int{1, 7, 8, 9, 31, 32, 255, 256, 65535, 65536}
+	for _, length := range lengths {
+		var (
+			fieldName  = "F" + strings.Repeat("a", length-1)
+			structType = reflect.StructOf([]reflect.StructField{
+				{Name: fieldName, Type: reflect.TypeFor[uint64]()},
+				{Name: "Tail", Type: reflect.TypeFor[string]()},
 			})
-		}
-	})
+			instance = reflect.New(structType)
+			fastBuf  bytes.Buffer
+			genBuf   bytes.Buffer
+			err      error
+		)
 
-	t.Run("nested hook reset reentrancy parity", func(t *testing.T) {
-		type innerMiddle struct {
-			Before string
-			Hook   *encoderTestEncodee
-			After  int64
-		}
-		type outerMiddle struct {
-			Head  string
-			Inner innerMiddle
-			Tail  string
-			Tags  []string
-			Count uint64
-		}
-		type innerLast struct {
-			Before string
-			Hook   *encoderTestEncodee
-		}
-		type outerLast struct {
-			Head  string
-			Inner innerLast
+		instance.Elem().Field(0).SetUint(42)
+		instance.Elem().Field(1).SetString("ok")
+
+		if err = NewEncoder(&fastBuf).Encode(instance.Interface()); err != nil {
+			t.Fatalf("len=%d fast Encode = %v", length, err)
 		}
 
-		var makeDest = func(kind string, dst *bytes.Buffer) io.Writer {
-			switch kind {
-			case "buffer":
-				return dst
-			case "generic":
-				return &hotPathStreamWriter{buffer: dst}
-			default:
-				return nil
-			}
+		if err = NewEncoder(&hotPathStreamWriter{buffer: &genBuf}).Encode(instance.Interface()); err != nil {
+			t.Fatalf("len=%d generic Encode = %v", length, err)
 		}
 
-		for _, targetKind := range []string{"buffer", "generic", "nil"} {
-			t.Run("middle_to_"+targetKind, func(t *testing.T) {
-				var (
-					fastFirst  bytes.Buffer
-					fastSecond bytes.Buffer
-					genFirst   bytes.Buffer
-					genSecond  bytes.Buffer
-					makeRecord = func(second *bytes.Buffer) *outerMiddle {
-						return &outerMiddle{
-							Head: "head",
-							Inner: innerMiddle{
-								Before: "before",
-								Hook: &encoderTestEncodee{encode: func(w Writer) (err error) {
-									if err = w.EncodeString("before-reset"); err != nil {
-										return err
-									}
-
-									w.Reset(makeDest(targetKind, second))
-									return nil
-								}},
-								After: 99,
-							},
-							Tail:  "tail",
-							Tags:  []string{"a", "b"},
-							Count: 7,
-						}
-					}
-					fastErr = NewEncoder(&fastFirst).Encode(makeRecord(&fastSecond))
-					genErr  = NewEncoder(&hotPathStreamWriter{buffer: &genFirst}).Encode(makeRecord(&genSecond))
-				)
-
-				if targetKind == "nil" {
-					if !errors.Is(fastErr, ErrUninitialized) || !errors.Is(genErr, ErrUninitialized) {
-						t.Fatalf("reset(nil) err: fast=%v gen=%v, want ErrUninitialized", fastErr, genErr)
-					}
-				} else if fastErr != nil || genErr != nil {
-					t.Fatalf("Encode err: fast=%v gen=%v, want nil", fastErr, genErr)
-				}
-
-				if !bytes.Equal(fastFirst.Bytes(), genFirst.Bytes()) {
-					t.Fatalf("first buffer mismatch:\nfast=%x\ngen =%x", fastFirst.Bytes(), genFirst.Bytes())
-				}
-
-				if !bytes.Equal(fastSecond.Bytes(), genSecond.Bytes()) {
-					t.Fatalf("second buffer mismatch:\nfast=%x\ngen =%x", fastSecond.Bytes(), genSecond.Bytes())
-				}
-			})
-
-			t.Run("last_to_"+targetKind, func(t *testing.T) {
-				var (
-					fastFirst  bytes.Buffer
-					fastSecond bytes.Buffer
-					genFirst   bytes.Buffer
-					genSecond  bytes.Buffer
-					makeRecord = func(second *bytes.Buffer) *outerLast {
-						return &outerLast{
-							Head: "head",
-							Inner: innerLast{
-								Before: "before",
-								Hook: &encoderTestEncodee{encode: func(w Writer) (err error) {
-									if err = w.EncodeInt64(123); err != nil {
-										return err
-									}
-
-									w.Reset(makeDest(targetKind, second))
-									return nil
-								}},
-							},
-						}
-					}
-					fastErr = NewEncoder(&fastFirst).Encode(makeRecord(&fastSecond))
-					genErr  = NewEncoder(&hotPathStreamWriter{buffer: &genFirst}).Encode(makeRecord(&genSecond))
-				)
-
-				if fastErr != nil || genErr != nil {
-					t.Fatalf("last field reset(%s) err: fast=%v gen=%v, want nil", targetKind, fastErr, genErr)
-				}
-
-				if !bytes.Equal(fastFirst.Bytes(), genFirst.Bytes()) {
-					t.Fatalf("first buffer mismatch:\nfast=%x\ngen =%x", fastFirst.Bytes(), genFirst.Bytes())
-				}
-
-				if !bytes.Equal(fastSecond.Bytes(), genSecond.Bytes()) {
-					t.Fatalf("second buffer mismatch:\nfast=%x\ngen =%x", fastSecond.Bytes(), genSecond.Bytes())
-				}
-			})
+		if !bytes.Equal(fastBuf.Bytes(), genBuf.Bytes()) {
+			t.Fatalf("len=%d wire mismatch: fast=%d bytes generic=%d bytes", length, fastBuf.Len(), genBuf.Len())
 		}
-	})
+	}
+}
 
-	t.Run("depth limit parity on nested struct and slice fields", func(t *testing.T) {
-		type leafStruct struct {
-			ID uint64
-		}
-		type sliceStruct struct {
-			Tags []string
-		}
+func testStructFieldAddressability(t *testing.T) {
+	type emptyNested struct{}
+	type innerRecord struct {
+		Source  string
+		Version uint64
+		Empty   emptyNested
+	}
+	type fullRecord struct {
+		U       uint64
+		U8      uint8
+		I       int64
+		I32     int32
+		F64     float64
+		F32     float32
+		NamedF  safetyNamedFloat32
+		Flag    bool
+		Off     bool
+		Text    string
+		LongTxt string
+		Raw     []byte
+		NilRaw  []byte
+		Strs    []string
+		NilStrs []string
+		EmpStrs []string
+		I64s    []int64
+		Ints    []int
+		U64s    []uint64
+		F64s    []float64
+		Bools   []bool
+		Inner   innerRecord
+		Empty   emptyNested
+	}
 
-		var checkDepth = func(name string, leaf any, wrapDepth int) {
-			t.Helper()
+	var sample = fullRecord{
+		U:       1<<50 | 9,
+		U8:      200,
+		I:       -100000,
+		I32:     -17,
+		F64:     math.Float64frombits(0x7ff8000000001234),
+		F32:     math.Float32frombits(0x7fc01234),
+		NamedF:  safetyNamedFloat32(math.Float32frombits(0x7fc04321)),
+		Flag:    true,
+		Off:     false,
+		Text:    "short",
+		LongTxt: strings.Repeat("x", 300),
+		Raw:     bytes.Repeat([]byte{0xab}, 70),
+		NilRaw:  nil,
+		Strs:    []string{"prod", "us-west", strings.Repeat("z", 40)},
+		NilStrs: nil,
+		EmpStrs: []string{},
+		I64s:    []int64{-1 << 40, -100, -5, 0, 42, 300, 1 << 40},
+		Ints:    []int{-33, -1, 0, 127, 128, 70000},
+		U64s:    []uint64{0, 127, 255, 65535, 1 << 32},
+		F64s:    []float64{-1.5, 0, 3.25},
+		Bools:   []bool{true, false, true},
+		Inner:   innerRecord{Source: "svc", Version: 7},
+	}
 
-			var root any = leaf
-			for step := 0; step < wrapDepth; step++ {
-				root = []any{root}
-			}
-
+	for _, tc := range []struct {
+		name  string
+		value any
+	}{
+		{name: "pointer", value: &sample},
+		{name: "value", value: sample},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			var (
 				fastBuf bytes.Buffer
 				genBuf  bytes.Buffer
-				fastErr = NewEncoder(&fastBuf).Encode(root)
-				genErr  = NewEncoder(&hotPathStreamWriter{buffer: &genBuf}).Encode(root)
+				err     error
 			)
 
-			if (fastErr == nil) != (genErr == nil) {
-				t.Fatalf("%s err presence mismatch: fast=%v gen=%v", name, fastErr, genErr)
+			if err = NewEncoder(&fastBuf).Encode(tc.value); err != nil {
+				t.Fatalf("fast Encode = %v", err)
 			}
 
-			if fastErr != nil && !errors.Is(fastErr, ErrLimitExceeded) {
-				t.Fatalf("%s fast err = %v, want ErrLimitExceeded", name, fastErr)
+			if err = NewEncoder(&hotPathStreamWriter{buffer: &genBuf}).Encode(tc.value); err != nil {
+				t.Fatalf("generic Encode = %v", err)
 			}
 
 			if !bytes.Equal(fastBuf.Bytes(), genBuf.Bytes()) {
-				t.Fatalf("%s partial wire mismatch: fast=%d bytes gen=%d bytes", name, fastBuf.Len(), genBuf.Len())
+				t.Fatalf("wire mismatch:\nfast=%x\ngen =%x", fastBuf.Bytes(), genBuf.Bytes())
 			}
+		})
+	}
+}
+
+func testStructNestedReset(t *testing.T) {
+	type innerMiddle struct {
+		Before string
+		Hook   *encoderTestEncodee
+		After  int64
+	}
+	type outerMiddle struct {
+		Head  string
+		Inner innerMiddle
+		Tail  string
+		Tags  []string
+		Count uint64
+	}
+	type innerLast struct {
+		Before string
+		Hook   *encoderTestEncodee
+	}
+	type outerLast struct {
+		Head  string
+		Inner innerLast
+	}
+
+	var makeDest = func(kind string, dst *bytes.Buffer) (outputWriter io.Writer) {
+		switch kind {
+		case "buffer":
+			return dst
+		case "generic":
+			return &hotPathStreamWriter{buffer: dst}
+		default:
+			return nil
+		}
+	}
+
+	for _, targetKind := range []string{"buffer", "generic", "nil"} {
+		t.Run("middle_to_"+targetKind, func(t *testing.T) {
+			var (
+				fastFirst  bytes.Buffer
+				fastSecond bytes.Buffer
+				genFirst   bytes.Buffer
+				genSecond  bytes.Buffer
+				makeRecord = func(second *bytes.Buffer) (out *outerMiddle) {
+					var record = outerMiddle{
+						Head: "head",
+						Inner: innerMiddle{
+							Before: "before",
+							Hook: &encoderTestEncodee{encode: func(w Writer) (err error) {
+								if err = w.EncodeString("before-reset"); err != nil {
+									return err
+								}
+
+								w.Reset(makeDest(targetKind, second))
+								return nil
+							}},
+							After: 99,
+						},
+						Tail:  "tail",
+						Tags:  []string{"a", "b"},
+						Count: 7,
+					}
+					return &record
+				}
+				fastErr = NewEncoder(&fastFirst).Encode(makeRecord(&fastSecond))
+				genErr  = NewEncoder(&hotPathStreamWriter{buffer: &genFirst}).Encode(makeRecord(&genSecond))
+			)
+
+			if targetKind == "nil" {
+				if !errors.Is(fastErr, ErrUninitialized) || !errors.Is(genErr, ErrUninitialized) {
+					t.Fatalf("reset(nil) err: fast=%v gen=%v, want ErrUninitialized", fastErr, genErr)
+				}
+			} else if fastErr != nil || genErr != nil {
+				t.Fatalf("Encode err: fast=%v gen=%v, want nil", fastErr, genErr)
+			}
+
+			if !bytes.Equal(fastFirst.Bytes(), genFirst.Bytes()) {
+				t.Fatalf("first buffer mismatch:\nfast=%x\ngen =%x", fastFirst.Bytes(), genFirst.Bytes())
+			}
+
+			if !bytes.Equal(fastSecond.Bytes(), genSecond.Bytes()) {
+				t.Fatalf("second buffer mismatch:\nfast=%x\ngen =%x", fastSecond.Bytes(), genSecond.Bytes())
+			}
+		})
+
+		t.Run("last_to_"+targetKind, func(t *testing.T) {
+			var (
+				fastFirst  bytes.Buffer
+				fastSecond bytes.Buffer
+				genFirst   bytes.Buffer
+				genSecond  bytes.Buffer
+				makeRecord = func(second *bytes.Buffer) (out *outerLast) {
+					var record = outerLast{
+						Head: "head",
+						Inner: innerLast{
+							Before: "before",
+							Hook: &encoderTestEncodee{encode: func(w Writer) (err error) {
+								if err = w.EncodeInt64(123); err != nil {
+									return err
+								}
+
+								w.Reset(makeDest(targetKind, second))
+								return nil
+							}},
+						},
+					}
+					return &record
+				}
+				fastErr = NewEncoder(&fastFirst).Encode(makeRecord(&fastSecond))
+				genErr  = NewEncoder(&hotPathStreamWriter{buffer: &genFirst}).Encode(makeRecord(&genSecond))
+			)
+
+			if fastErr != nil || genErr != nil {
+				t.Fatalf("last field reset(%s) err: fast=%v gen=%v, want nil", targetKind, fastErr, genErr)
+			}
+
+			if !bytes.Equal(fastFirst.Bytes(), genFirst.Bytes()) {
+				t.Fatalf("first buffer mismatch:\nfast=%x\ngen =%x", fastFirst.Bytes(), genFirst.Bytes())
+			}
+
+			if !bytes.Equal(fastSecond.Bytes(), genSecond.Bytes()) {
+				t.Fatalf("second buffer mismatch:\nfast=%x\ngen =%x", fastSecond.Bytes(), genSecond.Bytes())
+			}
+		})
+	}
+}
+
+func testStructFieldDepth(t *testing.T) {
+	type leafStruct struct {
+		ID uint64
+	}
+	type sliceStruct struct {
+		Tags []string
+	}
+
+	var checkDepth = func(name string, leaf any, wrapDepth int) {
+		t.Helper()
+
+		var root any = leaf
+		for step := 0; step < wrapDepth; step++ {
+			root = []any{root}
 		}
 
-		checkDepth("nested_struct_exceed", &leafStruct{ID: 1}, maximumReflectionDepth-2)
-		checkDepth("slice_field_exceed", &sliceStruct{Tags: []string{"x"}}, maximumReflectionDepth-3)
-		checkDepth("slice_field_empty_ok", &sliceStruct{Tags: []string{}}, maximumReflectionDepth-3)
-		checkDepth("slice_field_nil_ok", &sliceStruct{Tags: nil}, maximumReflectionDepth-3)
-	})
+		var (
+			fastBuf bytes.Buffer
+			genBuf  bytes.Buffer
+			fastErr = NewEncoder(&fastBuf).Encode(root)
+			genErr  = NewEncoder(&hotPathStreamWriter{buffer: &genBuf}).Encode(root)
+		)
+
+		if (fastErr == nil) != (genErr == nil) {
+			t.Fatalf("%s err presence mismatch: fast=%v gen=%v", name, fastErr, genErr)
+		}
+
+		if fastErr != nil && !errors.Is(fastErr, ErrLimitExceeded) {
+			t.Fatalf("%s fast err = %v, want ErrLimitExceeded", name, fastErr)
+		}
+
+		if !bytes.Equal(fastBuf.Bytes(), genBuf.Bytes()) {
+			t.Fatalf("%s partial wire mismatch: fast=%d bytes gen=%d bytes", name, fastBuf.Len(), genBuf.Len())
+		}
+	}
+
+	checkDepth("nested_struct_exceed", &leafStruct{ID: 1}, maximumReflectionDepth-2)
+	checkDepth("slice_field_exceed", &sliceStruct{Tags: []string{"x"}}, maximumReflectionDepth-3)
+	checkDepth("slice_field_empty_ok", &sliceStruct{Tags: []string{}}, maximumReflectionDepth-3)
+	checkDepth("slice_field_nil_ok", &sliceStruct{Tags: nil}, maximumReflectionDepth-3)
 }
 
 func assertDynamicValueEqual(t *testing.T, path string, got any, want any) {
