@@ -768,535 +768,549 @@ func TestEncoderPublicMethods(t *testing.T) {
 }
 
 func TestEncoderCoverageEdges(t *testing.T) {
-	t.Run("zero encoder close and unsupported types", func(t *testing.T) {
-		var zero Encoder
-		if err := zero.Close(); err != nil {
-			t.Fatalf("zero Close = %v", err)
-		}
+	t.Run("zero encoder close and unsupported types", testEncoderZeroAndUnsupported)
+	t.Run("large staged flush and saved error", testEncoderSavedStageFailure)
+	t.Run("non-addressable pointer-receiver scalar encodees", testEncoderNonAddressableHooks)
+	t.Run("encodeAny all scalar and composite branches", testEncoderInterfaceValues)
+	t.Run("struct concrete slice fields and failing writer", testEncoderSliceFieldErrors)
+	t.Run("large concrete slice struct fields and staged flushes", testEncoderLargeStagedFields)
+	t.Run("encodeAny pointer-to-container cases and nested struct buffer growth", testEncoderContainerPointers)
+}
 
-		var (
-			buf bytes.Buffer
-			enc = NewEncoder(&buf)
-		)
+func testEncoderZeroAndUnsupported(t *testing.T) {
+	var zero Encoder
+	if err := zero.Close(); err != nil {
+		t.Fatalf("zero Close = %v", err)
+	}
 
-		for _, bad := range []any{make(chan int), func() {}, complex(1, 2)} {
-			if err := enc.Encode(bad); !errors.Is(err, ErrUnsupportedType) {
-				t.Fatalf("Encode(%T) = %v, want ErrUnsupportedType", bad, err)
-			}
-		}
-
-		// Unsupported on generic writer clears staged bufferWriter.
-		var genc = NewEncoder(&coverageStringWriter{})
-		if err := genc.Encode(make(chan int)); !errors.Is(err, ErrUnsupportedType) {
-			t.Fatalf("generic Encode(chan) = %v, want ErrUnsupportedType", err)
-		}
-	})
-
-	t.Run("large staged flush and saved error", func(t *testing.T) {
-		var (
-			boom  = errors.New("stage flush failed")
-			hook  = errors.New("hook failed")
-			dst   = &coverageStringWriter{}
-			enc   = NewEncoder(dst)
-			value = largeStageEncodee{size: payloadBufferSize + 512}
-		)
-
-		if err := enc.Encode(value); err != nil {
-			t.Fatalf("large stage ok = %v", err)
-		}
-
-		dst = &coverageStringWriter{failCall: 1, err: boom}
-		enc = NewEncoder(dst)
-		if err := enc.Encode(value); !errors.Is(err, boom) {
-			t.Fatalf("large stage err = %v, want %v", err, boom)
-		}
-
-		dst = &coverageStringWriter{failCall: 1, accept: 2}
-		enc = NewEncoder(dst)
-		if err := enc.Encode(value); !errors.Is(err, io.ErrShortWrite) {
-			t.Fatalf("large stage short = %v, want io.ErrShortWrite", err)
-		}
-
-		dst = &coverageStringWriter{failCall: 1, err: boom}
-		enc = NewEncoder(dst)
-		if err := enc.Encode(largeStageEncodee{size: payloadBufferSize + 512, failErr: hook}); !errors.Is(err, hook) {
-			t.Fatalf("large stage savedErr = %v, want %v", err, hook)
-		}
-	})
-
-	t.Run("non-addressable pointer-receiver scalar encodees", func(t *testing.T) {
-		var (
-			buf bytes.Buffer
-			enc = NewEncoder(&buf)
-		)
-
-		for _, v := range []any{
-			ptrBoolEncodee(true),
-			ptrIntEncodee(-42),
-			ptrUintEncodee(99),
-			ptrFloat32Encodee(1.5),
-			ptrFloat64Encodee(2.25),
-			ptrStringEncodee("ok"),
-			ptrBytesEncodee([]byte("bin")),
-		} {
-			buf.Reset()
-			if err := enc.Encode(v); err != nil {
-				t.Fatalf("Encode(%T) = %v", v, err)
-			}
-		}
-	})
-
-	t.Run("encodeAny all scalar and composite branches", func(t *testing.T) {
-		var (
-			buf    bytes.Buffer
-			enc    = NewEncoder(&buf)
-			anyMap = map[string]any{
-				"nil":    nil,
-				"bool":   true,
-				"int":    int(-1),
-				"int8":   int8(-2),
-				"int16":  int16(-300),
-				"int32":  int32(-40000),
-				"int64":  int64(-1 << 40),
-				"uint":   uint(1),
-				"uint8":  uint8(200),
-				"uint16": uint16(40000),
-				"uint32": uint32(1 << 24),
-				"uint64": uint64(1 << 40),
-				"uptr":   uintptr(7),
-				"f32":    float32(1.5),
-				"f64":    float64(2.5),
-				"str":    "hello",
-				"bytes":  []byte("abc"),
-				"sstr":   []string{"a", "b"},
-				"sint":   []int{1, 2},
-				"si64":   []int64{3, 4},
-				"su64":   []uint64{5, 6},
-				"sf64":   []float64{1.25},
-				"sbool":  []bool{true, false},
-				"sany":   []any{1, "two"},
-				"mstr":   map[string]string{"a": "b"},
-				"mint":   map[string]int{"a": 1},
-				"mi64":   map[string]int64{"a": 2},
-				"mu64":   map[string]uint64{"a": 3},
-				"mf64":   map[string]float64{"a": 4.5},
-				"mbool":  map[string]bool{"a": true},
-				"many":   map[string]any{"a": "z"},
-				"maa":    map[any]any{1: "one"},
-			}
-		)
-
-		if err := enc.Encode(&anyMap); err != nil {
-			t.Fatalf("Encode(anyMap) = %v", err)
-		}
-
-		// Also encode as []any to exercise encodeAny via slice elements.
-		var sliceAny = make([]any, 0, len(anyMap))
-		for _, v := range anyMap {
-			sliceAny = append(sliceAny, v)
-		}
-
-		buf.Reset()
-		if err := enc.Encode(&sliceAny); err != nil {
-			t.Fatalf("Encode(sliceAny) = %v", err)
-		}
-	})
-
-	t.Run("struct concrete slice fields and failing writer", func(t *testing.T) {
-		type allSlices struct {
-			S  []string
-			I  []int
-			I6 []int64
-			U6 []uint64
-			F6 []float64
-			B  []bool
-			A  []any
-			By []byte
-			M  map[string]int64
-			F3 float32
-		}
-
-		var (
-			value = allSlices{
-				S:  []string{"a", strings.Repeat("b", 40), strings.Repeat("c", 300)},
-				I:  []int{0, 1, -17, -100, -1000, -100000, 100000, math.MaxInt},
-				I6: []int64{0, 1, -17, -100, -1000, -100000, 100000, -1 << 40},
-				U6: []uint64{0, 42, 200, 40000, 1 << 24, 1 << 40},
-				F6: []float64{1.25, -2.5, 3.75},
-				B:  []bool{true, false, true},
-				A:  []any{1, "x", nil},
-				By: []byte("payload"),
-				M:  map[string]int64{"k": 1},
-				F3: 1.5,
-			}
-			buf bytes.Buffer
-			enc = NewEncoder(&buf)
-		)
-
-		if err := enc.Encode(&value); err != nil {
-			t.Fatalf("Encode(allSlices) = %v", err)
-		}
-
-		var (
-			empty = allSlices{}
-			dst   = &coverageStringWriter{}
-		)
-
-		enc = NewEncoder(dst)
-		if err := enc.Encode(&empty); err != nil {
-			t.Fatalf("Encode(empty allSlices) = %v", err)
-		}
-
-		if err := enc.Encode(&value); err != nil {
-			t.Fatalf("staged Encode(allSlices) = %v", err)
-		}
-
-		// Force nil/fixed-array/map encoder paths and nested unsupported errors.
-		type withArrayAndMap struct {
-			Arr [2]int
-			Map map[int]string
-			Bad chan int
-		}
-
-		buf.Reset()
+	var (
+		buf bytes.Buffer
 		enc = NewEncoder(&buf)
-		if err := enc.Encode(&withArrayAndMap{Arr: [2]int{1, 2}, Map: map[int]string{1: "a"}}); !errors.Is(err, ErrUnsupportedType) {
-			t.Fatalf("Encode(withArrayAndMap) = %v, want ErrUnsupportedType", err)
+	)
+
+	for _, bad := range []any{make(chan int), func() {}, complex(1, 2)} {
+		if err := enc.Encode(bad); !errors.Is(err, ErrUnsupportedType) {
+			t.Fatalf("Encode(%T) = %v, want ErrUnsupportedType", bad, err)
 		}
+	}
 
-		// Generic io.Writer error on concrete slice/map encode paths.
-		var boom = errors.New("encode fail")
-		for _, item := range []any{
-			&value.S, &value.I, &value.I6, &value.U6, &value.F6, &value.B, &value.A,
-			map[string]string{"a": "b"},
-			map[string]int{"a": 1},
-			map[string]int64{"a": 1},
-			map[string]uint64{"a": 1},
-			map[string]float64{"a": 1},
-			map[string]bool{"a": true},
-			map[string]any{"a": make(chan int)},
-			map[any]any{1: 2},
-		} {
-			var gdst = &coverageStringWriter{failCall: 1, err: boom}
-			if err := NewEncoder(gdst).Encode(item); err == nil {
-				t.Fatalf("expected error encoding %T to failing writer", item)
-			}
-		}
-	})
+	// Unsupported on generic writer clears staged bufferWriter.
+	var genc = NewEncoder(&coverageStringWriter{})
+	if err := genc.Encode(make(chan int)); !errors.Is(err, ErrUnsupportedType) {
+		t.Fatalf("generic Encode(chan) = %v, want ErrUnsupportedType", err)
+	}
+}
 
-	t.Run("large concrete slice struct fields and staged flushes", func(t *testing.T) {
-		type bigSlices struct {
-			S  []string
-			I  []int
-			I6 []int64
-			U6 []uint64
-			F6 []float64
-			B  []bool
-		}
+func testEncoderSavedStageFailure(t *testing.T) {
+	var (
+		boom  = errors.New("stage flush failed")
+		hook  = errors.New("hook failed")
+		dst   = &coverageStringWriter{}
+		enc   = NewEncoder(dst)
+		value = largeStageEncodee{size: payloadBufferSize + 512}
+	)
 
-		var (
-			bigS  = make([]string, 80)
-			bigI  = make([]int, 80)
-			bigI6 = make([]int64, 80)
-			bigU6 = make([]uint64, 80)
-			bigF6 = make([]float64, 80)
-			bigB  = make([]bool, 80)
-		)
+	if err := enc.Encode(value); err != nil {
+		t.Fatalf("large stage ok = %v", err)
+	}
 
-		for index := 0; index < 80; index++ {
-			switch index % 4 {
-			case 0:
-				bigS[index] = ""
-			case 1:
-				bigS[index] = "short"
-			case 2:
-				bigS[index] = strings.Repeat("m", 60)
-			default:
-				bigS[index] = strings.Repeat("L", 300)
-			}
+	dst = &coverageStringWriter{failCall: 1, err: boom}
+	enc = NewEncoder(dst)
+	if err := enc.Encode(value); !errors.Is(err, boom) {
+		t.Fatalf("large stage err = %v, want %v", err, boom)
+	}
 
-			bigI[index] = (index - 40) * 10000
-			bigI6[index] = int64(index-40) * 10000000
-			bigU6[index] = uint64(index) * 1000000
-			bigF6[index] = float64(index)*0.25 - 5.0
-			bigB[index] = index%2 == 0
-		}
+	dst = &coverageStringWriter{failCall: 1, accept: 2}
+	enc = NewEncoder(dst)
+	if err := enc.Encode(value); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("large stage short = %v, want io.ErrShortWrite", err)
+	}
 
-		bigI[0] = math.MinInt
-		bigI[1] = math.MaxInt
-		bigI6[0] = math.MinInt64
-		bigI6[1] = math.MaxInt64
-		bigU6[0] = 0
-		bigU6[1] = 200
-		bigU6[2] = 40000
-		bigU6[3] = 1 << 24
-		bigU6[4] = 1 << 40
+	dst = &coverageStringWriter{failCall: 1, err: boom}
+	enc = NewEncoder(dst)
+	if err := enc.Encode(largeStageEncodee{size: payloadBufferSize + 512, failErr: hook}); !errors.Is(err, hook) {
+		t.Fatalf("large stage savedErr = %v, want %v", err, hook)
+	}
+}
 
-		var value = bigSlices{S: bigS, I: bigI, I6: bigI6, U6: bigU6, F6: bigF6, B: bigB}
-		var (
-			buf bytes.Buffer
-			enc = NewEncoder(&buf)
-		)
+func testEncoderNonAddressableHooks(t *testing.T) {
+	var (
+		buf bytes.Buffer
+		enc = NewEncoder(&buf)
+	)
 
-		if err := enc.Encode(&value); err != nil {
-			t.Fatalf("buffer bigSlices = %v", err)
-		}
-
-		// Non-pointer value triggers encodePlanned non-addressable slice paths.
+	for _, v := range []any{
+		ptrBoolEncodee(true),
+		ptrIntEncodee(-42),
+		ptrUintEncodee(99),
+		ptrFloat32Encodee(1.5),
+		ptrFloat64Encodee(2.25),
+		ptrStringEncodee("ok"),
+		ptrBytesEncodee([]byte("bin")),
+	} {
 		buf.Reset()
-		if err := enc.Encode(value); err != nil {
-			t.Fatalf("value bigSlices = %v", err)
+		if err := enc.Encode(v); err != nil {
+			t.Fatalf("Encode(%T) = %v", v, err)
+		}
+	}
+}
+
+func testEncoderInterfaceValues(t *testing.T) {
+	var (
+		buf    bytes.Buffer
+		enc    = NewEncoder(&buf)
+		anyMap = map[string]any{
+			"nil":    nil,
+			"bool":   true,
+			"int":    int(-1),
+			"int8":   int8(-2),
+			"int16":  int16(-300),
+			"int32":  int32(-40000),
+			"int64":  int64(-1 << 40),
+			"uint":   uint(1),
+			"uint8":  uint8(200),
+			"uint16": uint16(40000),
+			"uint32": uint32(1 << 24),
+			"uint64": uint64(1 << 40),
+			"uptr":   uintptr(7),
+			"f32":    float32(1.5),
+			"f64":    float64(2.5),
+			"str":    "hello",
+			"bytes":  []byte("abc"),
+			"sstr":   []string{"a", "b"},
+			"sint":   []int{1, 2},
+			"si64":   []int64{3, 4},
+			"su64":   []uint64{5, 6},
+			"sf64":   []float64{1.25},
+			"sbool":  []bool{true, false},
+			"sany":   []any{1, "two"},
+			"mstr":   map[string]string{"a": "b"},
+			"mint":   map[string]int{"a": 1},
+			"mi64":   map[string]int64{"a": 2},
+			"mu64":   map[string]uint64{"a": 3},
+			"mf64":   map[string]float64{"a": 4.5},
+			"mbool":  map[string]bool{"a": true},
+			"many":   map[string]any{"a": "z"},
+			"maa":    map[any]any{1: "one"},
+		}
+	)
+
+	if err := enc.Encode(&anyMap); err != nil {
+		t.Fatalf("Encode(anyMap) = %v", err)
+	}
+
+	// Also encode as []any to exercise encodeAny via slice elements.
+	var sliceAny = make([]any, 0, len(anyMap))
+	for _, v := range anyMap {
+		sliceAny = append(sliceAny, v)
+	}
+
+	buf.Reset()
+	if err := enc.Encode(&sliceAny); err != nil {
+		t.Fatalf("Encode(sliceAny) = %v", err)
+	}
+}
+
+func testEncoderSliceFieldErrors(t *testing.T) {
+	type allSlices struct {
+		S  []string
+		I  []int
+		I6 []int64
+		U6 []uint64
+		F6 []float64
+		B  []bool
+		A  []any
+		By []byte
+		M  map[string]int64
+		F3 float32
+	}
+
+	var (
+		value = allSlices{
+			S:  []string{"a", strings.Repeat("b", 40), strings.Repeat("c", 300)},
+			I:  []int{0, 1, -17, -100, -1000, -100000, 100000, math.MaxInt},
+			I6: []int64{0, 1, -17, -100, -1000, -100000, 100000, -1 << 40},
+			U6: []uint64{0, 42, 200, 40000, 1 << 24, 1 << 40},
+			F6: []float64{1.25, -2.5, 3.75},
+			B:  []bool{true, false, true},
+			A:  []any{1, "x", nil},
+			By: []byte("payload"),
+			M:  map[string]int64{"k": 1},
+			F3: 1.5,
+		}
+		buf bytes.Buffer
+		enc = NewEncoder(&buf)
+	)
+
+	if err := enc.Encode(&value); err != nil {
+		t.Fatalf("Encode(allSlices) = %v", err)
+	}
+
+	var (
+		empty = allSlices{}
+		dst   = &coverageStringWriter{}
+	)
+
+	enc = NewEncoder(dst)
+	if err := enc.Encode(&empty); err != nil {
+		t.Fatalf("Encode(empty allSlices) = %v", err)
+	}
+
+	if err := enc.Encode(&value); err != nil {
+		t.Fatalf("staged Encode(allSlices) = %v", err)
+	}
+
+	// Force nil/fixed-array/map encoder paths and nested unsupported errors.
+	type withArrayAndMap struct {
+		Arr [2]int
+		Map map[int]string
+		Bad chan int
+	}
+
+	buf.Reset()
+	enc = NewEncoder(&buf)
+	if err := enc.Encode(&withArrayAndMap{Arr: [2]int{1, 2}, Map: map[int]string{1: "a"}}); !errors.Is(err, ErrUnsupportedType) {
+		t.Fatalf("Encode(withArrayAndMap) = %v, want ErrUnsupportedType", err)
+	}
+
+	// Generic io.Writer error on concrete slice/map encode paths.
+	var boom = errors.New("encode fail")
+	for _, item := range []any{
+		&value.S, &value.I, &value.I6, &value.U6, &value.F6, &value.B, &value.A,
+		map[string]string{"a": "b"},
+		map[string]int{"a": 1},
+		map[string]int64{"a": 1},
+		map[string]uint64{"a": 1},
+		map[string]float64{"a": 1},
+		map[string]bool{"a": true},
+		map[string]any{"a": make(chan int)},
+		map[any]any{1: 2},
+	} {
+		var gdst = &coverageStringWriter{failCall: 1, err: boom}
+		if err := NewEncoder(gdst).Encode(item); err == nil {
+			t.Fatalf("expected error encoding %T to failing writer", item)
+		}
+	}
+}
+
+func testEncoderLargeStagedFields(t *testing.T) {
+	type bigSlices struct {
+		S  []string
+		I  []int
+		I6 []int64
+		U6 []uint64
+		F6 []float64
+		B  []bool
+	}
+
+	var (
+		bigS  = make([]string, 80)
+		bigI  = make([]int, 80)
+		bigI6 = make([]int64, 80)
+		bigU6 = make([]uint64, 80)
+		bigF6 = make([]float64, 80)
+		bigB  = make([]bool, 80)
+	)
+
+	for index := 0; index < 80; index++ {
+		switch index % 4 {
+		case 0:
+			bigS[index] = ""
+		case 1:
+			bigS[index] = "short"
+		case 2:
+			bigS[index] = strings.Repeat("m", 60)
+		default:
+			bigS[index] = strings.Repeat("L", 300)
 		}
 
-		// Generic writer forces repeated stage flushes across all slice helpers.
-		var dst = &coverageStringWriter{}
-		if err := NewEncoder(dst).Encode(&value); err != nil {
-			t.Fatalf("generic bigSlices = %v", err)
-		}
+		bigI[index] = (index - 40) * 10000
+		bigI6[index] = int64(index-40) * 10000000
+		bigU6[index] = uint64(index) * 1000000
+		bigF6[index] = float64(index)*0.25 - 5.0
+		bigB[index] = index%2 == 0
+	}
 
-		// Failing generic writer at multiple write calls covers flush error branches.
-		var boom = errors.New("stage fail")
-		for failCall := 1; failCall <= 5; failCall++ {
-			var fdst = &coverageStringWriter{failCall: failCall, err: boom}
-			_ = NewEncoder(fdst).Encode(&value)
-		}
+	bigI[0] = math.MinInt
+	bigI[1] = math.MaxInt
+	bigI6[0] = math.MinInt64
+	bigI6[1] = math.MaxInt64
+	bigU6[0] = 0
+	bigU6[1] = 200
+	bigU6[2] = 40000
+	bigU6[3] = 1 << 24
+	bigU6[4] = 1 << 40
 
-		// Large map[string]any with varied keys/values on both buffer and generic writer.
-		var bigAny = make(map[string]any, 40)
-		for index := 0; index < 40; index++ {
-			var k = fmt.Sprintf("k%02d-%s", index, strings.Repeat("x", (index%3)*20))
-			switch index % 10 {
-			case 0:
-				bigAny[k] = nil
-			case 1:
-				bigAny[k] = index%2 == 0
-			case 2:
-				bigAny[k] = int64(index - 20)
-			case 3:
-				bigAny[k] = int64(-100000 * index)
-			case 4:
-				bigAny[k] = uint64(index * 40000)
-			case 5:
-				bigAny[k] = uint64(1 << 40)
-			case 6:
-				bigAny[k] = float32(1.5)
-			case 7:
-				bigAny[k] = float64(index) + 0.5
-			case 8:
-				bigAny[k] = strings.Repeat("s", (index%4)*100)
-			default:
-				bigAny[k] = []byte("bin")
-			}
-		}
+	var (
+		value = bigSlices{S: bigS, I: bigI, I6: bigI6, U6: bigU6, F6: bigF6, B: bigB}
+		buf   bytes.Buffer
+		enc   = NewEncoder(&buf)
+	)
 
+	if err := enc.Encode(&value); err != nil {
+		t.Fatalf("buffer bigSlices = %v", err)
+	}
+
+	// Non-pointer value triggers encodePlanned non-addressable slice paths.
+	buf.Reset()
+	if err := enc.Encode(value); err != nil {
+		t.Fatalf("value bigSlices = %v", err)
+	}
+
+	// Generic writer forces repeated stage flushes across all slice helpers.
+	var dst = &coverageStringWriter{}
+	if err := NewEncoder(dst).Encode(&value); err != nil {
+		t.Fatalf("generic bigSlices = %v", err)
+	}
+
+	// Failing generic writer at multiple write calls covers flush error branches.
+	var boom = errors.New("stage fail")
+	for failCall := 1; failCall <= 5; failCall++ {
+		var fdst = &coverageStringWriter{failCall: failCall, err: boom}
+		_ = NewEncoder(fdst).Encode(&value)
+	}
+
+	// Large map[string]any with varied keys/values on both buffer and generic writer.
+	var bigAny = make(map[string]any, 40)
+	for index := 0; index < 40; index++ {
+		var k = fmt.Sprintf("k%02d-%s", index, strings.Repeat("x", (index%3)*20))
+		switch index % 10 {
+		case 0:
+			bigAny[k] = nil
+		case 1:
+			bigAny[k] = index%2 == 0
+		case 2:
+			bigAny[k] = int64(index - 20)
+		case 3:
+			bigAny[k] = int64(-100000 * index)
+		case 4:
+			bigAny[k] = uint64(index * 40000)
+		case 5:
+			bigAny[k] = uint64(1 << 40)
+		case 6:
+			bigAny[k] = float32(1.5)
+		case 7:
+			bigAny[k] = float64(index) + 0.5
+		case 8:
+			bigAny[k] = strings.Repeat("s", (index%4)*100)
+		default:
+			bigAny[k] = []byte("bin")
+		}
+	}
+
+	buf.Reset()
+	if err := enc.Encode(&bigAny); err != nil {
+		t.Fatalf("buffer bigAny = %v", err)
+	}
+
+	dst = &coverageStringWriter{}
+	if err := NewEncoder(dst).Encode(&bigAny); err != nil {
+		t.Fatalf("generic bigAny = %v", err)
+	}
+
+	// Named map types and non-addressable struct with concrete slices.
+	type (
+		namedMapSS map[string]string
+		namedMapSI map[string]int
+		namedMapAA map[any]any
+	)
+
+	for _, v := range []any{
+		namedMapSS{"a": "b"},
+		namedMapSI{"a": 1},
+		namedMapAA{"a": 1},
+		&bigS, &bigI, &bigI6, &bigU6, &bigF6, &bigB,
+	} {
 		buf.Reset()
-		if err := enc.Encode(&bigAny); err != nil {
-			t.Fatalf("buffer bigAny = %v", err)
+		if err := enc.Encode(v); err != nil {
+			t.Fatalf("Encode(%T) = %v", v, err)
 		}
 
-		dst = &coverageStringWriter{}
-		if err := NewEncoder(dst).Encode(&bigAny); err != nil {
-			t.Fatalf("generic bigAny = %v", err)
+		var sdst = &coverageStringWriter{}
+		if err := NewEncoder(sdst).Encode(v); err != nil {
+			t.Fatalf("staged Encode(%T) = %v", v, err)
 		}
+	}
 
-		// Named map types and non-addressable struct with concrete slices.
-		type (
-			namedMapSS map[string]string
-			namedMapSI map[string]int
-			namedMapAA map[any]any
-		)
+	// Encode map[string]any with failing generic writer to hit flush error paths.
+	for failCall := 1; failCall <= 3; failCall++ {
+		var fdst = &coverageStringWriter{failCall: failCall, err: boom}
+		_ = NewEncoder(fdst).Encode(&bigAny)
+	}
 
-		for _, v := range []any{
-			namedMapSS{"a": "b"},
-			namedMapSI{"a": 1},
-			namedMapAA{"a": 1},
-			&bigS, &bigI, &bigI6, &bigU6, &bigF6, &bigB,
-		} {
-			buf.Reset()
-			if err := enc.Encode(v); err != nil {
-				t.Fatalf("Encode(%T) = %v", v, err)
-			}
+	// Encode struct containing every scalar kind passed by value (encodeStruct).
+	type allScalars struct {
+		B   bool
+		I   int
+		I8  int8
+		I16 int16
+		I32 int32
+		I64 int64
+		U   uint
+		U8  uint8
+		U16 uint16
+		U32 uint32
+		U64 uint64
+		UP  uintptr
+		F32 float32
+		F64 float64
+		S   string
+		By  []byte
+	}
 
-			var sdst = &coverageStringWriter{}
-			if err := NewEncoder(sdst).Encode(v); err != nil {
-				t.Fatalf("staged Encode(%T) = %v", v, err)
-			}
-		}
+	var sc = allScalars{
+		B: true, I: -100, I8: -10, I16: -1000, I32: -100000, I64: -1 << 40,
+		U: 100, U8: 200, U16: 40000, U32: 1 << 24, U64: 1 << 40, UP: 7,
+		F32: 1.5, F64: 2.5, S: "hello", By: []byte("world"),
+	}
+	buf.Reset()
+	if err := enc.Encode(sc); err != nil {
+		t.Fatalf("Encode(allScalars value) = %v", err)
+	}
 
-		// Encode map[string]any with failing generic writer to hit flush error paths.
-		for failCall := 1; failCall <= 3; failCall++ {
-			var fdst = &coverageStringWriter{failCall: failCall, err: boom}
-			_ = NewEncoder(fdst).Encode(&bigAny)
-		}
+	if err := enc.Encode(&sc); err != nil {
+		t.Fatalf("Encode(&allScalars) = %v", err)
+	}
 
-		// Encode struct containing every scalar kind passed by value (encodeStruct).
-		type allScalars struct {
-			B   bool
-			I   int
-			I8  int8
-			I16 int16
-			I32 int32
-			I64 int64
-			U   uint
-			U8  uint8
-			U16 uint16
-			U32 uint32
-			U64 uint64
-			UP  uintptr
-			F32 float32
-			F64 float64
-			S   string
-			By  []byte
-		}
-
-		var sc = allScalars{
-			B: true, I: -100, I8: -10, I16: -1000, I32: -100000, I64: -1 << 40,
-			U: 100, U8: 200, U16: 40000, U32: 1 << 24, U64: 1 << 40, UP: 7,
-			F32: 1.5, F64: 2.5, S: "hello", By: []byte("world"),
-		}
-		buf.Reset()
-		if err := enc.Encode(sc); err != nil {
-			t.Fatalf("Encode(allScalars value) = %v", err)
-		}
-
-		if err := enc.Encode(&sc); err != nil {
-			t.Fatalf("Encode(&allScalars) = %v", err)
-		}
-
-		// Non-buffer generic writer triggers encodeAny non-buffer branches.
-		var sliceAny = []any{
+	// Non-buffer generic writer triggers encodeAny non-buffer branches.
+	var (
+		sliceAny = []any{
 			nil, true, false, int(-1), int8(-2), int16(-300), int32(-40000), int64(-1 << 40),
 			uint(1), uint8(200), uint16(40000), uint32(1 << 24), uint64(1 << 40), uintptr(7),
 			float32(1.5), float64(2.5), "str", []byte("bin"), &sc,
 		}
-		var gdst = &coverageStringWriter{}
-		if err := NewEncoder(gdst).Encode(&sliceAny); err != nil {
-			t.Fatalf("generic sliceAny = %v", err)
-		}
+		gdst = &coverageStringWriter{}
+	)
 
-		// Unsupported element inside encodeAny returns ErrUnsupportedType.
-		if err := NewEncoder(&buf).Encode(&[]any{make(chan int)}); !errors.Is(err, ErrUnsupportedType) {
-			t.Fatalf("sliceAny unsupported err = %v", err)
-		}
-	})
+	if err := NewEncoder(gdst).Encode(&sliceAny); err != nil {
+		t.Fatalf("generic sliceAny = %v", err)
+	}
 
-	t.Run("encodeAny pointer-to-container cases and nested struct buffer growth", func(t *testing.T) {
+	// Unsupported element inside encodeAny returns ErrUnsupportedType.
+	if err := NewEncoder(&buf).Encode(&[]any{make(chan int)}); !errors.Is(err, ErrUnsupportedType) {
+		t.Fatalf("sliceAny unsupported err = %v", err)
+	}
+}
+
+func testEncoderContainerPointers(t *testing.T) {
+	var (
+		ss   = []string{"a", "b"}
+		si   = []int{1, 2}
+		si6  = []int64{3, 4}
+		su6  = []uint64{5, 6}
+		sf6  = []float64{1.25}
+		sb   = []bool{true, false}
+		sa   = []any{1, "x"}
+		mss  = map[string]string{"a": "b"}
+		msi  = map[string]int{"a": 1}
+		msi6 = map[string]int64{"a": 2}
+		msu6 = map[string]uint64{"a": 3}
+		msf6 = map[string]float64{"a": 1.5}
+		msb  = map[string]bool{"a": true}
+		msa  = map[string]any{"a": "z"}
+		maa  = map[any]any{1: "one"}
+		all  = []any{
+			&ss, (*[]string)(nil),
+			&si, (*[]int)(nil),
+			&si6, (*[]int64)(nil),
+			&su6, (*[]uint64)(nil),
+			&sf6, (*[]float64)(nil),
+			&sb, (*[]bool)(nil),
+			&sa, (*[]any)(nil),
+			&mss, (*map[string]string)(nil),
+			&msi, (*map[string]int)(nil),
+			&msi6, (*map[string]int64)(nil),
+			&msu6, (*map[string]uint64)(nil),
+			&msf6, (*map[string]float64)(nil),
+			&msb, (*map[string]bool)(nil),
+			&msa, (*map[string]any)(nil),
+			&maa, (*map[any]any)(nil),
+		}
+		buf bytes.Buffer
+		enc = NewEncoder(&buf)
+	)
+
+	if err := enc.Encode(&all); err != nil {
+		t.Fatalf("encodeAny pointer containers = %v", err)
+	}
+
+	// Force depth limit on nested container pointers in encodeAny.
+	type depthNode struct {
+		Next *depthNode
+		Leaf any
+	}
+
+	for _, leaf := range []any{&ss, &si, &si6, &su6, &sf6, &sb, &mss, &msi, &msi6, &msu6, &msf6, &msb, &msa, &maa} {
 		var (
-			ss   = []string{"a", "b"}
-			si   = []int{1, 2}
-			si6  = []int64{3, 4}
-			su6  = []uint64{5, 6}
-			sf6  = []float64{1.25}
-			sb   = []bool{true, false}
-			sa   = []any{1, "x"}
-			mss  = map[string]string{"a": "b"}
-			msi  = map[string]int{"a": 1}
-			msi6 = map[string]int64{"a": 2}
-			msu6 = map[string]uint64{"a": 3}
-			msf6 = map[string]float64{"a": 1.5}
-			msb  = map[string]bool{"a": true}
-			msa  = map[string]any{"a": "z"}
-			maa  = map[any]any{1: "one"}
-			all  = []any{
-				&ss, (*[]string)(nil),
-				&si, (*[]int)(nil),
-				&si6, (*[]int64)(nil),
-				&su6, (*[]uint64)(nil),
-				&sf6, (*[]float64)(nil),
-				&sb, (*[]bool)(nil),
-				&sa, (*[]any)(nil),
-				&mss, (*map[string]string)(nil),
-				&msi, (*map[string]int)(nil),
-				&msi6, (*map[string]int64)(nil),
-				&msu6, (*map[string]uint64)(nil),
-				&msf6, (*map[string]float64)(nil),
-				&msb, (*map[string]bool)(nil),
-				&msa, (*map[string]any)(nil),
-				&maa, (*map[any]any)(nil),
-			}
-			buf bytes.Buffer
-			enc = NewEncoder(&buf)
+			root = &depthNode{Leaf: leaf}
+			cur  = root
 		)
 
-		if err := enc.Encode(&all); err != nil {
-			t.Fatalf("encodeAny pointer containers = %v", err)
+		for d := 0; d < maximumReflectionDepth-2; d++ {
+			cur.Next = &depthNode{}
+			cur = cur.Next
 		}
-
-		// Force depth limit on nested container pointers in encodeAny.
-		type depthNode struct {
-			Next *depthNode
-			Leaf any
-		}
-
-		for _, leaf := range []any{&ss, &si, &si6, &su6, &sf6, &sb, &mss, &msi, &msi6, &msu6, &msf6, &msb, &msa, &maa} {
-			var root = &depthNode{Leaf: leaf}
-			var cur = root
-			for d := 0; d < maximumReflectionDepth-2; d++ {
-				cur.Next = &depthNode{}
-				cur = cur.Next
-			}
-			cur.Leaf = leaf
-			buf.Reset()
-			if err := NewEncoder(&buf).Encode(root); !errors.Is(err, ErrLimitExceeded) {
-				t.Fatalf("depth limit %T err = %v", leaf, err)
-			}
-		}
-
-		// Nested struct with empty struct and large concrete slices forces encodeStructBufferInto growth.
-		type inner struct{}
-		type outer struct {
-			E   inner
-			Pad string
-			U   uint64
-			I   int64
-			B   bool
-			F32 float32
-			F64 float64
-			SS  []string
-			SI  []int
-			SI6 []int64
-			SU6 []uint64
-			SF6 []float64
-			SB  []bool
-			By  []byte
-		}
-
-		var big = outer{
-			Pad: strings.Repeat("p", stageMaxSize),
-			U:   1 << 40,
-			I:   -1 << 40,
-			B:   true,
-			F32: 1.5,
-			F64: 2.5,
-			SS:  []string{"a", strings.Repeat("b", 50)},
-			SI:  []int{1, -100000},
-			SI6: []int64{1, -1 << 40},
-			SU6: []uint64{1, 1 << 40},
-			SF6: []float64{1.25, -2.5},
-			SB:  []bool{true, false},
-			By:  bytes.Repeat([]byte{0x11}, 64),
-		}
-
-		var tiny bytes.Buffer
-		if err := NewEncoder(&tiny).Encode(&big); err != nil {
-			t.Fatalf("tiny buffer nested outer = %v", err)
-		}
-
-		var dst = &coverageStringWriter{}
-		if err := NewEncoder(dst).Encode(&big); err != nil {
-			t.Fatalf("generic nested outer = %v", err)
-		}
-
-		// Empty struct inside buffer and generic writer.
+		cur.Leaf = leaf
 		buf.Reset()
-		if err := NewEncoder(&buf).Encode(&inner{}); err != nil {
-			t.Fatalf("empty struct buffer = %v", err)
+		if err := NewEncoder(&buf).Encode(root); !errors.Is(err, ErrLimitExceeded) {
+			t.Fatalf("depth limit %T err = %v", leaf, err)
 		}
+	}
 
-		if err := NewEncoder(&coverageStringWriter{}).Encode(&inner{}); err != nil {
-			t.Fatalf("empty struct generic = %v", err)
-		}
-	})
+	// Nested struct with empty struct and large concrete slices forces encodeStructBufferInto growth.
+	type inner struct{}
+	type outer struct {
+		E   inner
+		Pad string
+		U   uint64
+		I   int64
+		B   bool
+		F32 float32
+		F64 float64
+		SS  []string
+		SI  []int
+		SI6 []int64
+		SU6 []uint64
+		SF6 []float64
+		SB  []bool
+		By  []byte
+	}
+
+	var big = outer{
+		Pad: strings.Repeat("p", stageMaxSize),
+		U:   1 << 40,
+		I:   -1 << 40,
+		B:   true,
+		F32: 1.5,
+		F64: 2.5,
+		SS:  []string{"a", strings.Repeat("b", 50)},
+		SI:  []int{1, -100000},
+		SI6: []int64{1, -1 << 40},
+		SU6: []uint64{1, 1 << 40},
+		SF6: []float64{1.25, -2.5},
+		SB:  []bool{true, false},
+		By:  bytes.Repeat([]byte{0x11}, 64),
+	}
+
+	var tiny bytes.Buffer
+	if err := NewEncoder(&tiny).Encode(&big); err != nil {
+		t.Fatalf("tiny buffer nested outer = %v", err)
+	}
+
+	var dst = &coverageStringWriter{}
+	if err := NewEncoder(dst).Encode(&big); err != nil {
+		t.Fatalf("generic nested outer = %v", err)
+	}
+
+	// Empty struct inside buffer and generic writer.
+	buf.Reset()
+	if err := NewEncoder(&buf).Encode(&inner{}); err != nil {
+		t.Fatalf("empty struct buffer = %v", err)
+	}
+
+	if err := NewEncoder(&coverageStringWriter{}).Encode(&inner{}); err != nil {
+		t.Fatalf("empty struct generic = %v", err)
+	}
 }
 
 func TestEncoderCoverageEdgesSweep(t *testing.T) {
