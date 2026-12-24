@@ -182,3 +182,35 @@ func TestReflectedDecoderStructHeaderRefill(t *testing.T) {
 		}
 	})
 }
+
+func TestReflectedDecoderUnaddressableSliceRejectsWrongTag(t *testing.T) {
+	var (
+		d      = newFixtureDecoder([]byte{0xc1})
+		target = reflect.ValueOf([]int{42})
+	)
+
+	if err := d.decode(target, 0); !errors.Is(err, ErrInvalidFormat) || target.Index(0).Int() != 42 {
+		t.Fatalf("target = %v, error = %v", target, err)
+	}
+}
+
+func TestReflectedDecoderLazyChildPlan(t *testing.T) {
+	type child struct{ V bool }
+	type record struct{ C child }
+	var (
+		wire   = []byte{0x81, 0xa1, 'C', 0x81, 0xa1, 'V', 0xc3, 0xc2}
+		src    = &decoderTestReader{data: wire, maxRead: 1}
+		d      = reflectedDecoder{reader: *NewReader(src), remainingVisits: 4}
+		plan   = newReflectionPlan(reflect.TypeFor[child]())
+		fields = []reflectionField{{name: "C", plan: plan}}
+		got    record
+	)
+
+	if _, _, err := d.decodeStructGeneric(reflect.ValueOf(&got).Elem(), fields, map[string]int{"C": 0}, 0, false, 0, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if !got.C.V || !plan.initialized.Load() || src.position != len(wire)-1 {
+		t.Fatalf("decoded %+v, initialized = %t, consumed %d", got, plan.initialized.Load(), src.position)
+	}
+}
