@@ -4553,6 +4553,73 @@ func (d *reflectedDecoder) decodeScalarFieldSlow(value reflect.Value, kind uint8
 	return nil
 }
 
+// A zero step leaves the cursor untouched for the Reader fallback.
+// Overflow consumes the entire integer before the caller records failure.
+func decodeCursorScalar(target reflect.Value, kind uint8, raw []byte, maxPayload uint64) (step int, err error) {
+	if len(raw) == 0 {
+		return 0, nil
+	}
+
+	var ok bool
+	switch kind {
+	case planKindUint64, planKindUint:
+		var unsigned uint64
+		if unsigned, step, ok = decodeUint64Fast(raw); !ok {
+			return 0, nil
+		}
+
+		if kind == planKindUint && target.OverflowUint(unsigned) {
+			return step, ErrOverflow
+		}
+
+		target.SetUint(unsigned)
+		return step, nil
+	case planKindInt64, planKindInt:
+		var signed int64
+		if signed, step, ok = decodeInt64Fast(raw); !ok {
+			return 0, nil
+		}
+
+		if kind == planKindInt && target.OverflowInt(signed) {
+			return step, ErrOverflow
+		}
+
+		target.SetInt(signed)
+		return step, nil
+	case planKindString:
+		var text []byte
+		if text, step, ok = decodeFixstrBytesFast(raw, maxPayload); !ok {
+			if text, step, ok = decodeStr8BytesFast(raw, maxPayload); !ok {
+				return 0, nil
+			}
+		}
+
+		target.SetString(string(text))
+		return step, nil
+	case planKindBool:
+		if raw[0] == 0xc2 || raw[0] == 0xc3 {
+			target.SetBool(raw[0] == 0xc3)
+			return 1, nil
+		}
+	case planKindFloat64:
+		if len(raw) >= 9 && raw[0] == 0xcb {
+			target.SetFloat(math.Float64frombits(binary.BigEndian.Uint64(raw[1:9])))
+			return 9, nil
+		}
+
+		if len(raw) >= 5 && raw[0] == 0xca {
+			target.SetFloat(float64(math.Float32frombits(binary.BigEndian.Uint32(raw[1:5]))))
+			return 5, nil
+		}
+	case planKindFloat32:
+		if len(raw) >= 5 && raw[0] == 0xca {
+			setFloat32Value(target, math.Float32frombits(binary.BigEndian.Uint32(raw[1:5])))
+			return 5, nil
+		}
+	}
+	return 0, nil
+}
+
 func (d *reflectedDecoder) decodeStructBuffer(value reflect.Value, fields []reflectionField, fieldsByName map[string]int, depth int, bb *bytes.Buffer) (err error) {
 	var (
 		raw []byte
@@ -4663,160 +4730,15 @@ func (d *reflectedDecoder) decodeStructBufferCursor(value reflect.Value, fields 
 			}
 
 			d.remainingVisits--
-			var rem = raw[pos:]
-			switch field.decodeKind {
-			case planKindUint64:
-				if len(rem) > 0 {
-					var tag = rem[0]
-					if tag <= 0x7f {
-						value.Field(field.index).SetUint(uint64(tag))
-						pos++
-						continue
-					}
+			step, err = decodeCursorScalar(value.Field(field.index), field.decodeKind, raw[pos:], maxPayload)
+			pos += step
+			if err != nil {
+				_ = bb.Next(pos)
+				return nil, 0, d.reader.fail(err)
+			}
 
-					var decoded uint64
-					if decoded, step, ok = decodeTaggedUint64Fast(tag, rem[1:]); ok {
-						value.Field(field.index).SetUint(decoded)
-						pos += step
-						continue
-					}
-				}
-			case planKindInt64:
-				if len(rem) > 0 {
-					var tag = rem[0]
-					if tag <= 0x7f {
-						value.Field(field.index).SetInt(int64(tag))
-						pos++
-						continue
-					}
-
-					if tag >= 0xe0 {
-						value.Field(field.index).SetInt(int64(int8(tag)))
-						pos++
-						continue
-					}
-
-					if tag >= 0xd0 && tag <= 0xd3 {
-						var decoded int64
-						if decoded, step, ok = decodeTaggedSignedInt64Fast(tag, rem[1:]); ok {
-							value.Field(field.index).SetInt(decoded)
-							pos += step
-							continue
-						}
-					} else if tag >= 0xcc && tag <= 0xce {
-						var unsigned uint64
-						if unsigned, step, ok = decodeTaggedUint64Fast(tag, rem[1:]); ok {
-							value.Field(field.index).SetInt(int64(unsigned))
-							pos += step
-							continue
-						}
-					}
-				}
-			case planKindString:
-				var decoded string
-				if decoded, step, ok = decodeFixstrFast(rem, maxPayload); ok {
-					value.Field(field.index).SetString(decoded)
-					pos += step
-					continue
-				}
-
-				if len(rem) >= 2 && rem[0] == 0xd9 {
-					var length = int(rem[1])
-					if uint64(length) <= maxPayload && len(rem)-2 >= length {
-						value.Field(field.index).SetString(string(rem[2 : 2+length]))
-						pos += 2 + length
-						continue
-					}
-				}
-			case planKindBool:
-				if len(rem) > 0 && (rem[0] == 0xc2 || rem[0] == 0xc3) {
-					value.Field(field.index).SetBool(rem[0] == 0xc3)
-					pos++
-					continue
-				}
-			case planKindFloat64:
-				if len(rem) >= 9 && rem[0] == 0xcb {
-					value.Field(field.index).SetFloat(math.Float64frombits(binary.BigEndian.Uint64(rem[1:9])))
-					pos += 9
-					continue
-				}
-
-				if len(rem) >= 5 && rem[0] == 0xca {
-					value.Field(field.index).SetFloat(float64(math.Float32frombits(binary.BigEndian.Uint32(rem[1:5]))))
-					pos += 5
-					continue
-				}
-			case planKindUint:
-				if len(rem) > 0 {
-					var (
-						tag     = rem[0]
-						decoded uint64
-					)
-
-					if tag <= 0x7f {
-						decoded = uint64(tag)
-						step = 1
-						ok = true
-					} else {
-						decoded, step, ok = decodeTaggedUint64Fast(tag, rem[1:])
-					}
-
-					if ok {
-						pos += step
-						var target = value.Field(field.index)
-						if target.OverflowUint(decoded) {
-							_ = bb.Next(pos)
-							return nil, 0, d.reader.fail(ErrOverflow)
-						}
-
-						target.SetUint(decoded)
-						continue
-					}
-				}
-			case planKindInt:
-				if len(rem) > 0 {
-					var (
-						tag     = rem[0]
-						decoded int64
-					)
-
-					if tag <= 0x7f {
-						decoded = int64(tag)
-						step = 1
-						ok = true
-					} else if tag >= 0xe0 {
-						decoded = int64(int8(tag))
-						step = 1
-						ok = true
-					} else if tag >= 0xd0 && tag <= 0xd3 {
-						decoded, step, ok = decodeTaggedSignedInt64Fast(tag, rem[1:])
-					} else if tag >= 0xcc && tag <= 0xce {
-						var unsigned uint64
-						if unsigned, step, ok = decodeTaggedUint64Fast(tag, rem[1:]); ok {
-							decoded = int64(unsigned)
-						}
-					} else {
-						ok = false
-					}
-
-					if ok {
-						pos += step
-						var target = value.Field(field.index)
-						if target.OverflowInt(decoded) {
-							_ = bb.Next(pos)
-							return nil, 0, d.reader.fail(ErrOverflow)
-						}
-
-						target.SetInt(decoded)
-						continue
-					}
-				}
-			case planKindFloat32:
-				if len(rem) >= 5 && rem[0] == 0xca {
-					setFloat32Value(value.Field(field.index), math.Float32frombits(binary.BigEndian.Uint32(rem[1:5])))
-					pos += 5
-					continue
-				}
+			if step > 0 {
+				continue
 			}
 
 			_ = bb.Next(pos)
@@ -5145,160 +5067,15 @@ func (d *reflectedDecoder) decodeStructReaderCursor(value reflect.Value, fields 
 				pos, n = refillReaderBuf(br, buf, pos, n)
 			}
 
-			var rem = buf[pos:n]
-			switch field.decodeKind {
-			case planKindUint64:
-				if len(rem) > 0 {
-					var tag = rem[0]
-					if tag <= 0x7f {
-						value.Field(field.index).SetUint(uint64(tag))
-						pos++
-						continue
-					}
+			step, err = decodeCursorScalar(value.Field(field.index), field.decodeKind, buf[pos:n], maxPayload)
+			pos += step
+			if err != nil {
+				rewindReaderBuf(br, pos, n)
+				return 0, 0, d.reader.fail(err)
+			}
 
-					var decoded uint64
-					if decoded, step, ok = decodeTaggedUint64Fast(tag, rem[1:]); ok {
-						value.Field(field.index).SetUint(decoded)
-						pos += step
-						continue
-					}
-				}
-			case planKindInt64:
-				if len(rem) > 0 {
-					var tag = rem[0]
-					if tag <= 0x7f {
-						value.Field(field.index).SetInt(int64(tag))
-						pos++
-						continue
-					}
-
-					if tag >= 0xe0 {
-						value.Field(field.index).SetInt(int64(int8(tag)))
-						pos++
-						continue
-					}
-
-					if tag >= 0xd0 && tag <= 0xd3 {
-						var decoded int64
-						if decoded, step, ok = decodeTaggedSignedInt64Fast(tag, rem[1:]); ok {
-							value.Field(field.index).SetInt(decoded)
-							pos += step
-							continue
-						}
-					} else if tag >= 0xcc && tag <= 0xce {
-						var unsigned uint64
-						if unsigned, step, ok = decodeTaggedUint64Fast(tag, rem[1:]); ok {
-							value.Field(field.index).SetInt(int64(unsigned))
-							pos += step
-							continue
-						}
-					}
-				}
-			case planKindString:
-				var decoded string
-				if decoded, step, ok = decodeFixstrFast(rem, maxPayload); ok {
-					value.Field(field.index).SetString(decoded)
-					pos += step
-					continue
-				}
-
-				if len(rem) >= 2 && rem[0] == 0xd9 {
-					var length = int(rem[1])
-					if uint64(length) <= maxPayload && len(rem)-2 >= length {
-						value.Field(field.index).SetString(string(rem[2 : 2+length]))
-						pos += 2 + length
-						continue
-					}
-				}
-			case planKindBool:
-				if len(rem) > 0 && (rem[0] == 0xc2 || rem[0] == 0xc3) {
-					value.Field(field.index).SetBool(rem[0] == 0xc3)
-					pos++
-					continue
-				}
-			case planKindFloat64:
-				if len(rem) >= 9 && rem[0] == 0xcb {
-					value.Field(field.index).SetFloat(math.Float64frombits(binary.BigEndian.Uint64(rem[1:9])))
-					pos += 9
-					continue
-				}
-
-				if len(rem) >= 5 && rem[0] == 0xca {
-					value.Field(field.index).SetFloat(float64(math.Float32frombits(binary.BigEndian.Uint32(rem[1:5]))))
-					pos += 5
-					continue
-				}
-			case planKindUint:
-				if len(rem) > 0 {
-					var (
-						tag     = rem[0]
-						decoded uint64
-					)
-
-					if tag <= 0x7f {
-						decoded = uint64(tag)
-						step = 1
-						ok = true
-					} else {
-						decoded, step, ok = decodeTaggedUint64Fast(tag, rem[1:])
-					}
-
-					if ok {
-						pos += step
-						var target = value.Field(field.index)
-						if target.OverflowUint(decoded) {
-							rewindReaderBuf(br, pos, n)
-							return 0, 0, d.reader.fail(ErrOverflow)
-						}
-
-						target.SetUint(decoded)
-						continue
-					}
-				}
-			case planKindInt:
-				if len(rem) > 0 {
-					var (
-						tag     = rem[0]
-						decoded int64
-					)
-
-					if tag <= 0x7f {
-						decoded = int64(tag)
-						step = 1
-						ok = true
-					} else if tag >= 0xe0 {
-						decoded = int64(int8(tag))
-						step = 1
-						ok = true
-					} else if tag >= 0xd0 && tag <= 0xd3 {
-						decoded, step, ok = decodeTaggedSignedInt64Fast(tag, rem[1:])
-					} else if tag >= 0xcc && tag <= 0xce {
-						var unsigned uint64
-						if unsigned, step, ok = decodeTaggedUint64Fast(tag, rem[1:]); ok {
-							decoded = int64(unsigned)
-						}
-					} else {
-						ok = false
-					}
-
-					if ok {
-						pos += step
-						var target = value.Field(field.index)
-						if target.OverflowInt(decoded) {
-							rewindReaderBuf(br, pos, n)
-							return 0, 0, d.reader.fail(ErrOverflow)
-						}
-
-						target.SetInt(decoded)
-						continue
-					}
-				}
-			case planKindFloat32:
-				if len(rem) >= 5 && rem[0] == 0xca {
-					setFloat32Value(value.Field(field.index), math.Float32frombits(binary.BigEndian.Uint32(rem[1:5])))
-					pos += 5
-					continue
-				}
+			if step > 0 {
+				continue
 			}
 
 			rewindReaderBuf(br, pos, n)
