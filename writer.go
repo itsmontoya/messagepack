@@ -513,8 +513,7 @@ func (w *Writer) EncodeString(value string) (err error) {
 		headerLen = 5
 	}
 
-	n, err = s.writer.Write(s.scratch[:headerLen])
-	if err != nil || n != headerLen {
+	if n, err = s.writer.Write(s.scratch[:headerLen]); err != nil || n != headerLen {
 		if err == nil {
 			err = io.ErrShortWrite
 		}
@@ -801,19 +800,18 @@ func (w *Writer) encodeFrom(operation string, length uint64, src io.Reader, isSt
 		return 0, ErrInvalidArgument
 	}
 
-	if w.state.bufferWriter != nil {
-		if w.state.writer != w.state.bufferWriter {
-			if err = w.flushStaged(operation); err != nil {
-				return 0, err
-			}
+	if buf := w.state.bufferWriter; buf != nil && buf == w.state.writer {
+		w.writeBufferPayloadHeader(length, isString)
+		return w.copyPayloadFrom(operation, length, src)
+	}
 
-			if err = w.writePayloadHeaderReady(operation, length, isString); err != nil {
-				return 0, err
-			}
-		} else {
-			w.writeBufferPayloadHeader(length, isString)
+	if w.state.bufferWriter != nil {
+		if err = w.flushStaged(operation); err != nil {
+			return 0, err
 		}
-	} else if err = w.writePayloadHeaderReady(operation, length, isString); err != nil {
+	}
+
+	if err = w.writePayloadHeaderReady(operation, length, isString); err != nil {
 		return 0, err
 	}
 
