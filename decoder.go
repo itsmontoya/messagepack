@@ -39,59 +39,61 @@ func (d *Decoder) Decode(value any) (err error) {
 		return err
 	}
 
-	var (
-		decodee Decodee
-		ok      bool
-	)
-
-	if decodee, ok = value.(Decodee); ok {
+	if decodee, ok := value.(Decodee); ok {
 		err = decodee.DecodeMessagePack(d.reflected.reader)
 	} else {
-		var (
-			handled   bool
-			supported bool
-		)
-
-		handled, supported, err = d.reflected.decodeConcrete(value)
-		if !supported {
+		var supported bool
+		if supported, err = d.decodeValue(value); !supported {
 			return ErrUnsupportedType
 		}
-
-		if !handled {
-			var reflected = reflect.ValueOf(value)
-
-			if !reflected.IsValid() || reflected.Kind() != reflect.Pointer || reflected.IsNil() {
-				return ErrUnsupportedType
-			}
-
-			if !supportsReflection(reflected.Elem().Kind()) {
-				return ErrUnsupportedType
-			}
-
-			d.reflected.remainingVisits = maximumReflectionVisits
-			d.reflected.started = false
-			err = d.reflected.decode(reflected.Elem(), 0)
-		}
-
-		if err == nil {
-			err = d.reflected.reader.state.err
-		}
-
-		if d.reflected.started && err == d.reflected.reader.state.err && errors.Is(err, io.EOF) {
-			err = d.reflected.reader.fail(fmt.Errorf("messagepack: decode reflected value: %w", io.ErrUnexpectedEOF))
-		}
 	}
 
+	var state = d.reflected.reader.state
 	if err == nil {
-		return d.reflected.reader.state.err
+		return state.err
 	}
 
-	if err == d.reflected.reader.state.err {
+	if err == state.err {
 		return err
 	}
 
-	d.reflected.reader.state.err = fmt.Errorf("messagepack: decode value: %w", err)
-	return d.reflected.reader.state.err
+	state.err = fmt.Errorf("messagepack: decode value: %w", err)
+	return state.err
+}
+
+func (d *Decoder) decodeValue(value any) (supported bool, err error) {
+	var handled bool
+	handled, supported, err = d.reflected.decodeConcrete(value)
+	if !supported {
+		return false, ErrUnsupportedType
+	}
+
+	if !handled {
+		var target = reflect.ValueOf(value)
+		if !target.IsValid() || target.Kind() != reflect.Pointer || target.IsNil() {
+			return false, ErrUnsupportedType
+		}
+
+		target = target.Elem()
+		if !supportsReflection(target.Kind()) {
+			return false, ErrUnsupportedType
+		}
+
+		d.reflected.remainingVisits = maximumReflectionVisits
+		d.reflected.started = false
+		err = d.reflected.decode(target, 0)
+	}
+
+	var state = d.reflected.reader.state
+	if err == nil {
+		err = state.err
+	}
+
+	if d.reflected.started && err == state.err && errors.Is(err, io.EOF) {
+		return true, d.reflected.reader.fail(fmt.Errorf("messagepack: decode reflected value: %w", io.ErrUnexpectedEOF))
+	}
+
+	return true, err
 }
 
 // Close releases the input and internal scratch without draining or closing the input.
