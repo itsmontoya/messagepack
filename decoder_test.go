@@ -3627,6 +3627,94 @@ func TestDecoderNamedCollectionFieldFailures(t *testing.T) {
 	}
 }
 
+func TestDecoderLargeBinaryPayloadBoundaries(t *testing.T) {
+	var (
+		payload = bytes.Repeat([]byte{0xa5}, payloadBufferSize+1)
+		wire    bytes.Buffer
+		err     error
+	)
+
+	if err = NewWriter(&wire).EncodeBytes(payload); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("retained capacity", func(t *testing.T) {
+		var (
+			target    = make([]byte, 1, len(payload))
+			first     = &target[0]
+			source    = &decoderTestReader{data: wire.Bytes(), maxRead: 73}
+			decodeErr error
+		)
+
+		if decodeErr = NewDecoder(source).Decode(&target); decodeErr != nil {
+			t.Fatal(decodeErr)
+		}
+
+		if !bytes.Equal(target, payload) || &target[0] != first {
+			t.Fatalf("decoded %d bytes, want %d matching bytes in retained storage", len(target), len(payload))
+		}
+	})
+	t.Run("stream ended during growth", func(t *testing.T) {
+		var (
+			source = &decoderTestReader{data: wire.Bytes()[:wire.Len()-1], maxRead: 73}
+			d      = NewDecoder(source)
+			target []byte
+		)
+
+		if decodeErr := d.Decode(&target); !errors.Is(decodeErr, io.ErrUnexpectedEOF) || target != nil {
+			t.Fatalf("Decode = %v with %d returned bytes, want unexpected EOF and no returned slice", decodeErr, len(target))
+		}
+	})
+}
+
+func TestDecoderDynamicMapLongSingleKey(t *testing.T) {
+	var (
+		key    = strings.Repeat("k", 300)
+		wire   bytes.Buffer
+		writer = NewWriter(&wire)
+		err    error
+	)
+
+	if err = writer.EncodeMapHeader(1); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = writer.EncodeString(key); err != nil {
+		t.Fatal(err)
+	}
+
+	// Str8 permits an empty string even though Encoder uses fixstr for it.
+	_, _ = wire.Write([]byte{0xd9, 0, 0xc3})
+	for _, source := range []struct {
+		name string
+		r    io.Reader
+	}{
+		{name: "buffer", r: bytes.NewBuffer(bytes.Clone(wire.Bytes()))},
+		{name: "bytes reader", r: bytes.NewReader(wire.Bytes())},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			var (
+				d         = NewDecoder(source.r)
+				got       map[string]any
+				next      bool
+				decodeErr error
+			)
+
+			if decodeErr = d.Decode(&got); decodeErr != nil {
+				t.Fatal(decodeErr)
+			}
+
+			if len(got) != 1 || got[key] != "" {
+				t.Fatalf("decoded %d entries, value for long key = %#v, want one empty string", len(got), got[key])
+			}
+
+			if decodeErr = d.Decode(&next); decodeErr != nil || !next {
+				t.Fatalf("decode after map = %t, %v", next, decodeErr)
+			}
+		})
+	}
+}
+
 func TestDecoderUnsignedArrayRejectsSignedNegatives(t *testing.T) {
 	var tests = []struct {
 		name string
