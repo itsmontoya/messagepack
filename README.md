@@ -1,15 +1,15 @@
 # MessagePack &emsp; [![GoDoc][GoDoc Badge]][GoDoc URL] [![Coverage][Coverage Badge]][Coverage URL] [![CI][CI Badge]][CI URL] [![Go Version][Go Version Badge]][Go Version URL] [![MIT licensed][License Badge]][License URL]
 
-[GoDoc Badge]: https://pkg.go.dev/badge/github.com/mojura/messagepack
-[GoDoc URL]: https://pkg.go.dev/github.com/mojura/messagepack
-[Coverage Badge]: https://codecov.io/gh/mojura/messagepack/branch/main/graph/badge.svg
-[Coverage URL]: https://codecov.io/gh/mojura/messagepack
-[CI Badge]: https://github.com/mojura/messagepack/actions/workflows/ci.yml/badge.svg
-[CI URL]: https://github.com/mojura/messagepack/actions/workflows/ci.yml
+[GoDoc Badge]: https://pkg.go.dev/badge/github.com/itsmontoya/messagepack
+[GoDoc URL]: https://pkg.go.dev/github.com/itsmontoya/messagepack
+[Coverage Badge]: https://codecov.io/gh/itsmontoya/messagepack/branch/main/graph/badge.svg
+[Coverage URL]: https://codecov.io/gh/itsmontoya/messagepack
+[CI Badge]: https://github.com/itsmontoya/messagepack/actions/workflows/ci.yml/badge.svg
+[CI URL]: https://github.com/itsmontoya/messagepack/actions/workflows/ci.yml
 [Go Version Badge]: https://img.shields.io/badge/Go-1.27.3+-00ADD8?logo=go&logoColor=white
 [Go Version URL]: go.mod
 [License Badge]: https://img.shields.io/badge/license-MIT-blue.svg
-[License URL]: https://github.com/mojura/messagepack/blob/main/LICENSE
+[License URL]: https://github.com/itsmontoya/messagepack/blob/main/LICENSE
 
 ![MessagePack billboard](billboard.webp)
 
