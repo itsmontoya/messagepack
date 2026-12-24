@@ -462,22 +462,12 @@ func (w *Writer) EncodeString(value string) (err error) {
 			return nil
 		}
 
-		if s.writer != buf {
-			if length > stageMaxSize-5 {
-				if err = w.flushStaged("encode string"); err != nil {
-					return err
-				}
-			} else {
-				if buf.Len() > stageMaxSize-5-length {
-					if err = w.flushStaged("encode string"); err != nil {
-						return err
-					}
-				}
+		var fits bool
+		if fits, err = w.prepareBufferedPayload("encode string", buf, length); err != nil {
+			return err
+		}
 
-				w.writeBufferString(value)
-				return nil
-			}
-		} else {
+		if fits {
 			w.writeBufferString(value)
 			return nil
 		}
@@ -491,36 +481,18 @@ func (w *Writer) EncodeString(value string) (err error) {
 		return ErrOverflow
 	}
 
+	if err = w.writePayloadHeaderReady("encode string", uint64(len(value)), true); err != nil {
+		return err
+	}
+
+	return w.writeStringPayload(value)
+}
+
+func (w *Writer) writeStringPayload(value string) (err error) {
 	var (
-		headerLen int
-		n         int
+		s = w.state
+		n int
 	)
-
-	switch {
-	case len(value) <= 31:
-		s.scratch[0] = 0xa0 | byte(len(value))
-		headerLen = 1
-	case len(value) <= math.MaxUint8:
-		s.scratch[0], s.scratch[1] = 0xd9, byte(len(value))
-		headerLen = 2
-	case len(value) <= math.MaxUint16:
-		s.scratch[0] = 0xda
-		binary.BigEndian.PutUint16(s.scratch[1:3], uint16(len(value)))
-		headerLen = 3
-	default:
-		s.scratch[0] = 0xdb
-		binary.BigEndian.PutUint32(s.scratch[1:5], uint32(len(value)))
-		headerLen = 5
-	}
-
-	n, err = s.writer.Write(s.scratch[:headerLen])
-	if err != nil || n != headerLen {
-		if err == nil {
-			err = io.ErrShortWrite
-		}
-
-		return w.destinationError("encode string", err)
-	}
 
 	if len(value) == 0 {
 		return nil
@@ -583,29 +555,18 @@ func (w *Writer) EncodeBytes(value []byte) (err error) {
 
 		if length <= math.MaxUint8 && buf.Available() >= 2+length {
 			var dst = buf.AvailableBuffer()[:2+length]
-			dst[0] = 0xc4
-			dst[1] = byte(length)
+			dst[0], dst[1] = 0xc4, byte(length)
 			copy(dst[2:], value)
 			_, _ = buf.Write(dst)
 			return nil
 		}
 
-		if s.writer != buf {
-			if length > stageMaxSize-5 {
-				if err = w.flushStaged("encode bytes"); err != nil {
-					return err
-				}
-			} else {
-				if buf.Len() > stageMaxSize-5-length {
-					if err = w.flushStaged("encode bytes"); err != nil {
-						return err
-					}
-				}
+		var fits bool
+		if fits, err = w.prepareBufferedPayload("encode bytes", buf, length); err != nil {
+			return err
+		}
 
-				w.writeBufferBytes(buf, value)
-				return nil
-			}
-		} else {
+		if fits {
 			w.writeBufferBytes(buf, value)
 			return nil
 		}
@@ -623,6 +584,10 @@ func (w *Writer) EncodeBytes(value []byte) (err error) {
 		return err
 	}
 
+	return w.writeBytesPayload(value)
+}
+
+func (w *Writer) writeBytesPayload(value []byte) (err error) {
 	for len(value) > 0 {
 		var size = len(value)
 		if size > payloadBufferSize {
@@ -747,6 +712,23 @@ func (w *Writer) writePayloadHeaderReady(operation string, length uint64, isStri
 		_, err = w.writeReady(operation, w.state.scratch[:5])
 		return err
 	}
+}
+
+// prepareBufferedPayload leaves room for the payload and a five-byte header.
+func (w *Writer) prepareBufferedPayload(operation string, buf *bytes.Buffer, length int) (fits bool, err error) {
+	if w.state.writer == buf {
+		return true, nil
+	}
+
+	if length > stageMaxSize-5 {
+		return false, w.flushStaged(operation)
+	}
+
+	if buf.Len() > stageMaxSize-5-length {
+		return true, w.flushStaged(operation)
+	}
+
+	return true, nil
 }
 
 func (w *Writer) writeStringChunks(operation string, dst io.StringWriter, value string) (err error) {

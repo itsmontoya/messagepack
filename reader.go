@@ -1365,44 +1365,54 @@ func (r *Reader) readPayload(operation string, isString bool, dst []byte) (value
 	}
 
 	if !s.hasTag && s.kind != readerKindGeneric {
-		if s.kind == readerKindBytesReader {
-			if br, ok := s.reader.(*bytes.Reader); ok {
-				if uint64(br.Len()) < length {
-					_, _ = br.Seek(0, io.SeekEnd)
-					s.eof = true
-					return nil, r.fail(r.sourceError(operation, io.ErrUnexpectedEOF))
-				}
-
-				value = r.payloadTarget(isString, int(length), dst)
-				_, _ = br.Read(value)
-				return value, nil
-			}
-		} else if bb, ok := s.reader.(*bytes.Buffer); ok {
-			if uint64(bb.Len()) < length {
-				_ = bb.Next(bb.Len())
-				s.eof = true
-				return nil, r.fail(r.sourceError(operation, io.ErrUnexpectedEOF))
-			}
-
-			value = r.payloadTarget(isString, int(length), dst)
-			_, _ = bb.Read(value)
-			return value, nil
+		var handled bool
+		if value, handled, err = r.readMemoryPayload(operation, isString, int(length), dst); handled {
+			return value, err
 		}
 	}
 
-	if isString && length <= uint64(len(r.state.scratch)) {
-		// DecodeString copies these bytes before scratch can be reused.
-		value = r.state.scratch[:int(length)]
-	} else if isString && length <= payloadBufferSize {
-		value = r.payloadBuffer(int(length))
-	} else if dst != nil && length <= uint64(cap(dst)) {
-		value = dst[:int(length)]
-	} else if length <= payloadBufferSize {
-		value = make([]byte, int(length))
-	} else {
+	if length > payloadBufferSize && (dst == nil || length > uint64(cap(dst))) {
 		return r.readStreamingPayload(operation, int(length))
 	}
 
+	value = r.payloadTarget(isString, int(length), dst)
+	if err = r.fillPayload(operation, value); err != nil {
+		return nil, err
+	}
+
+	return value, nil
+}
+
+func (r *Reader) readMemoryPayload(operation string, isString bool, length int, dst []byte) (value []byte, handled bool, err error) {
+	var s = r.state
+	if s.kind == readerKindBytesReader {
+		if br, ok := s.reader.(*bytes.Reader); ok {
+			if br.Len() < length {
+				_, _ = br.Seek(0, io.SeekEnd)
+				s.eof = true
+				return nil, true, r.fail(r.sourceError(operation, io.ErrUnexpectedEOF))
+			}
+
+			value = r.payloadTarget(isString, length, dst)
+			_, _ = br.Read(value)
+			return value, true, nil
+		}
+	} else if bb, ok := s.reader.(*bytes.Buffer); ok {
+		if bb.Len() < length {
+			_ = bb.Next(bb.Len())
+			s.eof = true
+			return nil, true, r.fail(r.sourceError(operation, io.ErrUnexpectedEOF))
+		}
+
+		value = r.payloadTarget(isString, length, dst)
+		_, _ = bb.Read(value)
+		return value, true, nil
+	}
+
+	return nil, false, nil
+}
+
+func (r *Reader) fillPayload(operation string, value []byte) (err error) {
 	for remaining := value; len(remaining) > 0; {
 		var chunk = remaining
 		if len(chunk) > payloadBufferSize {
@@ -1410,12 +1420,12 @@ func (r *Reader) readPayload(operation string, isString bool, dst []byte) (value
 		}
 
 		if _, err = r.readFull(operation, chunk, true); err != nil {
-			return nil, r.fail(err)
+			return r.fail(err)
 		}
 
 		remaining = remaining[len(chunk):]
 	}
-	return value, nil
+	return nil
 }
 
 func (r *Reader) payloadTarget(isString bool, length int, dst []byte) (value []byte) {
