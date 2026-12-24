@@ -999,6 +999,10 @@ func (r *Reader) readStringPayloadTagged(tag byte) (value []byte, err error) {
 		}
 	}
 
+	return r.readStringBody(length)
+}
+
+func (r *Reader) readStringBody(length uint64) (value []byte, err error) {
 	if length > r.state.limits.MaxPayloadBytes {
 		return nil, r.fail(ErrLimitExceeded)
 	}
@@ -1034,38 +1038,22 @@ func (r *Reader) readStringPayloadTagged(tag byte) (value []byte, err error) {
 				return nil, r.fail(r.sourceError("decode string", io.ErrUnexpectedEOF))
 			}
 
-			if length <= uint64(len(r.state.scratch)) {
-				value = r.state.scratch[:int(length)]
-			} else if length <= payloadBufferSize {
-				value = r.payloadBuffer(int(length))
-			} else {
-				value = make([]byte, int(length))
-			}
-
+			value = r.payloadTarget(true, int(length), nil)
 			_, _ = br.Read(value)
 			return value, nil
 		}
 	}
 
-	if length <= uint64(len(r.state.scratch)) {
-		value = r.state.scratch[:int(length)]
-		if _, err = r.readFull("decode string", value, true); err != nil {
-			return nil, r.fail(err)
-		}
-
-		return value, nil
+	if length > payloadBufferSize {
+		return r.readStreamingPayload("decode string", int(length))
 	}
 
-	if length <= payloadBufferSize {
-		value = r.payloadBuffer(int(length))
-		if _, err = r.readFull("decode string", value, true); err != nil {
-			return nil, r.fail(err)
-		}
-
-		return value, nil
+	value = r.payloadTarget(true, int(length), nil)
+	if _, err = r.readFull("decode string", value, true); err != nil {
+		return nil, r.fail(err)
 	}
 
-	return r.readStreamingPayload("decode string", int(length))
+	return value, nil
 }
 
 // DecodeBytes returns owned binary contents within MaxPayloadBytes.
@@ -1390,19 +1378,11 @@ func (r *Reader) readPayload(operation string, isString bool, dst []byte) (value
 		}
 	}
 
-	if isString && length <= uint64(len(r.state.scratch)) {
-		// DecodeString copies these bytes before scratch can be reused.
-		value = r.state.scratch[:int(length)]
-	} else if isString && length <= payloadBufferSize {
-		value = r.payloadBuffer(int(length))
-	} else if dst != nil && length <= uint64(cap(dst)) {
-		value = dst[:int(length)]
-	} else if length <= payloadBufferSize {
-		value = make([]byte, int(length))
-	} else {
+	if length > payloadBufferSize && length > uint64(cap(dst)) {
 		return r.readStreamingPayload(operation, int(length))
 	}
 
+	value = r.payloadTarget(isString, int(length), dst)
 	for remaining := value; len(remaining) > 0; {
 		var chunk = remaining
 		if len(chunk) > payloadBufferSize {
