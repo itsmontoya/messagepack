@@ -3645,25 +3645,6 @@ func requireStreamHeaderFailure(t *testing.T, d *Reader, want error) {
 	requireReaderScalarFailure(t, d, want)
 }
 
-type coverageBoundaryReader struct {
-	chunks []struct {
-		data []byte
-		err  error
-	}
-	index int
-}
-
-func (r *coverageBoundaryReader) Read(dst []byte) (n int, err error) {
-	if r.index >= len(r.chunks) {
-		return 0, io.EOF
-	}
-
-	var ch = r.chunks[r.index]
-	r.index++
-	n = copy(dst, ch.data)
-	return n, ch.err
-}
-
 func TestReaderCoverageEdges(t *testing.T) {
 	t.Run("readStreamBytesEOF started and unstarted", func(t *testing.T) {
 		var r = NewReader(&decoderTestReader{})

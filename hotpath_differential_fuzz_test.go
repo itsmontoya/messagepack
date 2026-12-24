@@ -12,14 +12,6 @@ import (
 	"testing"
 )
 
-type differentialDomainStruct struct {
-	ID      int64
-	Name    string
-	Payload []byte
-	Score   float32
-	Active  bool
-}
-
 func fuzzSentinelClass(err error) (class string) {
 	if err == nil {
 		return "nil"
@@ -509,27 +501,6 @@ func FuzzHotPathDifferentialSliceEncode(f *testing.F) {
 		assertSliceEncodeParity(t, "[]string", strs, preConsume)
 		assertSliceEncodeParity(t, "*[]string", &strs, preConsume)
 	})
-}
-
-type differentialNestedStruct struct {
-	Code  int64
-	Label string
-	Ratio float64
-}
-
-type differentialRichStruct struct {
-	ID      int64
-	Count   uint64
-	Name    string
-	Payload []byte
-	Tags    []string
-	Score   float32
-	Ratio   float64
-	Active  bool
-	Nested  differentialNestedStruct
-	OptID   *int64
-	OptName *string
-	OptVal  *float64
 }
 
 func splitMapEntryKeyValue(t *testing.T, label string, entry []byte) (keyWire []byte, valWire []byte) {

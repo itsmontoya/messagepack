@@ -767,47 +767,6 @@ func TestEncoderPublicMethods(t *testing.T) {
 	}
 }
 
-type (
-	ptrBoolEncodee    bool
-	ptrIntEncodee     int
-	ptrUintEncodee    uint
-	ptrFloat32Encodee float32
-	ptrFloat64Encodee float64
-	ptrStringEncodee  string
-	ptrBytesEncodee   []byte
-)
-
-func (p *ptrBoolEncodee) EncodeMessagePack(w Writer) error    { return w.EncodeBool(bool(*p)) }
-func (p *ptrIntEncodee) EncodeMessagePack(w Writer) error     { return w.EncodeInt64(int64(*p)) }
-func (p *ptrUintEncodee) EncodeMessagePack(w Writer) error    { return w.EncodeUint64(uint64(*p)) }
-func (p *ptrFloat32Encodee) EncodeMessagePack(w Writer) error { return w.EncodeFloat32(float32(*p)) }
-func (p *ptrFloat64Encodee) EncodeMessagePack(w Writer) error { return w.EncodeFloat64(float64(*p)) }
-func (p *ptrStringEncodee) EncodeMessagePack(w Writer) error  { return w.EncodeString(string(*p)) }
-func (p *ptrBytesEncodee) EncodeMessagePack(w Writer) error   { return w.EncodeBytes(*p) }
-
-type largeStageEncodee struct {
-	size    int
-	failErr error
-}
-
-func (l largeStageEncodee) EncodeMessagePack(w Writer) error {
-	var data = bytes.Repeat([]byte{0x41}, l.size)
-	if w.state.bufferWriter != nil {
-		_, _ = w.state.bufferWriter.Write(data)
-		if l.failErr != nil {
-			w.state.err = l.failErr
-		}
-
-		return l.failErr
-	}
-
-	if err := w.EncodeBytes(data); err != nil {
-		return err
-	}
-
-	return l.failErr
-}
-
 func TestEncoderCoverageEdges(t *testing.T) {
 	t.Run("zero encoder close and unsupported types", func(t *testing.T) {
 		var zero Encoder
@@ -1338,14 +1297,6 @@ func TestEncoderCoverageEdges(t *testing.T) {
 			t.Fatalf("empty struct generic = %v", err)
 		}
 	})
-}
-
-type resetDuringEncodeHook struct {
-	fn func(w Writer) error
-}
-
-func (h resetDuringEncodeHook) EncodeMessagePack(w Writer) error {
-	return h.fn(w)
 }
 
 func TestEncoderCoverageEdgesSweep(t *testing.T) {
