@@ -2444,3 +2444,40 @@ func checkStructGrowthFailures(t *testing.T, boom error) {
 		t.Fatalf("encodeStructFieldFallback flush err = %v", err)
 	}
 }
+
+func TestEncoderLargeStructFieldWriteFailure(t *testing.T) {
+	var (
+		failure = errors.New("destination rejected field")
+		values  = []struct {
+			name  string
+			value any
+			key   string
+		}{
+			{name: "string", value: &struct{ Text string }{Text: strings.Repeat("x", stageMaxSize)}, key: "Text"},
+			{name: "binary", value: &struct{ Bin []byte }{Bin: bytes.Repeat([]byte{1}, stageMaxSize)}, key: "Bin"},
+		}
+	)
+
+	for _, tc := range values {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				dst = &coverageStringWriter{failCall: 2, err: failure}
+				e   = NewEncoder(dst)
+				err error
+			)
+
+			if err = e.Encode(tc.value); !errors.Is(err, failure) {
+				t.Fatalf("Encode = %v, want %v", err, failure)
+			}
+
+			var want = append([]byte{0x81, 0xa0 | byte(len(tc.key))}, tc.key...)
+			if !bytes.Equal(dst.data.Bytes(), want) || dst.writes != 2 {
+				t.Fatalf("after rejected %q field header, wrote %x in %d calls, want %x in 2 calls", tc.key, dst.data.Bytes(), dst.writes, want)
+			}
+
+			if retryErr := e.Encode(nil); retryErr != err || dst.writes != 2 {
+				t.Fatalf("Encode after failure = %v, wrote %d times, want %v and 2 writes", retryErr, dst.writes, err)
+			}
+		})
+	}
+}
