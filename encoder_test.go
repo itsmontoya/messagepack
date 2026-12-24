@@ -1322,26 +1322,24 @@ func TestEncoderCoverageEdgesSweep(t *testing.T) {
 func testEncoderDepthAndIndirect(t *testing.T) {
 	var boom = errors.New("sweep encode boom")
 
+	checkEncoderDepth(t)
+	checkStagedHookErrors(t, boom)
+	checkContainerPointerDepth(t)
+	checkStructPlanLimits(t, boom)
+	checkUnaddressableValues(t)
+	checkEncoderEmptyMaps(t)
+	exerciseContainerWriteFailures(boom)
+	checkContainerDepth(t)
+	checkHeaderWriteErrors(t, boom)
+	checkMapHookFailures(t, boom)
+}
+
+func checkEncoderDepth(t *testing.T) {
 	var (
-		ss   = []string{"a"}
-		si   = []int{1}
-		si6  = []int64{1}
-		su6  = []uint64{1}
-		sf6  = []float64{1.0}
-		sb   = []bool{true}
-		mss  = map[string]string{"a": "b"}
-		msi  = map[string]int{"a": 1}
-		msi6 = map[string]int64{"a": 1}
-		msu6 = map[string]uint64{"a": 1}
-		msf6 = map[string]float64{"a": 1}
-		msb  = map[string]bool{"a": true}
-		msa  = map[string]any{"a": 1}
-		maa  = map[any]any{"a": 1}
-		buf  bytes.Buffer
+		buf bytes.Buffer
+		re  = reflectedEncoder{writer: *NewWriter(&buf)}
 	)
 
-	// Direct reflectedEncoder call hits exact depth == maximumReflectionDepth guards.
-	var re = reflectedEncoder{writer: *NewWriter(&buf)}
 	if err := re.encodeAny("x", maximumReflectionDepth); !errors.Is(err, ErrLimitExceeded) {
 		t.Fatalf("encodeAny at max depth = %v", err)
 	}
@@ -1361,8 +1359,9 @@ func testEncoderDepthAndIndirect(t *testing.T) {
 	if err := re.encode(reflect.Value{}, 0); err != nil {
 		t.Fatalf("encode invalid = %v", err)
 	}
+}
 
-	// Failing staged flush before Encodee at depth+1 == maximumReflectionDepth and normal depth.
+func checkStagedHookErrors(t *testing.T, boom error) {
 	var makeStaged = func() (encoderOut reflectedEncoder) {
 		var (
 			dst   = &coverageStringWriter{failCall: 1, err: boom}
@@ -1375,8 +1374,11 @@ func testEncoderDepthAndIndirect(t *testing.T) {
 		return e
 	}
 
-	re = makeStaged()
-	var hook = resetDuringEncodeHook{fn: func(w Writer) (callErr error) { return w.EncodeNil() }}
+	var (
+		re   = makeStaged()
+		hook = resetDuringEncodeHook{fn: func(w Writer) (callErr error) { return w.EncodeNil() }}
+	)
+
 	if err := re.encodeAny(hook, maximumReflectionDepth-1); !errors.Is(err, boom) {
 		t.Fatalf("encodeAny hook at max-1 flush err = %v", err)
 	}
@@ -1386,23 +1388,49 @@ func testEncoderDepthAndIndirect(t *testing.T) {
 		t.Fatalf("encodeAny hook flush err = %v", err)
 	}
 
-	// Pointer-to-container arms at depth == maximumReflectionDepth-2 (after depth++ hits depth+1 == max).
+	// Addressable pointer-receiver hook flush error on staged writer.
+	re = makeStaged()
+	var addrHook = ptrBoolEncodee(true)
+	if err := re.encodePlanned(reflect.ValueOf(&addrHook).Elem(), loadReflectionPlan(reflect.TypeOf(addrHook)), 0); !errors.Is(err, boom) {
+		t.Fatalf("encodePlanned addr hook flush err = %v", err)
+	}
+}
+
+func checkContainerPointerDepth(t *testing.T) {
 	for _, leaf := range []any{
-		&ss, &si, &si6, &su6, &sf6, &sb,
-		&mss, &msi, &msi6, &msu6, &msf6, &msb, &msa,
+		&[]string{"a"},
+		&[]int{1},
+		&[]int64{1},
+		&[]uint64{1},
+		&[]float64{1.0},
+		&[]bool{true},
+		&map[string]string{"a": "b"},
+		&map[string]int{"a": 1},
+		&map[string]int64{"a": 1},
+		&map[string]uint64{"a": 1},
+		&map[string]float64{"a": 1},
+		&map[string]bool{"a": true},
+		&map[string]any{"a": 1},
 	} {
-		buf.Reset()
-		re = reflectedEncoder{writer: *NewWriter(&buf)}
+		var (
+			buf bytes.Buffer
+			re  = reflectedEncoder{writer: *NewWriter(&buf)}
+		)
+
 		if err := re.encodeAny(leaf, maximumReflectionDepth-2); !errors.Is(err, ErrLimitExceeded) {
 			t.Fatalf("encodeAny(%T) at max-2 = %v", leaf, err)
 		}
 	}
+}
 
-	// encodeStruct & encodeStructBufferInto at depth+1 == maximumReflectionDepth.
+func checkStructPlanLimits(t *testing.T, boom error) {
 	type oneField struct{ A int }
-	buf.Reset()
-	re = reflectedEncoder{writer: *NewWriter(&buf)}
-	var val = oneField{A: 1}
+	var (
+		buf bytes.Buffer
+		re  = reflectedEncoder{writer: *NewWriter(&buf)}
+		val = oneField{A: 1}
+	)
+
 	if err := re.encodeStruct(reflect.ValueOf(val), loadReflectionPlan(reflect.TypeOf(val)).fields, []byte{0x81}, maximumReflectionDepth-1); !errors.Is(err, ErrLimitExceeded) {
 		t.Fatalf("encodeStruct at max-1 = %v", err)
 	}
@@ -1448,11 +1476,15 @@ func testEncoderDepthAndIndirect(t *testing.T) {
 	if err := re.encodeStruct(reflect.ValueOf(emptyStruct{}), nil, []byte{0x80}, 0); err != nil {
 		t.Fatalf("encodeStruct empty = %v", err)
 	}
+}
 
-	// encodePlanned non-addressable slices hit encodeArray fallback.
-	buf.Reset()
-	re = reflectedEncoder{writer: *NewWriter(&buf)}
-	if err := re.encodePlanned(reflect.ValueOf(sb), loadReflectionPlan(reflect.TypeOf(sb)), 0); err != nil {
+func checkUnaddressableValues(t *testing.T) {
+	var (
+		buf bytes.Buffer
+		re  = reflectedEncoder{writer: *NewWriter(&buf)}
+	)
+
+	if err := re.encodePlanned(reflect.ValueOf([]bool{true}), loadReflectionPlan(reflect.TypeOf([]bool{true})), 0); err != nil {
 		t.Fatalf("encodePlanned non-addr []bool = %v", err)
 	}
 
@@ -1468,17 +1500,14 @@ func testEncoderDepthAndIndirect(t *testing.T) {
 	if err := re.encodeFloat32(nil, reflect.ValueOf(float32(1.5)), 0); err != nil {
 		t.Fatalf("encodeFloat32 non-addr = %v", err)
 	}
+}
 
-	// Addressable pointer-receiver hook flush error on staged writer.
-	re = makeStaged()
-	var addrHook = ptrBoolEncodee(true)
-	if err := re.encodePlanned(reflect.ValueOf(&addrHook).Elem(), loadReflectionPlan(reflect.TypeOf(addrHook)), 0); !errors.Is(err, boom) {
-		t.Fatalf("encodePlanned addr hook flush err = %v", err)
-	}
+func checkEncoderEmptyMaps(t *testing.T) {
+	var (
+		buf    bytes.Buffer
+		nilMap map[int]string
+	)
 
-	// Nil map via encodeMap and empty map via encodeMap.
-	var nilMap map[int]string
-	buf.Reset()
 	if err := NewEncoder(&buf).Encode(nilMap); err != nil {
 		t.Fatalf("Encode(nil map) = %v", err)
 	}
@@ -1487,8 +1516,9 @@ func testEncoderDepthAndIndirect(t *testing.T) {
 	if err := NewEncoder(&buf).Encode(map[int]string{}); err != nil {
 		t.Fatalf("Encode(empty map) = %v", err)
 	}
+}
 
-	// Failing header/item writes for encode{Slice,Map}Header and concrete slice/map encoders.
+func exerciseContainerWriteFailures(boom error) {
 	for _, v := range []any{
 		[]string{"a", "b"},
 		[]int{1, 2},
@@ -1514,46 +1544,50 @@ func testEncoderDepthAndIndirect(t *testing.T) {
 			)
 
 			_ = enc.Encode(v)
-			// Call non-buffered helpers directly to guarantee header/item error paths fire.
-			var re2 = reflectedEncoder{writer: *NewWriter(&coverageStringWriter{failCall: failCall, err: boom})}
-			switch tv := v.(type) {
-			case []string:
-				_ = re2.encodeStringSlice(tv, 0)
-			case []int:
-				_ = re2.encodeIntSlice(tv, 0)
-			case []int64:
-				_ = re2.encodeInt64Slice(tv, 0)
-			case []uint64:
-				_ = re2.encodeUint64Slice(tv, 0)
-			case []float64:
-				_ = re2.encodeFloat64Slice(tv, 0)
-			case []bool:
-				_ = re2.encodeBoolSlice(tv, 0)
-			case []any:
-				_ = re2.encodeAnySlice(tv, 0)
-			case [2]int:
-				_ = re2.encodeArray(loadReflectionPlan(reflect.TypeOf(tv)), reflect.ValueOf(tv), 0)
-			case map[int]string:
-				_ = re2.encodeMap(loadReflectionPlan(reflect.TypeOf(tv)), reflect.ValueOf(tv), 0)
-			case map[string]string:
-				_ = re2.encodeMapStringString(tv, 0)
-			case map[string]int:
-				_ = re2.encodeMapStringInt(tv, 0)
-			case map[string]int64:
-				_ = re2.encodeMapStringInt64(tv, 0)
-			case map[string]uint64:
-				_ = re2.encodeMapStringUint64(tv, 0)
-			case map[string]float64:
-				_ = re2.encodeMapStringFloat64(tv, 0)
-			case map[string]bool:
-				_ = re2.encodeMapStringBool(tv, 0)
-			case map[any]any:
-				_ = re2.encodeMapAnyAny(tv, 0)
-			}
+			exerciseDirectContainerWrite(v, failCall, boom)
 		}
 	}
+}
 
-	// Force encodeStringSlice/encodeIntSlice/etc. header error via max depth.
+func exerciseDirectContainerWrite(v any, failCall int, boom error) {
+	var encoder = reflectedEncoder{writer: *NewWriter(&coverageStringWriter{failCall: failCall, err: boom})}
+	switch tv := v.(type) {
+	case []string:
+		_ = encoder.encodeStringSlice(tv, 0)
+	case []int:
+		_ = encoder.encodeIntSlice(tv, 0)
+	case []int64:
+		_ = encoder.encodeInt64Slice(tv, 0)
+	case []uint64:
+		_ = encoder.encodeUint64Slice(tv, 0)
+	case []float64:
+		_ = encoder.encodeFloat64Slice(tv, 0)
+	case []bool:
+		_ = encoder.encodeBoolSlice(tv, 0)
+	case []any:
+		_ = encoder.encodeAnySlice(tv, 0)
+	case [2]int:
+		_ = encoder.encodeArray(loadReflectionPlan(reflect.TypeOf(tv)), reflect.ValueOf(tv), 0)
+	case map[int]string:
+		_ = encoder.encodeMap(loadReflectionPlan(reflect.TypeOf(tv)), reflect.ValueOf(tv), 0)
+	case map[string]string:
+		_ = encoder.encodeMapStringString(tv, 0)
+	case map[string]int:
+		_ = encoder.encodeMapStringInt(tv, 0)
+	case map[string]int64:
+		_ = encoder.encodeMapStringInt64(tv, 0)
+	case map[string]uint64:
+		_ = encoder.encodeMapStringUint64(tv, 0)
+	case map[string]float64:
+		_ = encoder.encodeMapStringFloat64(tv, 0)
+	case map[string]bool:
+		_ = encoder.encodeMapStringBool(tv, 0)
+	case map[any]any:
+		_ = encoder.encodeMapAnyAny(tv, 0)
+	}
+}
+
+func checkContainerDepth(t *testing.T) {
 	for _, fn := range []func(*reflectedEncoder) error{
 		func(e *reflectedEncoder) (callErr error) {
 			return e.encodeStringSlice([]string{"a"}, maximumReflectionDepth-1)
@@ -1573,30 +1607,42 @@ func testEncoderDepthAndIndirect(t *testing.T) {
 		},
 		func(e *reflectedEncoder) (callErr error) { return e.encodeAnySlice([]any{1}, maximumReflectionDepth-1) },
 		func(e *reflectedEncoder) (callErr error) {
-			return e.encodeMapStringString(mss, maximumReflectionDepth-1)
-		},
-		func(e *reflectedEncoder) (callErr error) { return e.encodeMapStringInt(msi, maximumReflectionDepth-1) },
-		func(e *reflectedEncoder) (callErr error) {
-			return e.encodeMapStringInt64(msi6, maximumReflectionDepth-1)
+			return e.encodeMapStringString(map[string]string{"a": "b"}, maximumReflectionDepth-1)
 		},
 		func(e *reflectedEncoder) (callErr error) {
-			return e.encodeMapStringUint64(msu6, maximumReflectionDepth-1)
+			return e.encodeMapStringInt(map[string]int{"a": 1}, maximumReflectionDepth-1)
 		},
 		func(e *reflectedEncoder) (callErr error) {
-			return e.encodeMapStringFloat64(msf6, maximumReflectionDepth-1)
+			return e.encodeMapStringInt64(map[string]int64{"a": 1}, maximumReflectionDepth-1)
 		},
-		func(e *reflectedEncoder) (callErr error) { return e.encodeMapStringBool(msb, maximumReflectionDepth-1) },
-		func(e *reflectedEncoder) (callErr error) { return e.encodeMapStringAny(msa, maximumReflectionDepth-1) },
-		func(e *reflectedEncoder) (callErr error) { return e.encodeMapAnyAny(maa, maximumReflectionDepth-1) },
+		func(e *reflectedEncoder) (callErr error) {
+			return e.encodeMapStringUint64(map[string]uint64{"a": 1}, maximumReflectionDepth-1)
+		},
+		func(e *reflectedEncoder) (callErr error) {
+			return e.encodeMapStringFloat64(map[string]float64{"a": 1}, maximumReflectionDepth-1)
+		},
+		func(e *reflectedEncoder) (callErr error) {
+			return e.encodeMapStringBool(map[string]bool{"a": true}, maximumReflectionDepth-1)
+		},
+		func(e *reflectedEncoder) (callErr error) {
+			return e.encodeMapStringAny(map[string]any{"a": 1}, maximumReflectionDepth-1)
+		},
+		func(e *reflectedEncoder) (callErr error) {
+			return e.encodeMapAnyAny(map[any]any{"a": 1}, maximumReflectionDepth-1)
+		},
 	} {
-		buf.Reset()
-		re = reflectedEncoder{writer: *NewWriter(&buf)}
+		var (
+			buf bytes.Buffer
+			re  = reflectedEncoder{writer: *NewWriter(&buf)}
+		)
+
 		if err := fn(&re); !errors.Is(err, ErrLimitExceeded) {
 			t.Fatalf("expected ErrLimitExceeded, got %v", err)
 		}
 	}
+}
 
-	// Direct encodeSliceHeader / encodeMapHeader error on failing writer.
+func checkHeaderWriteErrors(t *testing.T, boom error) {
 	for _, failFn := range []func(*reflectedEncoder) error{
 		func(e *reflectedEncoder) (callErr error) { return e.encodeSliceHeader(1, 0, true) },
 		func(e *reflectedEncoder) (callErr error) { return e.encodeMapHeader(1, 0, true) },
@@ -1610,8 +1656,6 @@ func testEncoderDepthAndIndirect(t *testing.T) {
 			t.Fatalf("expected %v, got %v", boom, err)
 		}
 	}
-
-	checkMapHookFailures(t, boom)
 }
 
 func checkMapHookFailures(t *testing.T, boom error) {
