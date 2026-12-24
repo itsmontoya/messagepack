@@ -4440,3 +4440,50 @@ func TestDecoderStructNoncanonicalFieldTags(t *testing.T) {
 		})
 	}
 }
+
+func TestDecoderUnsignedArrayRejectsSignedNegatives(t *testing.T) {
+	var tests = []struct {
+		name string
+		body []byte
+	}{
+		{name: "negative fixint", body: []byte{0xff}},
+		{name: "int8", body: []byte{0xd0, 0xff}},
+		{name: "int16", body: []byte{0xd1, 0xff, 0xff}},
+		{name: "int32", body: []byte{0xd2, 0xff, 0xff, 0xff, 0xff}},
+		{name: "int64", body: []byte{0xd3, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				tail = bytes.Repeat([]byte{0xc0}, 9)
+				wire = append([]byte{0x92, 1}, tc.body...)
+			)
+
+			wire = append(wire, tail...)
+
+			for _, source := range decoderReuseReaders() {
+				t.Run(source.name, func(t *testing.T) {
+					var (
+						input  = source.make(wire)
+						target []uint64
+						rest   []byte
+						err    error
+					)
+
+					if err = NewDecoder(input).Decode(&target); !errors.Is(err, ErrOverflow) {
+						t.Fatalf("Decode = %v, want ErrOverflow", err)
+					}
+
+					if rest, err = io.ReadAll(input); err != nil {
+						t.Fatal(err)
+					}
+
+					if !bytes.Equal(rest, tail) {
+						t.Fatalf("remaining bytes = %x, want %x", rest, tail)
+					}
+				})
+			}
+		})
+	}
+}
