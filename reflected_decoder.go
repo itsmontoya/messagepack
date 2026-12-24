@@ -213,79 +213,9 @@ func (d *reflectedDecoder) decodePlanned(value reflect.Value, plan *reflectionPl
 	}
 
 	switch plan.decodeKind {
-	case planKindUint64:
-		var decoded uint64
-		if decoded, err = d.reader.DecodeUint64(); err != nil {
-			return err
-		}
-
-		d.started = true
-		value.SetUint(decoded)
-		return nil
-	case planKindInt64:
-		var decoded int64
-		if decoded, err = d.reader.DecodeInt64(); err != nil {
-			return err
-		}
-
-		d.started = true
-		value.SetInt(decoded)
-		return nil
-	case planKindString:
-		var decoded string
-		if decoded, err = d.reader.DecodeString(); err != nil {
-			return err
-		}
-
-		d.started = true
-		value.SetString(decoded)
-		return nil
-	case planKindBool:
-		var decoded bool
-		if decoded, err = d.reader.DecodeBool(); err != nil {
-			return err
-		}
-
-		d.started = true
-		value.SetBool(decoded)
-		return nil
-	case planKindFloat64:
-		var decoded float64
-		if decoded, err = d.reader.DecodeFloat64(); err != nil {
-			return err
-		}
-
-		d.started = true
-		value.SetFloat(decoded)
-		return nil
-	case planKindUint:
-		var decoded uint64
-		if decoded, err = d.reader.DecodeUint64(); err != nil {
-			return err
-		}
-
-		d.started = true
-		if value.OverflowUint(decoded) {
-			return d.reader.fail(ErrOverflow)
-		}
-
-		value.SetUint(decoded)
-		return nil
-	case planKindInt:
-		var decoded int64
-		if decoded, err = d.reader.DecodeInt64(); err != nil {
-			return err
-		}
-
-		d.started = true
-		if value.OverflowInt(decoded) {
-			return d.reader.fail(ErrOverflow)
-		}
-
-		value.SetInt(decoded)
-		return nil
-	case planKindFloat32:
-		return d.decodeFloat32Value(value)
+	case planKindUint64, planKindInt64, planKindString, planKindBool,
+		planKindFloat64, planKindUint, planKindInt, planKindFloat32:
+		return d.decodeScalarFieldSlow(value, plan.decodeKind)
 	case planKindStruct:
 		return d.decodeStruct(value, plan.fields, plan.fieldsByName, depth)
 	case planKindArray:
@@ -294,66 +224,46 @@ func (d *reflectedDecoder) decodePlanned(value reflect.Value, plan *reflectionPl
 		return d.decodeNullableBytes(value)
 	case planKindPointer:
 		return d.decodePointerFast(plan, value, depth)
+	case planKindGeneric:
+		return d.decodeGeneric(plan, value, depth)
+	}
+
+	if !value.CanAddr() {
+		return d.decodeGeneric(plan, value, depth)
+	}
+
+	var dst = value.Addr().Interface()
+	switch plan.decodeKind {
 	case planKindSliceString:
-		if value.CanAddr() {
-			return d.decodeStringSlice(value.Addr().Interface().(*[]string), depth)
-		}
+		return d.decodeStringSlice(dst.(*[]string), depth)
 	case planKindSliceInt:
-		if value.CanAddr() {
-			return d.decodeIntSlice(value.Addr().Interface().(*[]int), depth)
-		}
+		return d.decodeIntSlice(dst.(*[]int), depth)
 	case planKindSliceInt64:
-		if value.CanAddr() {
-			return d.decodeInt64Slice(value.Addr().Interface().(*[]int64), depth)
-		}
+		return d.decodeInt64Slice(dst.(*[]int64), depth)
 	case planKindSliceUint64:
-		if value.CanAddr() {
-			return d.decodeUint64Slice(value.Addr().Interface().(*[]uint64), depth)
-		}
+		return d.decodeUint64Slice(dst.(*[]uint64), depth)
 	case planKindSliceFloat64:
-		if value.CanAddr() {
-			return d.decodeFloat64Slice(value.Addr().Interface().(*[]float64), depth)
-		}
+		return d.decodeFloat64Slice(dst.(*[]float64), depth)
 	case planKindSliceBool:
-		if value.CanAddr() {
-			return d.decodeBoolSlice(value.Addr().Interface().(*[]bool), depth)
-		}
+		return d.decodeBoolSlice(dst.(*[]bool), depth)
 	case planKindSliceAny:
-		if value.CanAddr() {
-			return d.decodeAnySlice(value.Addr().Interface().(*[]any), depth)
-		}
+		return d.decodeAnySlice(dst.(*[]any), depth)
 	case planKindMapStringString:
-		if value.CanAddr() {
-			return d.decodeMapStringString(value.Addr().Interface().(*map[string]string), depth)
-		}
+		return d.decodeMapStringString(dst.(*map[string]string), depth)
 	case planKindMapStringInt:
-		if value.CanAddr() {
-			return d.decodeMapStringInt(value.Addr().Interface().(*map[string]int), depth)
-		}
+		return d.decodeMapStringInt(dst.(*map[string]int), depth)
 	case planKindMapStringInt64:
-		if value.CanAddr() {
-			return d.decodeMapStringInt64(value.Addr().Interface().(*map[string]int64), depth)
-		}
+		return d.decodeMapStringInt64(dst.(*map[string]int64), depth)
 	case planKindMapStringUint64:
-		if value.CanAddr() {
-			return d.decodeMapStringUint64(value.Addr().Interface().(*map[string]uint64), depth)
-		}
+		return d.decodeMapStringUint64(dst.(*map[string]uint64), depth)
 	case planKindMapStringFloat64:
-		if value.CanAddr() {
-			return d.decodeMapStringFloat64(value.Addr().Interface().(*map[string]float64), depth)
-		}
+		return d.decodeMapStringFloat64(dst.(*map[string]float64), depth)
 	case planKindMapStringBool:
-		if value.CanAddr() {
-			return d.decodeMapStringBool(value.Addr().Interface().(*map[string]bool), depth)
-		}
+		return d.decodeMapStringBool(dst.(*map[string]bool), depth)
 	case planKindMapStringAny:
-		if value.CanAddr() {
-			return d.decodeMapStringAny(value.Addr().Interface().(*map[string]any), depth)
-		}
+		return d.decodeMapStringAny(dst.(*map[string]any), depth)
 	case planKindMapAnyAny:
-		if value.CanAddr() {
-			return d.decodeMapAnyAny(value.Addr().Interface().(*map[any]any), depth)
-		}
+		return d.decodeMapAnyAny(dst.(*map[any]any), depth)
 	}
 
 	return d.decodeGeneric(plan, value, depth)
@@ -4823,7 +4733,7 @@ func (d *reflectedDecoder) decodeStructRemaining(value reflect.Value, fields []r
 	return nil
 }
 
-func (d *reflectedDecoder) decodeScalarFieldSlow(target reflect.Value, kind uint8) (err error) {
+func (d *reflectedDecoder) decodeScalarFieldSlow(value reflect.Value, kind uint8) (err error) {
 	switch kind {
 	case planKindUint64:
 		var decoded uint64
@@ -4831,7 +4741,8 @@ func (d *reflectedDecoder) decodeScalarFieldSlow(target reflect.Value, kind uint
 			return err
 		}
 
-		target.SetUint(decoded)
+		d.started = true
+		value.SetUint(decoded)
 		return nil
 	case planKindInt64:
 		var decoded int64
@@ -4839,7 +4750,8 @@ func (d *reflectedDecoder) decodeScalarFieldSlow(target reflect.Value, kind uint
 			return err
 		}
 
-		target.SetInt(decoded)
+		d.started = true
+		value.SetInt(decoded)
 		return nil
 	case planKindString:
 		var decoded string
@@ -4847,7 +4759,8 @@ func (d *reflectedDecoder) decodeScalarFieldSlow(target reflect.Value, kind uint
 			return err
 		}
 
-		target.SetString(decoded)
+		d.started = true
+		value.SetString(decoded)
 		return nil
 	case planKindBool:
 		var decoded bool
@@ -4855,7 +4768,8 @@ func (d *reflectedDecoder) decodeScalarFieldSlow(target reflect.Value, kind uint
 			return err
 		}
 
-		target.SetBool(decoded)
+		d.started = true
+		value.SetBool(decoded)
 		return nil
 	case planKindFloat64:
 		var decoded float64
@@ -4863,7 +4777,8 @@ func (d *reflectedDecoder) decodeScalarFieldSlow(target reflect.Value, kind uint
 			return err
 		}
 
-		target.SetFloat(decoded)
+		d.started = true
+		value.SetFloat(decoded)
 		return nil
 	case planKindUint:
 		var decoded uint64
@@ -4871,11 +4786,12 @@ func (d *reflectedDecoder) decodeScalarFieldSlow(target reflect.Value, kind uint
 			return err
 		}
 
-		if target.OverflowUint(decoded) {
+		d.started = true
+		if value.OverflowUint(decoded) {
 			return d.reader.fail(ErrOverflow)
 		}
 
-		target.SetUint(decoded)
+		value.SetUint(decoded)
 		return nil
 	case planKindInt:
 		var decoded int64
@@ -4883,14 +4799,15 @@ func (d *reflectedDecoder) decodeScalarFieldSlow(target reflect.Value, kind uint
 			return err
 		}
 
-		if target.OverflowInt(decoded) {
+		d.started = true
+		if value.OverflowInt(decoded) {
 			return d.reader.fail(ErrOverflow)
 		}
 
-		target.SetInt(decoded)
+		value.SetInt(decoded)
 		return nil
 	case planKindFloat32:
-		return d.decodeFloat32Value(target)
+		return d.decodeFloat32Value(value)
 	}
 	return nil
 }
