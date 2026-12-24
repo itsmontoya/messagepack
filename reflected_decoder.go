@@ -2237,32 +2237,88 @@ func (d *reflectedDecoder) decodeMapStringAnyGeneric(dst *map[string]any, depth 
 // Read a numeric body together with the next key tag, when one is due.
 func (d *reflectedDecoder) readStreamNumber(tag byte, extra int) (value any, nextTag byte, hasTag bool, err error) {
 	var (
-		s         = d.reader.state
-		size      int
-		operation string
+		s    = d.reader.state
+		size int
 	)
 
 	switch tag {
+	case 0xcc:
+		size = 1
+		if err = d.reader.readStreamBytes("decode uint64", s.scratch[:1+extra], true); err != nil {
+			return nil, 0, false, err
+		}
+
+		value = uint8AnyValues[s.scratch[0]]
+	case 0xcd:
+		size = 2
+		if err = d.reader.readStreamBytes("decode uint64", s.scratch[:2+extra], true); err != nil {
+			return nil, 0, false, err
+		}
+
+		var unsigned = uint64(binary.BigEndian.Uint16(s.scratch[:2]))
+		if unsigned <= 0xff {
+			value = uint8AnyValues[unsigned]
+		} else {
+			value = unsigned
+		}
+	case 0xce:
+		size = 4
+		if err = d.reader.readStreamBytes("decode uint64", s.scratch[:4+extra], true); err != nil {
+			return nil, 0, false, err
+		}
+
+		value = uint64(binary.BigEndian.Uint32(s.scratch[:4]))
+	case 0xcf:
+		size = 8
+		if err = d.reader.readStreamBytes("decode uint64", s.scratch[:8+extra], true); err != nil {
+			return nil, 0, false, err
+		}
+
+		value = binary.BigEndian.Uint64(s.scratch[:8])
+	case 0xd0:
+		size = 1
+		if err = d.reader.readStreamBytes("decode int64", s.scratch[:1+extra], true); err != nil {
+			return nil, 0, false, err
+		}
+
+		value = int64(int8(s.scratch[0]))
+	case 0xd1:
+		size = 2
+		if err = d.reader.readStreamBytes("decode int64", s.scratch[:2+extra], true); err != nil {
+			return nil, 0, false, err
+		}
+
+		value = int64(int16(binary.BigEndian.Uint16(s.scratch[:2])))
+	case 0xd2:
+		size = 4
+		if err = d.reader.readStreamBytes("decode int64", s.scratch[:4+extra], true); err != nil {
+			return nil, 0, false, err
+		}
+
+		value = int64(int32(binary.BigEndian.Uint32(s.scratch[:4])))
+	case 0xd3:
+		size = 8
+		if err = d.reader.readStreamBytes("decode int64", s.scratch[:8+extra], true); err != nil {
+			return nil, 0, false, err
+		}
+
+		value = int64(binary.BigEndian.Uint64(s.scratch[:8]))
 	case 0xca:
 		size = 4
-		operation = "decode float32"
+		if err = d.reader.readStreamBytes("decode float32", s.scratch[:4+extra], true); err != nil {
+			return nil, 0, false, err
+		}
+
+		value = math.Float32frombits(binary.BigEndian.Uint32(s.scratch[:4]))
 	case 0xcb:
 		size = 8
-		operation = "decode float64"
-	case 0xcc, 0xcd, 0xce, 0xcf:
-		size = 1 << (tag - 0xcc)
-		operation = "decode uint64"
-	case 0xd0, 0xd1, 0xd2, 0xd3:
-		size = 1 << (tag - 0xd0)
-		operation = "decode int64"
+		if err = d.reader.readStreamBytes("decode float64", s.scratch[:8+extra], true); err != nil {
+			return nil, 0, false, err
+		}
+
+		value = math.Float64frombits(binary.BigEndian.Uint64(s.scratch[:8]))
 	}
 
-	if err = d.reader.readStreamBytes(operation, s.scratch[:size+extra], true); err != nil {
-		return nil, 0, false, err
-	}
-
-	// A complete numeric body always matches its tag.
-	value, _, _ = decodeAnyTaggedLeafFast(tag, s.scratch[:size], 0)
 	if extra == 1 {
 		return value, s.scratch[size], true, nil
 	}
