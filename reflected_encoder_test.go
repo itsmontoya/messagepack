@@ -103,3 +103,52 @@ func TestReflectedEncoderDetachedDuringMapItem(t *testing.T) {
 		t.Fatalf("detached encoder returned buffer %p, %d bytes, error %v", active, len(dst), err)
 	}
 }
+
+func TestReflectedEncoderStagingCapsGrowthHint(t *testing.T) {
+	type record struct{ X bool }
+	var (
+		dst   = &coverageStringWriter{}
+		stage = bytes.NewBuffer(make([]byte, 0, stageMaxSize))
+		e     = reflectedEncoder{writer: *NewWriter(dst)}
+		value = reflect.ValueOf(record{X: true})
+		plan  = newReflectionPlan(value.Type())
+	)
+
+	// Exercise the staging limit independently of the shared plan cache.
+	plan.once.Do(plan.initialize)
+	plan.structGrowHint = 2 * stageMaxSize
+	e.writer.state.bufferWriter = stage
+	if err := e.encodeStructBuffer(stage, plan, value, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if stage.Cap() != stageMaxSize || dst.writes != 0 || !bytes.Equal(stage.Bytes(), []byte{0x81, 0xa1, 'X', 0xc3}) {
+		t.Fatalf("stage capacity = %d, writes = %d, staged = %x", stage.Cap(), dst.writes, stage.Bytes())
+	}
+}
+
+func TestReflectedEncoderFailureAfterMapReset(t *testing.T) {
+	var (
+		before, after bytes.Buffer
+		e             = reflectedEncoder{writer: *NewWriter(&before)}
+		calls         int
+	)
+
+	// Both keys use the same hook so iteration order cannot change the failure.
+	var hook = resetDuringEncodeHook{fn: func(w Writer) (err error) {
+		calls++
+		if calls == 1 {
+			w.Reset(&after)
+			return w.EncodeNil()
+		}
+
+		return io.ErrClosedPipe
+	}}
+	if err := e.encodeBufferMapStringAny(map[string]any{"a": hook, "b": hook}, 0); !errors.Is(err, io.ErrClosedPipe) || calls != 2 {
+		t.Fatalf("map returned %v after %d hooks", err, calls)
+	}
+
+	if before.Len() != 3 || after.Len() != 3 || after.Bytes()[0] != 0xc0 || before.Bytes()[2] == after.Bytes()[2] {
+		t.Fatalf("first output = %x, second output = %x", before.Bytes(), after.Bytes())
+	}
+}
