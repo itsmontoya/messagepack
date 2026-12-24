@@ -4267,3 +4267,108 @@ func requireDecoderStructVisitLimit(t *testing.T, wire []byte, budget uint64, de
 		})
 	}
 }
+
+func TestDecoderBinaryReadBoundaries(t *testing.T) {
+	var (
+		readFailure = errors.New("source unavailable")
+		retained    = []byte{9, 9, 9}
+		tests       = []struct {
+			name    string
+			source  decoderTestReader
+			want    []byte
+			wantErr error
+		}{
+			{
+				name:   "empty bin8 reuses storage",
+				source: decoderTestReader{data: []byte{0xc4, 0}},
+				want:   []byte{},
+			},
+			{
+				name:   "empty reads before tag and length",
+				source: decoderTestReader{data: []byte{0xc4, 2, 4, 5}, initialEmpty: 1, emptyBetween: 1},
+				want:   []byte{4, 5},
+			},
+			{
+				name:   "one read for bin8 body",
+				source: decoderTestReader{data: []byte{0xc4, 3, 4, 5, 6}},
+				want:   []byte{4, 5, 6},
+			},
+			{
+				name:    "truncated bin8 length after an empty read",
+				source:  decoderTestReader{data: []byte{0xc4}, emptyBetween: 1},
+				wantErr: io.ErrUnexpectedEOF,
+			},
+			{
+				name:    "truncated bin32 length",
+				source:  decoderTestReader{data: []byte{0xc6, 1}, maxRead: 1},
+				wantErr: io.ErrUnexpectedEOF,
+			},
+			{
+				name:    "source failure before tag",
+				source:  decoderTestReader{endErr: readFailure},
+				wantErr: readFailure,
+			},
+		}
+	)
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				d      = NewDecoder(&tc.source)
+				target = bytes.Clone(retained)
+				first  = &target[0]
+				err    error
+			)
+
+			if err = d.Decode(&target); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Decode = %v, want %v", err, tc.wantErr)
+			}
+
+			if tc.wantErr == nil {
+				if target == nil || !bytes.Equal(target, tc.want) || &target[:cap(target)][0] != first {
+					t.Fatalf("decoded %x, want %x in retained storage", target, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestDecoderLargeBinaryPayloadBoundaries(t *testing.T) {
+	var (
+		payload = bytes.Repeat([]byte{0xa5}, payloadBufferSize+1)
+		wire    bytes.Buffer
+		err     error
+	)
+
+	if err = NewWriter(&wire).EncodeBytes(payload); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("retained capacity", func(t *testing.T) {
+		var (
+			target    = make([]byte, 1, len(payload))
+			first     = &target[0]
+			source    = &decoderTestReader{data: wire.Bytes(), maxRead: 73}
+			decodeErr error
+		)
+
+		if decodeErr = NewDecoder(source).Decode(&target); decodeErr != nil {
+			t.Fatal(decodeErr)
+		}
+
+		if !bytes.Equal(target, payload) || &target[0] != first {
+			t.Fatalf("decoded %d bytes, want %d matching bytes in retained storage", len(target), len(payload))
+		}
+	})
+	t.Run("stream ended during growth", func(t *testing.T) {
+		var (
+			source = &decoderTestReader{data: wire.Bytes()[:wire.Len()-1], maxRead: 73}
+			d      = NewDecoder(source)
+			target []byte
+		)
+
+		if decodeErr := d.Decode(&target); !errors.Is(decodeErr, io.ErrUnexpectedEOF) || target != nil {
+			t.Fatalf("Decode = %v with %d returned bytes, want unexpected EOF and no returned slice", decodeErr, len(target))
+		}
+	})
+}
