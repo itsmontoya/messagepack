@@ -499,13 +499,13 @@ func BenchmarkHotPathStreamingIO(b *testing.B) {
 	tests := []testcase{
 		{
 			name: "StructDomain",
-			newEncode: func(dst io.Writer) func() (err error) {
+			newEncode: func(dst io.Writer) (run func() (err error)) {
 				encoder := NewEncoder(dst)
 				return func() (err error) {
 					return encoder.Encode(&structDomain)
 				}
 			},
-			newDecode: func(src io.Reader) func() (err error) {
+			newDecode: func(src io.Reader) (run func() (err error)) {
 				decoder := NewDecoder(src)
 				return func() (err error) {
 					return decoder.Decode(&hotPathStructDomainSink)
@@ -514,13 +514,13 @@ func BenchmarkHotPathStreamingIO(b *testing.B) {
 		},
 		{
 			name: "MapStringInt64",
-			newEncode: func(dst io.Writer) func() (err error) {
+			newEncode: func(dst io.Writer) (run func() (err error)) {
 				encoder := NewEncoder(dst)
 				return func() (err error) {
 					return encoder.Encode(&mapStringInt64)
 				}
 			},
-			newDecode: func(src io.Reader) func() (err error) {
+			newDecode: func(src io.Reader) (run func() (err error)) {
 				decoder := NewDecoder(src)
 				return func() (err error) {
 					return decoder.Decode(&hotPathMapStringInt64Sink)
@@ -529,13 +529,13 @@ func BenchmarkHotPathStreamingIO(b *testing.B) {
 		},
 		{
 			name: "MapStringAny",
-			newEncode: func(dst io.Writer) func() (err error) {
+			newEncode: func(dst io.Writer) (run func() (err error)) {
 				encoder := NewEncoder(dst)
 				return func() (err error) {
 					return encoder.Encode(&mapStringAny)
 				}
 			},
-			newDecode: func(src io.Reader) func() (err error) {
+			newDecode: func(src io.Reader) (run func() (err error)) {
 				decoder := NewDecoder(src)
 				return func() (err error) {
 					return decoder.Decode(&hotPathMapStringAnySink)
@@ -544,13 +544,13 @@ func BenchmarkHotPathStreamingIO(b *testing.B) {
 		},
 		{
 			name: "Str8_128B",
-			newEncode: func(dst io.Writer) func() (err error) {
+			newEncode: func(dst io.Writer) (run func() (err error)) {
 				writer := NewWriter(dst)
 				return func() (err error) {
 					return writer.EncodeString(str8_128)
 				}
 			},
-			newDecode: func(src io.Reader) func() (err error) {
+			newDecode: func(src io.Reader) (run func() (err error)) {
 				reader := NewReader(src)
 				return func() (err error) {
 					benchmarkStringSink, err = reader.DecodeString()
@@ -560,13 +560,13 @@ func BenchmarkHotPathStreamingIO(b *testing.B) {
 		},
 		{
 			name: "Bin16_4KiB",
-			newEncode: func(dst io.Writer) func() (err error) {
+			newEncode: func(dst io.Writer) (run func() (err error)) {
 				writer := NewWriter(dst)
 				return func() (err error) {
 					return writer.EncodeBytes(bin16_4KiB)
 				}
 			},
-			newDecode: func(src io.Reader) func() (err error) {
+			newDecode: func(src io.Reader) (run func() (err error)) {
 				reader := NewReader(src)
 				return func() (err error) {
 					benchmarkBytesSink, err = reader.DecodeBytes()

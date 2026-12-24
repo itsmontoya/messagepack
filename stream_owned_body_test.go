@@ -13,8 +13,7 @@ type streamOwnedBody struct {
 
 // Read preserves EOF and adds context to response-body read failures.
 func (b *streamOwnedBody) Read(dst []byte) (n int, err error) {
-	n, err = b.body.Read(dst)
-	if err != nil && err != io.EOF {
+	if n, err = b.body.Read(dst); err != nil && err != io.EOF {
 		return n, fmt.Errorf("read response body: %w", err)
 	}
 
