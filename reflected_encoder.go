@@ -26,7 +26,7 @@ func (e *reflectedEncoder) lookupPlan(typ reflect.Type) (plan *reflectionPlan) {
 	return plan
 }
 
-func (e *reflectedEncoder) encodeConcrete(value any) (handled bool, err error) {
+func (e *reflectedEncoder) encodeConcrete(value any, depth int) (handled bool, err error) {
 	switch v := value.(type) {
 	case nil:
 		return true, e.writer.EncodeNil()
@@ -63,113 +63,113 @@ func (e *reflectedEncoder) encodeConcrete(value any) (handled bool, err error) {
 	case []byte:
 		return true, e.writer.EncodeBytes(v)
 	case []string:
-		return true, e.encodeStringSlice(v, 0)
+		return true, e.encodeStringSlice(v, depth)
 	case *[]string:
-		if v == nil {
-			return true, e.writer.EncodeNil()
+		if v == nil || depth+1 == maximumReflectionDepth {
+			return true, e.encodeContainerBoundary(v == nil)
 		}
 
-		return true, e.encodeStringSlice(*v, 1)
+		return true, e.encodeStringSlice(*v, depth+1)
 	case []int:
-		return true, e.encodeIntSlice(v, 0)
+		return true, e.encodeIntSlice(v, depth)
 	case *[]int:
-		if v == nil {
-			return true, e.writer.EncodeNil()
+		if v == nil || depth+1 == maximumReflectionDepth {
+			return true, e.encodeContainerBoundary(v == nil)
 		}
 
-		return true, e.encodeIntSlice(*v, 1)
+		return true, e.encodeIntSlice(*v, depth+1)
 	case []int64:
-		return true, e.encodeInt64Slice(v, 0)
+		return true, e.encodeInt64Slice(v, depth)
 	case *[]int64:
-		if v == nil {
-			return true, e.writer.EncodeNil()
+		if v == nil || depth+1 == maximumReflectionDepth {
+			return true, e.encodeContainerBoundary(v == nil)
 		}
 
-		return true, e.encodeInt64Slice(*v, 1)
+		return true, e.encodeInt64Slice(*v, depth+1)
 	case []uint64:
-		return true, e.encodeUint64Slice(v, 0)
+		return true, e.encodeUint64Slice(v, depth)
 	case *[]uint64:
-		if v == nil {
-			return true, e.writer.EncodeNil()
+		if v == nil || depth+1 == maximumReflectionDepth {
+			return true, e.encodeContainerBoundary(v == nil)
 		}
 
-		return true, e.encodeUint64Slice(*v, 1)
+		return true, e.encodeUint64Slice(*v, depth+1)
 	case []float64:
-		return true, e.encodeFloat64Slice(v, 0)
+		return true, e.encodeFloat64Slice(v, depth)
 	case *[]float64:
-		if v == nil {
-			return true, e.writer.EncodeNil()
+		if v == nil || depth+1 == maximumReflectionDepth {
+			return true, e.encodeContainerBoundary(v == nil)
 		}
 
-		return true, e.encodeFloat64Slice(*v, 1)
+		return true, e.encodeFloat64Slice(*v, depth+1)
 	case []bool:
-		return true, e.encodeBoolSlice(v, 0)
+		return true, e.encodeBoolSlice(v, depth)
 	case *[]bool:
-		if v == nil {
-			return true, e.writer.EncodeNil()
+		if v == nil || depth+1 == maximumReflectionDepth {
+			return true, e.encodeContainerBoundary(v == nil)
 		}
 
-		return true, e.encodeBoolSlice(*v, 1)
+		return true, e.encodeBoolSlice(*v, depth+1)
 	case []any:
-		return true, e.encodeAnySlice(v, 0)
+		return true, e.encodeAnySlice(v, depth)
 	case map[string]string:
-		return true, e.encodeMapStringString(v, 0)
+		return true, e.encodeMapStringString(v, depth)
 	case *map[string]string:
-		if v == nil {
-			return true, e.writer.EncodeNil()
+		if v == nil || depth+1 == maximumReflectionDepth {
+			return true, e.encodeContainerBoundary(v == nil)
 		}
 
-		return true, e.encodeMapStringString(*v, 1)
+		return true, e.encodeMapStringString(*v, depth+1)
 	case map[string]int:
-		return true, e.encodeMapStringInt(v, 0)
+		return true, e.encodeMapStringInt(v, depth)
 	case *map[string]int:
-		if v == nil {
-			return true, e.writer.EncodeNil()
+		if v == nil || depth+1 == maximumReflectionDepth {
+			return true, e.encodeContainerBoundary(v == nil)
 		}
 
-		return true, e.encodeMapStringInt(*v, 1)
+		return true, e.encodeMapStringInt(*v, depth+1)
 	case map[string]int64:
-		return true, e.encodeMapStringInt64(v, 0)
+		return true, e.encodeMapStringInt64(v, depth)
 	case *map[string]int64:
-		if v == nil {
-			return true, e.writer.EncodeNil()
+		if v == nil || depth+1 == maximumReflectionDepth {
+			return true, e.encodeContainerBoundary(v == nil)
 		}
 
-		return true, e.encodeMapStringInt64(*v, 1)
+		return true, e.encodeMapStringInt64(*v, depth+1)
 	case map[string]uint64:
-		return true, e.encodeMapStringUint64(v, 0)
+		return true, e.encodeMapStringUint64(v, depth)
 	case *map[string]uint64:
-		if v == nil {
-			return true, e.writer.EncodeNil()
+		if v == nil || depth+1 == maximumReflectionDepth {
+			return true, e.encodeContainerBoundary(v == nil)
 		}
 
-		return true, e.encodeMapStringUint64(*v, 1)
+		return true, e.encodeMapStringUint64(*v, depth+1)
 	case map[string]float64:
-		return true, e.encodeMapStringFloat64(v, 0)
+		return true, e.encodeMapStringFloat64(v, depth)
 	case *map[string]float64:
-		if v == nil {
-			return true, e.writer.EncodeNil()
+		if v == nil || depth+1 == maximumReflectionDepth {
+			return true, e.encodeContainerBoundary(v == nil)
 		}
 
-		return true, e.encodeMapStringFloat64(*v, 1)
+		return true, e.encodeMapStringFloat64(*v, depth+1)
 	case map[string]bool:
-		return true, e.encodeMapStringBool(v, 0)
+		return true, e.encodeMapStringBool(v, depth)
 	case *map[string]bool:
-		if v == nil {
-			return true, e.writer.EncodeNil()
+		if v == nil || depth+1 == maximumReflectionDepth {
+			return true, e.encodeContainerBoundary(v == nil)
 		}
 
-		return true, e.encodeMapStringBool(*v, 1)
+		return true, e.encodeMapStringBool(*v, depth+1)
 	case map[string]any:
-		return true, e.encodeMapStringAny(v, 0)
+		return true, e.encodeMapStringAny(v, depth)
 	case *map[string]any:
-		if v == nil {
-			return true, e.writer.EncodeNil()
+		if v == nil || depth+1 == maximumReflectionDepth {
+			return true, e.encodeContainerBoundary(v == nil)
 		}
 
-		return true, e.encodeMapStringAny(*v, 1)
+		return true, e.encodeMapStringAny(*v, depth+1)
 	case map[any]any:
-		return true, e.encodeMapAnyAny(v, 0)
+		return true, e.encodeMapAnyAny(v, depth)
 	default:
 		return false, nil
 	}
@@ -184,223 +184,54 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		return e.writer.EncodeNil()
 	}
 
-	if depth+1 == maximumReflectionDepth {
-		if hook, ok := value.(Encodee); ok {
-			if err = e.writer.flushStaged("encode value"); err != nil {
-				return err
-			}
-
-			return hook.EncodeMessagePack(e.writer)
+	depth++
+	if depth < maximumReflectionDepth {
+		// Common interface leaves avoid a second dispatch for each map entry.
+		switch v := value.(type) {
+		case string:
+			return e.writer.EncodeString(v)
+		case int64:
+			return e.writer.EncodeInt64(v)
+		case uint64:
+			return e.writer.EncodeUint64(v)
+		case int:
+			return e.writer.EncodeInt64(int64(v))
+		case float64:
+			return e.writer.EncodeFloat64(v)
+		case bool:
+			return e.writer.EncodeBool(v)
+		case []byte:
+			return e.writer.EncodeBytes(v)
 		}
 
+		var handled bool
+		if handled, err = e.encodeConcrete(value, depth); handled {
+			return err
+		}
+	}
+
+	if hook, ok := value.(Encodee); ok {
+		if err = e.writer.flushStaged("encode value"); err != nil {
+			return err
+		}
+
+		return hook.EncodeMessagePack(e.writer)
+	}
+
+	if depth == maximumReflectionDepth {
 		return e.fail(ErrLimitExceeded)
 	}
 
-	depth++
-	switch v := value.(type) {
-	case string:
-		return e.writer.EncodeString(v)
-	case int64:
-		return e.writer.EncodeInt64(v)
-	case uint64:
-		return e.writer.EncodeUint64(v)
-	case int:
-		return e.writer.EncodeInt64(int64(v))
-	case float64:
-		return e.writer.EncodeFloat64(v)
-	case bool:
-		return e.writer.EncodeBool(v)
-	case []byte:
-		return e.writer.EncodeBytes(v)
-	case float32:
-		return e.writer.EncodeFloat32(v)
-	case int32:
-		return e.writer.EncodeInt64(int64(v))
-	case int16:
-		return e.writer.EncodeInt64(int64(v))
-	case int8:
-		return e.writer.EncodeInt64(int64(v))
-	case uint:
-		return e.writer.EncodeUint64(uint64(v))
-	case uint32:
-		return e.writer.EncodeUint64(uint64(v))
-	case uint16:
-		return e.writer.EncodeUint64(uint64(v))
-	case uint8:
-		return e.writer.EncodeUint64(uint64(v))
-	case uintptr:
-		return e.writer.EncodeUint64(uint64(v))
-	case []string:
-		return e.encodeStringSlice(v, depth)
-	case *[]string:
-		if v == nil {
-			return e.writer.EncodeNil()
-		}
+	return e.encode(reflect.ValueOf(value), depth)
+}
 
-		if depth+1 == maximumReflectionDepth {
-			return e.fail(ErrLimitExceeded)
-		}
-
-		return e.encodeStringSlice(*v, depth+1)
-	case []int:
-		return e.encodeIntSlice(v, depth)
-	case *[]int:
-		if v == nil {
-			return e.writer.EncodeNil()
-		}
-
-		if depth+1 == maximumReflectionDepth {
-			return e.fail(ErrLimitExceeded)
-		}
-
-		return e.encodeIntSlice(*v, depth+1)
-	case []int64:
-		return e.encodeInt64Slice(v, depth)
-	case *[]int64:
-		if v == nil {
-			return e.writer.EncodeNil()
-		}
-
-		if depth+1 == maximumReflectionDepth {
-			return e.fail(ErrLimitExceeded)
-		}
-
-		return e.encodeInt64Slice(*v, depth+1)
-	case []uint64:
-		return e.encodeUint64Slice(v, depth)
-	case *[]uint64:
-		if v == nil {
-			return e.writer.EncodeNil()
-		}
-
-		if depth+1 == maximumReflectionDepth {
-			return e.fail(ErrLimitExceeded)
-		}
-
-		return e.encodeUint64Slice(*v, depth+1)
-	case []float64:
-		return e.encodeFloat64Slice(v, depth)
-	case *[]float64:
-		if v == nil {
-			return e.writer.EncodeNil()
-		}
-
-		if depth+1 == maximumReflectionDepth {
-			return e.fail(ErrLimitExceeded)
-		}
-
-		return e.encodeFloat64Slice(*v, depth+1)
-	case []bool:
-		return e.encodeBoolSlice(v, depth)
-	case *[]bool:
-		if v == nil {
-			return e.writer.EncodeNil()
-		}
-
-		if depth+1 == maximumReflectionDepth {
-			return e.fail(ErrLimitExceeded)
-		}
-
-		return e.encodeBoolSlice(*v, depth+1)
-	case []any:
-		return e.encodeAnySlice(v, depth)
-	case map[string]string:
-		return e.encodeMapStringString(v, depth)
-	case *map[string]string:
-		if v == nil {
-			return e.writer.EncodeNil()
-		}
-
-		if depth+1 == maximumReflectionDepth {
-			return e.fail(ErrLimitExceeded)
-		}
-
-		return e.encodeMapStringString(*v, depth+1)
-	case map[string]int:
-		return e.encodeMapStringInt(v, depth)
-	case *map[string]int:
-		if v == nil {
-			return e.writer.EncodeNil()
-		}
-
-		if depth+1 == maximumReflectionDepth {
-			return e.fail(ErrLimitExceeded)
-		}
-
-		return e.encodeMapStringInt(*v, depth+1)
-	case map[string]int64:
-		return e.encodeMapStringInt64(v, depth)
-	case *map[string]int64:
-		if v == nil {
-			return e.writer.EncodeNil()
-		}
-
-		if depth+1 == maximumReflectionDepth {
-			return e.fail(ErrLimitExceeded)
-		}
-
-		return e.encodeMapStringInt64(*v, depth+1)
-	case map[string]uint64:
-		return e.encodeMapStringUint64(v, depth)
-	case *map[string]uint64:
-		if v == nil {
-			return e.writer.EncodeNil()
-		}
-
-		if depth+1 == maximumReflectionDepth {
-			return e.fail(ErrLimitExceeded)
-		}
-
-		return e.encodeMapStringUint64(*v, depth+1)
-	case map[string]float64:
-		return e.encodeMapStringFloat64(v, depth)
-	case *map[string]float64:
-		if v == nil {
-			return e.writer.EncodeNil()
-		}
-
-		if depth+1 == maximumReflectionDepth {
-			return e.fail(ErrLimitExceeded)
-		}
-
-		return e.encodeMapStringFloat64(*v, depth+1)
-	case map[string]bool:
-		return e.encodeMapStringBool(v, depth)
-	case *map[string]bool:
-		if v == nil {
-			return e.writer.EncodeNil()
-		}
-
-		if depth+1 == maximumReflectionDepth {
-			return e.fail(ErrLimitExceeded)
-		}
-
-		return e.encodeMapStringBool(*v, depth+1)
-	case map[string]any:
-		return e.encodeMapStringAny(v, depth)
-	case *map[string]any:
-		if v == nil {
-			return e.writer.EncodeNil()
-		}
-
-		if depth+1 == maximumReflectionDepth {
-			return e.fail(ErrLimitExceeded)
-		}
-
-		return e.encodeMapStringAny(*v, depth+1)
-	case map[any]any:
-		return e.encodeMapAnyAny(v, depth)
-	default:
-		if hook, ok := value.(Encodee); ok {
-			if err = e.writer.flushStaged("encode value"); err != nil {
-				return err
-			}
-
-			return hook.EncodeMessagePack(e.writer)
-		}
-
-		return e.encode(reflect.ValueOf(value), depth)
+// A nil container pointer fits at the depth limit because it has no child.
+func (e *reflectedEncoder) encodeContainerBoundary(isNil bool) (err error) {
+	if isNil {
+		return e.writer.EncodeNil()
 	}
+
+	return e.fail(ErrLimitExceeded)
 }
 
 func (e *reflectedEncoder) encode(value reflect.Value, depth int) (err error) {

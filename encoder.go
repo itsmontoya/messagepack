@@ -55,18 +55,12 @@ func (e *Encoder) Encode(value any) (err error) {
 		s.bufferWriter = stage
 	}
 
-	var (
-		encodee Encodee
-		ok      bool
-	)
-
-	if encodee, ok = value.(Encodee); ok {
-		err = encodee.EncodeMessagePack(e.reflected.writer)
+	if hook, ok := value.(Encodee); ok {
+		err = hook.EncodeMessagePack(e.reflected.writer)
 	} else {
 		var handled bool
-		if handled, err = e.reflected.encodeConcrete(value); !handled {
+		if handled, err = e.reflected.encodeConcrete(value, 0); !handled {
 			var reflected = reflect.ValueOf(value)
-
 			if reflected.IsValid() && !supportsReflection(reflected.Kind()) {
 				if stage != nil && s.bufferWriter == stage {
 					s.bufferWriter = nil
@@ -80,6 +74,7 @@ func (e *Encoder) Encode(value any) (err error) {
 		}
 	}
 
+	// A hook may have reset the writer and detached our stage.
 	if stage != nil && s.bufferWriter == stage {
 		s.bufferWriter = nil
 		if stage.Len() > 0 {
@@ -89,23 +84,11 @@ func (e *Encoder) Encode(value any) (err error) {
 			)
 
 			if len(data) <= payloadBufferSize {
-				var (
-					n    int
-					wErr error
-				)
-
-				n, wErr = s.writer.Write(data)
-				if wErr != nil || n != len(data) {
-					if savedErr == nil {
-						if wErr == nil {
-							wErr = io.ErrShortWrite
-						}
-
-						_ = e.reflected.writer.destinationError("encode value", wErr)
-					}
+				if n, writeErr := s.writer.Write(data); (writeErr != nil || n != len(data)) && savedErr == nil {
+					e.recordWriteFailure(writeErr)
 				}
-			} else if flushErr := e.reflected.writer.writeStagedBytes("encode value", data); flushErr != nil && savedErr != nil {
-				s.err = savedErr
+			} else {
+				e.flushLargeStage(data, savedErr)
 			}
 
 			stage.Reset()
@@ -122,6 +105,22 @@ func (e *Encoder) Encode(value any) (err error) {
 	}
 
 	return nil
+}
+
+func (e *Encoder) recordWriteFailure(err error) {
+	if err == nil {
+		err = io.ErrShortWrite
+	}
+
+	_ = e.reflected.writer.destinationError("encode value", err)
+}
+
+// Flush partial output even on failure, preserving the first writer error.
+func (e *Encoder) flushLargeStage(data []byte, savedErr error) {
+	var s = e.reflected.writer.state
+	if err := e.reflected.writer.writeStagedBytes("encode value", data); err != nil && savedErr != nil {
+		s.err = savedErr
+	}
 }
 
 // Close releases the output and internal scratch without flushing or closing the output.
