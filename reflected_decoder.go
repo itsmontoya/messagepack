@@ -4432,80 +4432,11 @@ func (d *reflectedDecoder) decodeStruct(value reflect.Value, fields []reflection
 			}
 
 			d.remainingVisits--
-			switch field.decodeKind {
-			case planKindUint64:
-				var decoded uint64
-				if decoded, err = d.reader.DecodeUint64(); err != nil {
-					return err
-				}
-
-				value.Field(field.index).SetUint(decoded)
-				continue
-			case planKindInt64:
-				var decoded int64
-				if decoded, err = d.reader.DecodeInt64(); err != nil {
-					return err
-				}
-
-				value.Field(field.index).SetInt(decoded)
-				continue
-			case planKindString:
-				var decoded string
-				if decoded, err = d.reader.DecodeString(); err != nil {
-					return err
-				}
-
-				value.Field(field.index).SetString(decoded)
-				continue
-			case planKindBool:
-				var decoded bool
-				if decoded, err = d.reader.DecodeBool(); err != nil {
-					return err
-				}
-
-				value.Field(field.index).SetBool(decoded)
-				continue
-			case planKindFloat64:
-				var decoded float64
-				if decoded, err = d.reader.DecodeFloat64(); err != nil {
-					return err
-				}
-
-				value.Field(field.index).SetFloat(decoded)
-				continue
-			case planKindUint:
-				var decoded uint64
-				if decoded, err = d.reader.DecodeUint64(); err != nil {
-					return err
-				}
-
-				var target = value.Field(field.index)
-				if target.OverflowUint(decoded) {
-					return d.reader.fail(ErrOverflow)
-				}
-
-				target.SetUint(decoded)
-				continue
-			case planKindInt:
-				var decoded int64
-				if decoded, err = d.reader.DecodeInt64(); err != nil {
-					return err
-				}
-
-				var target = value.Field(field.index)
-				if target.OverflowInt(decoded) {
-					return d.reader.fail(ErrOverflow)
-				}
-
-				target.SetInt(decoded)
-				continue
-			case planKindFloat32:
-				if err = d.decodeFloat32Value(value.Field(field.index)); err != nil {
-					return err
-				}
-
-				continue
+			if err = d.decodeScalarFieldSlow(value.Field(field.index), field.decodeKind); err != nil {
+				return err
 			}
+
+			continue
 		}
 
 		var childPlan = field.plan
