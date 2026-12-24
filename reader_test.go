@@ -4929,7 +4929,8 @@ func TestReaderCoalescedIntegerTruncation(t *testing.T) {
 		{name: "int16", tag: 0xd1, bodySize: 2},
 		{name: "int32", tag: 0xd2, bodySize: 4},
 		{name: "int64", tag: 0xd3, bodySize: 8},
-		{name: "unsigned tag in signed decoder", tag: 0xce, bodySize: 4},
+		{name: "uint8 in signed decoder", tag: 0xcc, bodySize: 1},
+		{name: "uint32 in signed decoder", tag: 0xce, bodySize: 4},
 	}
 
 	for _, tc := range tests {
@@ -5245,5 +5246,65 @@ func TestReaderRefillStringHeader(t *testing.T) {
 	buf[255] = 0xdb
 	if length, pos, end, err := r.readStringHeaderFromReaderBuf(src, &buf, 255, 256, 1); err != nil || length != 1 || end-pos != 1 || buf[pos] != 'x' {
 		t.Fatalf("length = %d, position = %d/%d, error = %v", length, pos, end, err)
+	}
+}
+
+func TestReaderScalarFallbackAfterSourceMismatch(t *testing.T) {
+	var (
+		src = &decoderTestReader{data: []byte{0, 42, 0xc3}, maxRead: 1}
+		r   = NewReader(src)
+	)
+
+	r.state.kind = readerKindBytesReader
+	if err := r.readScalarBody("decode uint16", 3); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := binary.BigEndian.Uint16(r.state.scratch[1:3]); got != 42 || src.position != 2 {
+		t.Fatalf("decoded %d, consumed %d", got, src.position)
+	}
+}
+
+func TestReaderCompletedBodyAndNextTag(t *testing.T) {
+	var tests = []struct {
+		name    string
+		endErr  error
+		wantEOF bool
+	}{
+		{name: "complete"},
+		{name: "EOF with final tag", endErr: io.EOF, wantEOF: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				src  = &decoderTestReader{}
+				r    = NewReader(src)
+				data = []byte{42, 0xc3}
+			)
+
+			if tag, err := r.readStreamBytesWithNextTagSlow("decode uint64", data, 1, len(data), tc.endErr); err != nil || tag != 0xc3 {
+				t.Fatalf("trailing tag = %#x, %v", tag, err)
+			}
+
+			if r.state.eof != tc.wantEOF || src.reads != 0 {
+				t.Fatalf("EOF = %t, extra reads = %d", r.state.eof, src.reads)
+			}
+		})
+	}
+}
+
+func TestReaderNullableBytesEOFWithLength(t *testing.T) {
+	var (
+		src = &decoderTestReader{data: []byte{0xc4, 1}, endErr: io.EOF}
+		r   = NewReader(src)
+	)
+
+	if data, isNil, err := r.readNullableBytes(nil); !errors.Is(err, io.ErrUnexpectedEOF) || isNil || data != nil {
+		t.Fatalf("binary = %x, nil = %t, error = %v", data, isNil, err)
+	}
+
+	if src.reads != 2 {
+		t.Fatalf("made %d reads, want only tag and length", src.reads)
 	}
 }
