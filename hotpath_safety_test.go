@@ -1511,6 +1511,17 @@ func testMapTerminalFailure(t *testing.T) {
 }
 
 func TestBatchConcreteMapDecodeParity(t *testing.T) {
+	t.Run("map[string]int wire and tag parity", testIntMapWire)
+	t.Run("map[string]uint64 wire and tag parity", testUint64MapWire)
+	t.Run("map[string]float64 wire and tag parity", testFloat64MapWire)
+	t.Run("map[string]bool wire and tag parity", testBoolMapWire)
+	t.Run("map[string]int64 wire and tag parity", testInt64MapWire)
+	t.Run("map[string]string wire and tag parity", testStringMapWire)
+	t.Run("nil empty and clear(*dst) reuse", testDecodedMapReuse)
+	t.Run("truncated map32 OOM guard", testTruncatedMap32)
+}
+
+func testIntMapWire(t *testing.T) {
 	var (
 		longKey  = strings.Repeat("k", 300)
 		str8Key  = strings.Repeat("a", 40)
@@ -1518,187 +1529,1065 @@ func TestBatchConcreteMapDecodeParity(t *testing.T) {
 		trailer  = appendSafetyString(nil, "after")
 	)
 
-	t.Run("map[string]int wire and tag parity", func(t *testing.T) {
-		var (
-			wire   = appendSafetyMapHeader(nil, 15)
-			buf64  [8]byte
-			buf32  [4]byte
-			buf16  [2]byte
-			u32val uint32 = 0x7fffffff
-			u64val uint64 = 0x000000007fffffff
-			i32val int32  = math.MinInt32
-			i64val int64  = -100000
-		)
+	var (
+		wire   = appendSafetyMapHeader(nil, 15)
+		buf64  [8]byte
+		buf32  [4]byte
+		buf16  [2]byte
+		u32val uint32 = 0x7fffffff
+		u64val uint64 = 0x000000007fffffff
+		i32val int32  = math.MinInt32
+		i64val int64  = -100000
+	)
 
-		wire = appendSafetyString(wire, "")
-		wire = append(wire, 0x00)
-		wire = appendSafetyString(wire, "posfix")
-		wire = append(wire, 0x7f)
-		wire = appendSafetyString(wire, "negfix-min")
-		wire = append(wire, 0xe0)
-		wire = appendSafetyString(wire, "negfix-one")
-		wire = append(wire, 0xff)
-		wire = appendSafetyString(wire, "u8")
-		wire = append(wire, 0xcc, 0xff)
-		binary.BigEndian.PutUint16(buf16[:], 0x1234)
-		wire = appendSafetyString(wire, "u16")
-		wire = append(wire, 0xcd)
-		wire = append(wire, buf16[:]...)
-		binary.BigEndian.PutUint32(buf32[:], u32val)
-		wire = appendSafetyString(wire, "u32")
-		wire = append(wire, 0xce)
-		wire = append(wire, buf32[:]...)
-		binary.BigEndian.PutUint64(buf64[:], u64val)
-		wire = appendSafetyString(wire, "u64")
-		wire = append(wire, 0xcf)
-		wire = append(wire, buf64[:]...)
-		wire = appendSafetyString(wire, "i8")
-		wire = append(wire, 0xd0, 0x80)
-		binary.BigEndian.PutUint16(buf16[:], 0x8000)
-		wire = appendSafetyString(wire, "i16")
-		wire = append(wire, 0xd1)
-		wire = append(wire, buf16[:]...)
-		binary.BigEndian.PutUint32(buf32[:], uint32(i32val))
-		wire = appendSafetyString(wire, "i32")
-		wire = append(wire, 0xd2)
-		wire = append(wire, buf32[:]...)
-		binary.BigEndian.PutUint64(buf64[:], uint64(i64val))
-		wire = appendSafetyString(wire, "i64")
-		wire = append(wire, 0xd3)
-		wire = append(wire, buf64[:]...)
-		wire = appendSafetyString(wire, str8Key)
-		wire = append(wire, 0x2a)
-		wire = appendSafetyString(wire, str16Key)
-		wire = append(wire, 0xfb)
-		wire = append(wire, 0xdb, 0x00, 0x00, 0x01, 0x2c)
-		wire = append(wire, longKey...)
-		wire = append(wire, 0x07)
+	wire = appendSafetyString(wire, "")
+	wire = append(wire, 0x00)
+	wire = appendSafetyString(wire, "posfix")
+	wire = append(wire, 0x7f)
+	wire = appendSafetyString(wire, "negfix-min")
+	wire = append(wire, 0xe0)
+	wire = appendSafetyString(wire, "negfix-one")
+	wire = append(wire, 0xff)
+	wire = appendSafetyString(wire, "u8")
+	wire = append(wire, 0xcc, 0xff)
+	binary.BigEndian.PutUint16(buf16[:], 0x1234)
+	wire = appendSafetyString(wire, "u16")
+	wire = append(wire, 0xcd)
+	wire = append(wire, buf16[:]...)
+	binary.BigEndian.PutUint32(buf32[:], u32val)
+	wire = appendSafetyString(wire, "u32")
+	wire = append(wire, 0xce)
+	wire = append(wire, buf32[:]...)
+	binary.BigEndian.PutUint64(buf64[:], u64val)
+	wire = appendSafetyString(wire, "u64")
+	wire = append(wire, 0xcf)
+	wire = append(wire, buf64[:]...)
+	wire = appendSafetyString(wire, "i8")
+	wire = append(wire, 0xd0, 0x80)
+	binary.BigEndian.PutUint16(buf16[:], 0x8000)
+	wire = appendSafetyString(wire, "i16")
+	wire = append(wire, 0xd1)
+	wire = append(wire, buf16[:]...)
+	binary.BigEndian.PutUint32(buf32[:], uint32(i32val))
+	wire = appendSafetyString(wire, "i32")
+	wire = append(wire, 0xd2)
+	wire = append(wire, buf32[:]...)
+	binary.BigEndian.PutUint64(buf64[:], uint64(i64val))
+	wire = appendSafetyString(wire, "i64")
+	wire = append(wire, 0xd3)
+	wire = append(wire, buf64[:]...)
+	wire = appendSafetyString(wire, str8Key)
+	wire = append(wire, 0x2a)
+	wire = appendSafetyString(wire, str16Key)
+	wire = append(wire, 0xfb)
+	wire = append(wire, 0xdb, 0x00, 0x00, 0x01, 0x2c)
+	wire = append(wire, longKey...)
+	wire = append(wire, 0x07)
 
-		var (
-			withTrailer = append(append([]byte(nil), wire...), trailer...)
-			streamSrc   = &decoderTestReader{data: withTrailer, maxRead: 2}
-			brSrc       = bytes.NewReader(withTrailer)
-			bbSrc       = bytes.NewBuffer(append([]byte(nil), withTrailer...))
-			streamDec   = NewDecoder(streamSrc)
-			brDec       = NewDecoder(brSrc)
-			bbDec       = NewDecoder(bbSrc)
-			streamOut   map[string]int
-			brOut       map[string]int
-			bbOut       map[string]int
-			streamAfter string
-			brAfter     string
-			bbAfter     string
-			err         error
-		)
+	var (
+		withTrailer = append(append([]byte(nil), wire...), trailer...)
+		streamSrc   = &decoderTestReader{data: withTrailer, maxRead: 2}
+		brSrc       = bytes.NewReader(withTrailer)
+		bbSrc       = bytes.NewBuffer(append([]byte(nil), withTrailer...))
+		streamDec   = NewDecoder(streamSrc)
+		brDec       = NewDecoder(brSrc)
+		bbDec       = NewDecoder(bbSrc)
+		streamOut   map[string]int
+		brOut       map[string]int
+		bbOut       map[string]int
+		streamAfter string
+		brAfter     string
+		bbAfter     string
+		err         error
+	)
 
-		if err = streamDec.Decode(&streamOut); err != nil {
-			t.Fatalf("stream Decode = %v", err)
-		}
+	if err = streamDec.Decode(&streamOut); err != nil {
+		t.Fatalf("stream Decode = %v", err)
+	}
 
-		if err = brDec.Decode(&brOut); err != nil {
-			t.Fatalf("bytes.Reader Decode = %v", err)
-		}
+	if err = brDec.Decode(&brOut); err != nil {
+		t.Fatalf("bytes.Reader Decode = %v", err)
+	}
 
-		if err = bbDec.Decode(&bbOut); err != nil {
-			t.Fatalf("bytes.Buffer Decode = %v", err)
-		}
+	if err = bbDec.Decode(&bbOut); err != nil {
+		t.Fatalf("bytes.Buffer Decode = %v", err)
+	}
 
-		if !reflect.DeepEqual(brOut, streamOut) || !reflect.DeepEqual(bbOut, streamOut) {
-			t.Fatalf("map[string]int mismatch: br=%v bb=%v stream=%v", brOut, bbOut, streamOut)
-		}
+	if !reflect.DeepEqual(brOut, streamOut) || !reflect.DeepEqual(bbOut, streamOut) {
+		t.Fatalf("map[string]int mismatch: br=%v bb=%v stream=%v", brOut, bbOut, streamOut)
+	}
 
-		if err = streamDec.Decode(&streamAfter); err != nil || streamAfter != "after" {
-			t.Fatalf("stream trailing = (%q, %v)", streamAfter, err)
-		}
+	if err = streamDec.Decode(&streamAfter); err != nil || streamAfter != "after" {
+		t.Fatalf("stream trailing = (%q, %v)", streamAfter, err)
+	}
 
-		if err = brDec.Decode(&brAfter); err != nil || brAfter != "after" {
-			t.Fatalf("bytes.Reader trailing = (%q, %v)", brAfter, err)
-		}
+	if err = brDec.Decode(&brAfter); err != nil || brAfter != "after" {
+		t.Fatalf("bytes.Reader trailing = (%q, %v)", brAfter, err)
+	}
 
-		if err = bbDec.Decode(&bbAfter); err != nil || bbAfter != "after" {
-			t.Fatalf("bytes.Buffer trailing = (%q, %v)", bbAfter, err)
-		}
+	if err = bbDec.Decode(&bbAfter); err != nil || bbAfter != "after" {
+		t.Fatalf("bytes.Buffer trailing = (%q, %v)", bbAfter, err)
+	}
 
-		var multi = make(map[string]int, 48)
-		for index := 0; index < 48; index++ {
-			multi[fmt.Sprintf("entry-%02d", index)] = index*300 - 5000
-		}
+	var multi = make(map[string]int, 48)
+	for index := 0; index < 48; index++ {
+		multi[fmt.Sprintf("entry-%02d", index)] = index*300 - 5000
+	}
 
-		var multiBuf bytes.Buffer
-		if err = NewEncoder(&multiBuf).Encode(multi); err != nil {
-			t.Fatal(err)
-		}
+	var multiBuf bytes.Buffer
+	if err = NewEncoder(&multiBuf).Encode(multi); err != nil {
+		t.Fatal(err)
+	}
 
-		var (
-			multiWire = multiBuf.Bytes()
-			multiBR   map[string]int
-			multiBB   map[string]int
-		)
+	var (
+		multiWire = multiBuf.Bytes()
+		multiBR   map[string]int
+		multiBB   map[string]int
+	)
 
-		if err = NewDecoder(bytes.NewReader(multiWire)).Decode(&multiBR); err != nil || !reflect.DeepEqual(multiBR, multi) {
-			t.Fatalf("multi-refill bytes.Reader = (%d, %v)", len(multiBR), err)
-		}
+	if err = NewDecoder(bytes.NewReader(multiWire)).Decode(&multiBR); err != nil || !reflect.DeepEqual(multiBR, multi) {
+		t.Fatalf("multi-refill bytes.Reader = (%d, %v)", len(multiBR), err)
+	}
 
-		if err = NewDecoder(bytes.NewBuffer(append([]byte(nil), multiWire...))).Decode(&multiBB); err != nil || !reflect.DeepEqual(multiBB, multi) {
-			t.Fatalf("multi-refill bytes.Buffer = (%d, %v)", len(multiBB), err)
-		}
+	if err = NewDecoder(bytes.NewBuffer(append([]byte(nil), multiWire...))).Decode(&multiBB); err != nil || !reflect.DeepEqual(multiBB, multi) {
+		t.Fatalf("multi-refill bytes.Buffer = (%d, %v)", len(multiBB), err)
+	}
 
-		var errorCases = []struct {
-			name string
-			wire []byte
-		}{
-			{name: "uint64 overflow MaxInt64+1", wire: []byte{0x81, 0xa1, 'k', 0xcf, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x01}},
-			{name: "uint64 overflow MaxUint64", wire: []byte{0x81, 0xa1, 'k', 0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01}},
-			{name: "uint32 0x80000000 platform int", wire: []byte{0x81, 0xa1, 'k', 0xce, 0x80, 0, 0, 0, 0x01}},
-			{name: "int64 MaxInt64 platform int", wire: []byte{0x81, 0xa1, 'k', 0xd3, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01}},
-			{name: "int64 MinInt64 platform int", wire: []byte{0x81, 0xa1, 'k', 0xd3, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x01}},
-			{name: "0xc1 header", wire: []byte{0xc1, 0x01}},
-			{name: "0xc1 key", wire: []byte{0x81, 0xc1, 0x01}},
-			{name: "0xc1 value", wire: []byte{0x81, 0xa1, 'k', 0xc1, 0x01}},
-			{name: "int key", wire: []byte{0x81, 0x01, 0x02}},
-			{name: "nil key", wire: []byte{0x81, 0xc0, 0x02}},
-			{name: "ext key", wire: []byte{0x81, 0xd4, 0x01, 0x02}},
-			{name: "nil value", wire: []byte{0x81, 0xa1, 'k', 0xc0, 0x01}},
-			{name: "bool value", wire: []byte{0x81, 0xa1, 'k', 0xc3, 0x01}},
-			{name: "float64 value", wire: []byte{0x81, 0xa1, 'k', 0xcb, 0, 0, 0, 0, 0, 0, 0, 0}},
-			{name: "string value", wire: []byte{0x81, 0xa1, 'k', 0xa1, 'v'}},
-			{name: "ext value", wire: []byte{0x81, 0xa1, 'k', 0xd4, 0x01, 0x02}},
-		}
+	var errorCases = []struct {
+		name string
+		wire []byte
+	}{
+		{name: "uint64 overflow MaxInt64+1", wire: []byte{0x81, 0xa1, 'k', 0xcf, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x01}},
+		{name: "uint64 overflow MaxUint64", wire: []byte{0x81, 0xa1, 'k', 0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01}},
+		{name: "uint32 0x80000000 platform int", wire: []byte{0x81, 0xa1, 'k', 0xce, 0x80, 0, 0, 0, 0x01}},
+		{name: "int64 MaxInt64 platform int", wire: []byte{0x81, 0xa1, 'k', 0xd3, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01}},
+		{name: "int64 MinInt64 platform int", wire: []byte{0x81, 0xa1, 'k', 0xd3, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x01}},
+		{name: "0xc1 header", wire: []byte{0xc1, 0x01}},
+		{name: "0xc1 key", wire: []byte{0x81, 0xc1, 0x01}},
+		{name: "0xc1 value", wire: []byte{0x81, 0xa1, 'k', 0xc1, 0x01}},
+		{name: "int key", wire: []byte{0x81, 0x01, 0x02}},
+		{name: "nil key", wire: []byte{0x81, 0xc0, 0x02}},
+		{name: "ext key", wire: []byte{0x81, 0xd4, 0x01, 0x02}},
+		{name: "nil value", wire: []byte{0x81, 0xa1, 'k', 0xc0, 0x01}},
+		{name: "bool value", wire: []byte{0x81, 0xa1, 'k', 0xc3, 0x01}},
+		{name: "float64 value", wire: []byte{0x81, 0xa1, 'k', 0xcb, 0, 0, 0, 0, 0, 0, 0, 0}},
+		{name: "string value", wire: []byte{0x81, 0xa1, 'k', 0xa1, 'v'}},
+		{name: "ext value", wire: []byte{0x81, 0xa1, 'k', 0xd4, 0x01, 0x02}},
+	}
 
-		for _, tc := range errorCases {
-			t.Run(tc.name, func(t *testing.T) {
-				var (
-					sSrc = &decoderTestReader{data: tc.wire, maxRead: 2}
-					rSrc = bytes.NewReader(tc.wire)
-					bSrc = bytes.NewBuffer(append([]byte(nil), tc.wire...))
-					sOut map[string]int
-					rOut map[string]int
-					bOut map[string]int
-					sErr = NewDecoder(sSrc).Decode(&sOut)
-					rErr = NewDecoder(rSrc).Decode(&rOut)
-					bErr = NewDecoder(bSrc).Decode(&bOut)
-				)
-
-				assertSafetyMapErrorParity(t, "bytes.Reader/"+tc.name, rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
-				assertSafetyMapErrorParity(t, "bytes.Buffer/"+tc.name, bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
-				if sErr == nil && (!reflect.DeepEqual(rOut, sOut) || !reflect.DeepEqual(bOut, sOut)) {
-					t.Fatalf("%s value mismatch: br=%v bb=%v stream=%v", tc.name, rOut, bOut, sOut)
-				}
-			})
-		}
-
-		t.Run("key MaxPayloadBytes limit", func(t *testing.T) {
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
 			var (
-				limitWire = []byte{0x81, 0xa5, 'h', 'e', 'l', 'l', 'o', 0x01}
-				sSrc      = &decoderTestReader{data: limitWire, maxRead: 2}
-				rSrc      = bytes.NewReader(limitWire)
-				bSrc      = bytes.NewBuffer(append([]byte(nil), limitWire...))
-				sDec      = NewDecoder(sSrc)
-				rDec      = NewDecoder(rSrc)
-				bDec      = NewDecoder(bSrc)
-				sOut      map[string]int
-				rOut      map[string]int
-				bOut      map[string]int
+				sSrc = &decoderTestReader{data: tc.wire, maxRead: 2}
+				rSrc = bytes.NewReader(tc.wire)
+				bSrc = bytes.NewBuffer(append([]byte(nil), tc.wire...))
+				sOut map[string]int
+				rOut map[string]int
+				bOut map[string]int
+				sErr = NewDecoder(sSrc).Decode(&sOut)
+				rErr = NewDecoder(rSrc).Decode(&rOut)
+				bErr = NewDecoder(bSrc).Decode(&bOut)
+			)
+
+			assertSafetyMapErrorParity(t, "bytes.Reader/"+tc.name, rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
+			assertSafetyMapErrorParity(t, "bytes.Buffer/"+tc.name, bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
+			if sErr == nil && (!reflect.DeepEqual(rOut, sOut) || !reflect.DeepEqual(bOut, sOut)) {
+				t.Fatalf("%s value mismatch: br=%v bb=%v stream=%v", tc.name, rOut, bOut, sOut)
+			}
+		})
+	}
+
+	t.Run("key MaxPayloadBytes limit", func(t *testing.T) {
+		var (
+			limitWire = []byte{0x81, 0xa5, 'h', 'e', 'l', 'l', 'o', 0x01}
+			sSrc      = &decoderTestReader{data: limitWire, maxRead: 2}
+			rSrc      = bytes.NewReader(limitWire)
+			bSrc      = bytes.NewBuffer(append([]byte(nil), limitWire...))
+			sDec      = NewDecoder(sSrc)
+			rDec      = NewDecoder(rSrc)
+			bDec      = NewDecoder(bSrc)
+			sOut      map[string]int
+			rOut      map[string]int
+			bOut      map[string]int
+		)
+
+		_ = sDec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 4})
+		_ = rDec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 4})
+		_ = bDec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 4})
+
+		var (
+			sErr = sDec.Decode(&sOut)
+			rErr = rDec.Decode(&rOut)
+			bErr = bDec.Decode(&bOut)
+		)
+
+		if !errors.Is(sErr, ErrLimitExceeded) {
+			t.Fatalf("expected ErrLimitExceeded, got %v", sErr)
+		}
+
+		assertSafetyMapErrorParity(t, "bytes.Reader/limit", rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
+		assertSafetyMapErrorParity(t, "bytes.Buffer/limit", bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
+	})
+
+	t.Run("truncation at every byte offset", func(t *testing.T) {
+		var sample = []byte{0x82, 0xd9, 0x03, 'k', 'e', 'y', 0xd3, 0, 0, 0, 0, 0, 0, 0, 0x05, 0xa1, 'b', 0x01}
+		for cut := 0; cut < len(sample); cut++ {
+			var (
+				prefix = sample[:cut]
+				sSrc   = &decoderTestReader{data: prefix, maxRead: 2}
+				rSrc   = bytes.NewReader(prefix)
+				bSrc   = bytes.NewBuffer(append([]byte(nil), prefix...))
+				sOut   map[string]int
+				rOut   map[string]int
+				bOut   map[string]int
+				sErr   = NewDecoder(sSrc).Decode(&sOut)
+				rErr   = NewDecoder(rSrc).Decode(&rOut)
+				bErr   = NewDecoder(bSrc).Decode(&bOut)
+			)
+
+			assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Reader/cut=%d", cut), rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
+			assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Buffer/cut=%d", cut), bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
+		}
+	})
+}
+
+func testUint64MapWire(t *testing.T) {
+	var (
+		longKey = strings.Repeat("k", 300)
+		str8Key = strings.Repeat("a", 40)
+		trailer = appendSafetyString(nil, "after")
+	)
+
+	var (
+		wire  = appendSafetyMapHeader(nil, 12)
+		buf64 [8]byte
+		buf32 [4]byte
+		buf16 [2]byte
+	)
+
+	wire = appendSafetyString(wire, "")
+	wire = append(wire, 0x00)
+	wire = appendSafetyString(wire, "posfix")
+	wire = append(wire, 0x7f)
+	wire = appendSafetyString(wire, "u8")
+	wire = append(wire, 0xcc, 0xff)
+	binary.BigEndian.PutUint16(buf16[:], 0xffff)
+	wire = appendSafetyString(wire, "u16")
+	wire = append(wire, 0xcd)
+	wire = append(wire, buf16[:]...)
+	binary.BigEndian.PutUint32(buf32[:], math.MaxUint32)
+	wire = appendSafetyString(wire, "u32")
+	wire = append(wire, 0xce)
+	wire = append(wire, buf32[:]...)
+	binary.BigEndian.PutUint64(buf64[:], math.MaxUint64)
+	wire = appendSafetyString(wire, "u64")
+	wire = append(wire, 0xcf)
+	wire = append(wire, buf64[:]...)
+	wire = appendSafetyString(wire, "i8")
+	wire = append(wire, 0xd0, 0x7f)
+	binary.BigEndian.PutUint16(buf16[:], 0x7fff)
+	wire = appendSafetyString(wire, "i16")
+	wire = append(wire, 0xd1)
+	wire = append(wire, buf16[:]...)
+	binary.BigEndian.PutUint32(buf32[:], math.MaxInt32)
+	wire = appendSafetyString(wire, "i32")
+	wire = append(wire, 0xd2)
+	wire = append(wire, buf32[:]...)
+	binary.BigEndian.PutUint64(buf64[:], math.MaxInt64)
+	wire = appendSafetyString(wire, "i64")
+	wire = append(wire, 0xd3)
+	wire = append(wire, buf64[:]...)
+	wire = appendSafetyString(wire, str8Key)
+	wire = append(wire, 0x09)
+	wire = appendSafetyString(wire, longKey)
+	wire = append(wire, 0x2a)
+
+	var (
+		withTrailer = append(append([]byte(nil), wire...), trailer...)
+		streamSrc   = &decoderTestReader{data: withTrailer, maxRead: 2}
+		brSrc       = bytes.NewReader(withTrailer)
+		bbSrc       = bytes.NewBuffer(append([]byte(nil), withTrailer...))
+		streamDec   = NewDecoder(streamSrc)
+		brDec       = NewDecoder(brSrc)
+		bbDec       = NewDecoder(bbSrc)
+		streamOut   map[string]uint64
+		brOut       map[string]uint64
+		bbOut       map[string]uint64
+		streamAfter string
+		brAfter     string
+		bbAfter     string
+		err         error
+	)
+
+	if err = streamDec.Decode(&streamOut); err != nil {
+		t.Fatalf("stream Decode = %v", err)
+	}
+
+	if err = brDec.Decode(&brOut); err != nil {
+		t.Fatalf("bytes.Reader Decode = %v", err)
+	}
+
+	if err = bbDec.Decode(&bbOut); err != nil {
+		t.Fatalf("bytes.Buffer Decode = %v", err)
+	}
+
+	if !reflect.DeepEqual(brOut, streamOut) || !reflect.DeepEqual(bbOut, streamOut) {
+		t.Fatalf("map[string]uint64 mismatch: br=%v bb=%v stream=%v", brOut, bbOut, streamOut)
+	}
+
+	if err = streamDec.Decode(&streamAfter); err != nil || streamAfter != "after" {
+		t.Fatalf("stream trailing = (%q, %v)", streamAfter, err)
+	}
+
+	if err = brDec.Decode(&brAfter); err != nil || brAfter != "after" {
+		t.Fatalf("bytes.Reader trailing = (%q, %v)", brAfter, err)
+	}
+
+	if err = bbDec.Decode(&bbAfter); err != nil || bbAfter != "after" {
+		t.Fatalf("bytes.Buffer trailing = (%q, %v)", bbAfter, err)
+	}
+
+	var errorCases = []struct {
+		name string
+		wire []byte
+	}{
+		{name: "negfix -1", wire: []byte{0x81, 0xa1, 'k', 0xff, 0x01}},
+		{name: "negfix -32", wire: []byte{0x81, 0xa1, 'k', 0xe0, 0x01}},
+		{name: "int8 -1", wire: []byte{0x81, 0xa1, 'k', 0xd0, 0xff, 0x01}},
+		{name: "int16 -1", wire: []byte{0x81, 0xa1, 'k', 0xd1, 0xff, 0xff, 0x01}},
+		{name: "int32 -1", wire: []byte{0x81, 0xa1, 'k', 0xd2, 0xff, 0xff, 0xff, 0xff, 0x01}},
+		{name: "int64 MinInt64", wire: []byte{0x81, 0xa1, 'k', 0xd3, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x01}},
+		{name: "0xc1 header", wire: []byte{0xc1, 0x01}},
+		{name: "0xc1 key", wire: []byte{0x81, 0xc1, 0x01}},
+		{name: "0xc1 value", wire: []byte{0x81, 0xa1, 'k', 0xc1, 0x01}},
+		{name: "int key", wire: []byte{0x81, 0x01, 0x02}},
+		{name: "nil value", wire: []byte{0x81, 0xa1, 'k', 0xc0, 0x01}},
+		{name: "bool value", wire: []byte{0x81, 0xa1, 'k', 0xc2, 0x01}},
+		{name: "float64 value", wire: []byte{0x81, 0xa1, 'k', 0xcb, 0, 0, 0, 0, 0, 0, 0, 0}},
+		{name: "ext value", wire: []byte{0x81, 0xa1, 'k', 0xd4, 0x01, 0x02}},
+	}
+
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				sSrc = &decoderTestReader{data: tc.wire, maxRead: 2}
+				rSrc = bytes.NewReader(tc.wire)
+				bSrc = bytes.NewBuffer(append([]byte(nil), tc.wire...))
+				sOut map[string]uint64
+				rOut map[string]uint64
+				bOut map[string]uint64
+				sErr = NewDecoder(sSrc).Decode(&sOut)
+				rErr = NewDecoder(rSrc).Decode(&rOut)
+				bErr = NewDecoder(bSrc).Decode(&bOut)
+			)
+
+			assertSafetyMapErrorParity(t, "bytes.Reader/"+tc.name, rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
+			assertSafetyMapErrorParity(t, "bytes.Buffer/"+tc.name, bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
+		})
+	}
+
+	t.Run("truncation at every byte offset", func(t *testing.T) {
+		var sample = []byte{0x82, 0xd9, 0x03, 'k', 'e', 'y', 0xcf, 0, 0, 0, 0, 0, 0, 0, 0x05, 0xa1, 'b', 0x01}
+		for cut := 0; cut < len(sample); cut++ {
+			var (
+				prefix = sample[:cut]
+				sSrc   = &decoderTestReader{data: prefix, maxRead: 2}
+				rSrc   = bytes.NewReader(prefix)
+				bSrc   = bytes.NewBuffer(append([]byte(nil), prefix...))
+				sOut   map[string]uint64
+				rOut   map[string]uint64
+				bOut   map[string]uint64
+				sErr   = NewDecoder(sSrc).Decode(&sOut)
+				rErr   = NewDecoder(rSrc).Decode(&rOut)
+				bErr   = NewDecoder(bSrc).Decode(&bOut)
+			)
+
+			assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Reader/cut=%d", cut), rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
+			assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Buffer/cut=%d", cut), bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
+		}
+	})
+}
+
+func testFloat64MapWire(t *testing.T) {
+	var (
+		longKey = strings.Repeat("k", 300)
+		str8Key = strings.Repeat("a", 40)
+		trailer = appendSafetyString(nil, "after")
+	)
+
+	var (
+		wire          = appendSafetyMapHeader(nil, 17)
+		buf64         [8]byte
+		buf32         [4]byte
+		appendF64Bits = func(k string, bits uint64) {
+			binary.BigEndian.PutUint64(buf64[:], bits)
+			wire = appendSafetyString(wire, k)
+			wire = append(wire, 0xcb)
+			wire = append(wire, buf64[:]...)
+		}
+		appendF32Bits = func(k string, bits uint32) {
+			binary.BigEndian.PutUint32(buf32[:], bits)
+			wire = appendSafetyString(wire, k)
+			wire = append(wire, 0xca)
+			wire = append(wire, buf32[:]...)
+		}
+	)
+
+	appendF64Bits("f64-poszero", math.Float64bits(0))
+	appendF64Bits("f64-negzero", math.Float64bits(math.Copysign(0, -1)))
+	appendF64Bits("f64-val", math.Float64bits(-3.25))
+	appendF64Bits("f64-posinf", math.Float64bits(math.Inf(1)))
+	appendF64Bits("f64-neginf", math.Float64bits(math.Inf(-1)))
+	appendF64Bits("f64-max", math.Float64bits(math.MaxFloat64))
+	appendF64Bits("f64-subnormal", math.Float64bits(math.SmallestNonzeroFloat64))
+	appendF64Bits("f64-qnan", 0x7ff8000000000005)
+	appendF64Bits("f64-snan", 0x7ff0000000000001)
+	appendF32Bits("f32-poszero", math.Float32bits(0))
+	appendF32Bits("f32-negzero", math.Float32bits(float32(math.Copysign(0, -1))))
+	appendF32Bits("f32-val", math.Float32bits(1.5))
+	appendF32Bits("f32-posinf", math.Float32bits(float32(math.Inf(1))))
+	appendF32Bits("f32-neginf", math.Float32bits(float32(math.Inf(-1))))
+	appendF32Bits("f32-nan", 0x7fc00003)
+	appendF64Bits(str8Key, math.Float64bits(42.5))
+	appendF32Bits(longKey, math.Float32bits(-0.5))
+
+	var (
+		withTrailer = append(append([]byte(nil), wire...), trailer...)
+		streamSrc   = &decoderTestReader{data: withTrailer, maxRead: 2}
+		brSrc       = bytes.NewReader(withTrailer)
+		bbSrc       = bytes.NewBuffer(append([]byte(nil), withTrailer...))
+		streamDec   = NewDecoder(streamSrc)
+		brDec       = NewDecoder(brSrc)
+		bbDec       = NewDecoder(bbSrc)
+		streamOut   map[string]float64
+		brOut       map[string]float64
+		bbOut       map[string]float64
+		streamAfter string
+		brAfter     string
+		bbAfter     string
+		err         error
+	)
+
+	if err = streamDec.Decode(&streamOut); err != nil {
+		t.Fatalf("stream Decode = %v", err)
+	}
+
+	if err = brDec.Decode(&brOut); err != nil {
+		t.Fatalf("bytes.Reader Decode = %v", err)
+	}
+
+	if err = bbDec.Decode(&bbOut); err != nil {
+		t.Fatalf("bytes.Buffer Decode = %v", err)
+	}
+
+	compareConcreteMapFloat64(t, "bytes.Reader", brOut, streamOut)
+	compareConcreteMapFloat64(t, "bytes.Buffer", bbOut, streamOut)
+	if !math.Signbit(brOut["f64-negzero"]) || !math.Signbit(brOut["f32-negzero"]) {
+		t.Fatal("negative zero sign bit not preserved")
+	}
+
+	if math.Float64bits(brOut["f64-qnan"]) != 0x7ff8000000000005 {
+		t.Fatalf("f64 qNaN bits = %016x", math.Float64bits(brOut["f64-qnan"]))
+	}
+
+	if math.Float64bits(brOut["f64-snan"]) != 0x7ff0000000000001 {
+		t.Fatalf("f64 sNaN bits = %016x", math.Float64bits(brOut["f64-snan"]))
+	}
+
+	if !math.IsNaN(brOut["f32-nan"]) {
+		t.Fatalf("f32 NaN did not widen to NaN: %v", brOut["f32-nan"])
+	}
+
+	if err = streamDec.Decode(&streamAfter); err != nil || streamAfter != "after" {
+		t.Fatalf("stream trailing = (%q, %v)", streamAfter, err)
+	}
+
+	if err = brDec.Decode(&brAfter); err != nil || brAfter != "after" {
+		t.Fatalf("bytes.Reader trailing = (%q, %v)", brAfter, err)
+	}
+
+	if err = bbDec.Decode(&bbAfter); err != nil || bbAfter != "after" {
+		t.Fatalf("bytes.Buffer trailing = (%q, %v)", bbAfter, err)
+	}
+
+	var errorCases = []struct {
+		name string
+		wire []byte
+	}{
+		{name: "int fixint value", wire: []byte{0x81, 0xa1, 'k', 0x01, 0x02}},
+		{name: "int64 value", wire: []byte{0x81, 0xa1, 'k', 0xd3, 0, 0, 0, 0, 0, 0, 0, 0x01}},
+		{name: "0xc1 header", wire: []byte{0xc1, 0x01}},
+		{name: "0xc1 key", wire: []byte{0x81, 0xc1, 0x01}},
+		{name: "0xc1 value", wire: []byte{0x81, 0xa1, 'k', 0xc1, 0x01}},
+		{name: "int key", wire: []byte{0x81, 0x01, 0xcb, 0, 0, 0, 0, 0, 0, 0, 0}},
+		{name: "nil value", wire: []byte{0x81, 0xa1, 'k', 0xc0, 0x01}},
+		{name: "bool value", wire: []byte{0x81, 0xa1, 'k', 0xc3, 0x01}},
+		{name: "ext value", wire: []byte{0x81, 0xa1, 'k', 0xd4, 0x01, 0x02}},
+	}
+
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				sSrc = &decoderTestReader{data: tc.wire, maxRead: 2}
+				rSrc = bytes.NewReader(tc.wire)
+				bSrc = bytes.NewBuffer(append([]byte(nil), tc.wire...))
+				sOut map[string]float64
+				rOut map[string]float64
+				bOut map[string]float64
+				sErr = NewDecoder(sSrc).Decode(&sOut)
+				rErr = NewDecoder(rSrc).Decode(&rOut)
+				bErr = NewDecoder(bSrc).Decode(&bOut)
+			)
+
+			assertSafetyMapErrorParity(t, "bytes.Reader/"+tc.name, rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
+			assertSafetyMapErrorParity(t, "bytes.Buffer/"+tc.name, bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
+		})
+	}
+
+	t.Run("truncation at every byte offset", func(t *testing.T) {
+		var sample = []byte{0x82, 0xa1, 'a', 0xca, 0x3f, 0x80, 0, 0, 0xa1, 'b', 0xcb, 0x40, 0, 0, 0, 0, 0, 0, 0}
+		for cut := 0; cut < len(sample); cut++ {
+			var (
+				prefix = sample[:cut]
+				sSrc   = &decoderTestReader{data: prefix, maxRead: 2}
+				rSrc   = bytes.NewReader(prefix)
+				bSrc   = bytes.NewBuffer(append([]byte(nil), prefix...))
+				sOut   map[string]float64
+				rOut   map[string]float64
+				bOut   map[string]float64
+				sErr   = NewDecoder(sSrc).Decode(&sOut)
+				rErr   = NewDecoder(rSrc).Decode(&rOut)
+				bErr   = NewDecoder(bSrc).Decode(&bOut)
+			)
+
+			assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Reader/cut=%d", cut), rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
+			assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Buffer/cut=%d", cut), bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
+		}
+	})
+}
+
+func testBoolMapWire(t *testing.T) {
+	var (
+		longKey = strings.Repeat("k", 300)
+		str8Key = strings.Repeat("a", 40)
+		trailer = appendSafetyString(nil, "after")
+	)
+
+	var wire = appendSafetyMapHeader(nil, 5)
+	wire = appendSafetyString(wire, "")
+	wire = append(wire, 0xc2)
+	wire = appendSafetyString(wire, "yes")
+	wire = append(wire, 0xc3)
+	wire = appendSafetyString(wire, "no")
+	wire = append(wire, 0xc2)
+	wire = appendSafetyString(wire, str8Key)
+	wire = append(wire, 0xc3)
+	wire = appendSafetyString(wire, longKey)
+	wire = append(wire, 0xc2)
+
+	var (
+		withTrailer = append(append([]byte(nil), wire...), trailer...)
+		streamSrc   = &decoderTestReader{data: withTrailer, maxRead: 2}
+		brSrc       = bytes.NewReader(withTrailer)
+		bbSrc       = bytes.NewBuffer(append([]byte(nil), withTrailer...))
+		streamDec   = NewDecoder(streamSrc)
+		brDec       = NewDecoder(brSrc)
+		bbDec       = NewDecoder(bbSrc)
+		streamOut   map[string]bool
+		brOut       map[string]bool
+		bbOut       map[string]bool
+		streamAfter string
+		brAfter     string
+		bbAfter     string
+		err         error
+	)
+
+	if err = streamDec.Decode(&streamOut); err != nil {
+		t.Fatalf("stream Decode = %v", err)
+	}
+
+	if err = brDec.Decode(&brOut); err != nil {
+		t.Fatalf("bytes.Reader Decode = %v", err)
+	}
+
+	if err = bbDec.Decode(&bbOut); err != nil {
+		t.Fatalf("bytes.Buffer Decode = %v", err)
+	}
+
+	if !reflect.DeepEqual(brOut, streamOut) || !reflect.DeepEqual(bbOut, streamOut) {
+		t.Fatalf("map[string]bool mismatch: br=%v bb=%v stream=%v", brOut, bbOut, streamOut)
+	}
+
+	if err = streamDec.Decode(&streamAfter); err != nil || streamAfter != "after" {
+		t.Fatalf("stream trailing = (%q, %v)", streamAfter, err)
+	}
+
+	if err = brDec.Decode(&brAfter); err != nil || brAfter != "after" {
+		t.Fatalf("bytes.Reader trailing = (%q, %v)", brAfter, err)
+	}
+
+	if err = bbDec.Decode(&bbAfter); err != nil || bbAfter != "after" {
+		t.Fatalf("bytes.Buffer trailing = (%q, %v)", bbAfter, err)
+	}
+
+	var errorCases = []struct {
+		name string
+		wire []byte
+	}{
+		{name: "int 0 value", wire: []byte{0x81, 0xa1, 'k', 0x00, 0x01}},
+		{name: "int 1 value", wire: []byte{0x81, 0xa1, 'k', 0x01, 0x01}},
+		{name: "0xc1 header", wire: []byte{0xc1, 0x01}},
+		{name: "0xc1 key", wire: []byte{0x81, 0xc1, 0xc2}},
+		{name: "0xc1 value", wire: []byte{0x81, 0xa1, 'k', 0xc1, 0x01}},
+		{name: "int key", wire: []byte{0x81, 0x01, 0xc2}},
+		{name: "nil value", wire: []byte{0x81, 0xa1, 'k', 0xc0, 0x01}},
+		{name: "string value", wire: []byte{0x81, 0xa1, 'k', 0xa1, 't'}},
+		{name: "ext value", wire: []byte{0x81, 0xa1, 'k', 0xd4, 0x01, 0x02}},
+	}
+
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				sSrc = &decoderTestReader{data: tc.wire, maxRead: 2}
+				rSrc = bytes.NewReader(tc.wire)
+				bSrc = bytes.NewBuffer(append([]byte(nil), tc.wire...))
+				sOut map[string]bool
+				rOut map[string]bool
+				bOut map[string]bool
+				sErr = NewDecoder(sSrc).Decode(&sOut)
+				rErr = NewDecoder(rSrc).Decode(&rOut)
+				bErr = NewDecoder(bSrc).Decode(&bOut)
+			)
+
+			assertSafetyMapErrorParity(t, "bytes.Reader/"+tc.name, rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
+			assertSafetyMapErrorParity(t, "bytes.Buffer/"+tc.name, bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
+		})
+	}
+
+	t.Run("truncation at every byte offset", func(t *testing.T) {
+		var sample = []byte{0x82, 0xd9, 0x02, 'k', '1', 0xc3, 0xa2, 'k', '2', 0xc2}
+		for cut := 0; cut < len(sample); cut++ {
+			var (
+				prefix = sample[:cut]
+				sSrc   = &decoderTestReader{data: prefix, maxRead: 2}
+				rSrc   = bytes.NewReader(prefix)
+				bSrc   = bytes.NewBuffer(append([]byte(nil), prefix...))
+				sOut   map[string]bool
+				rOut   map[string]bool
+				bOut   map[string]bool
+				sErr   = NewDecoder(sSrc).Decode(&sOut)
+				rErr   = NewDecoder(rSrc).Decode(&rOut)
+				bErr   = NewDecoder(bSrc).Decode(&bOut)
+			)
+
+			assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Reader/cut=%d", cut), rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
+			assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Buffer/cut=%d", cut), bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
+		}
+	})
+}
+
+func testInt64MapWire(t *testing.T) {
+	var (
+		longKey  = strings.Repeat("k", 300)
+		str8Key  = strings.Repeat("a", 40)
+		str16Key = strings.Repeat("b", 260)
+		trailer  = appendSafetyString(nil, "after")
+	)
+
+	var (
+		wire   = appendSafetyMapHeader(nil, 15)
+		buf64  [8]byte
+		buf32  [4]byte
+		buf16  [2]byte
+		u32val uint32 = math.MaxUint32
+		u64val uint64 = math.MaxInt64
+		i32val int32  = math.MinInt32
+		i64val int64  = math.MinInt64
+	)
+
+	wire = appendSafetyString(wire, "")
+	wire = append(wire, 0x00)
+	wire = appendSafetyString(wire, "posfix")
+	wire = append(wire, 0x7f)
+	wire = appendSafetyString(wire, "negfix-min")
+	wire = append(wire, 0xe0)
+	wire = appendSafetyString(wire, "negfix-one")
+	wire = append(wire, 0xff)
+	wire = appendSafetyString(wire, "u8")
+	wire = append(wire, 0xcc, 0xff)
+	binary.BigEndian.PutUint16(buf16[:], 0xffff)
+	wire = appendSafetyString(wire, "u16")
+	wire = append(wire, 0xcd)
+	wire = append(wire, buf16[:]...)
+	binary.BigEndian.PutUint32(buf32[:], u32val)
+	wire = appendSafetyString(wire, "u32")
+	wire = append(wire, 0xce)
+	wire = append(wire, buf32[:]...)
+	binary.BigEndian.PutUint64(buf64[:], u64val)
+	wire = appendSafetyString(wire, "u64")
+	wire = append(wire, 0xcf)
+	wire = append(wire, buf64[:]...)
+	wire = appendSafetyString(wire, "i8")
+	wire = append(wire, 0xd0, 0x80)
+	binary.BigEndian.PutUint16(buf16[:], 0x8000)
+	wire = appendSafetyString(wire, "i16")
+	wire = append(wire, 0xd1)
+	wire = append(wire, buf16[:]...)
+	binary.BigEndian.PutUint32(buf32[:], uint32(i32val))
+	wire = appendSafetyString(wire, "i32")
+	wire = append(wire, 0xd2)
+	wire = append(wire, buf32[:]...)
+	binary.BigEndian.PutUint64(buf64[:], uint64(i64val))
+	wire = appendSafetyString(wire, "i64")
+	wire = append(wire, 0xd3)
+	wire = append(wire, buf64[:]...)
+	wire = appendSafetyString(wire, str8Key)
+	wire = append(wire, 0x2a)
+	wire = appendSafetyString(wire, str16Key)
+	wire = append(wire, 0xfb)
+	wire = append(wire, 0xdb, 0x00, 0x00, 0x01, 0x2c)
+	wire = append(wire, longKey...)
+	wire = append(wire, 0x07)
+
+	var (
+		withTrailer = append(append([]byte(nil), wire...), trailer...)
+		streamSrc   = &decoderTestReader{data: withTrailer, maxRead: 2}
+		brSrc       = bytes.NewReader(withTrailer)
+		bbSrc       = bytes.NewBuffer(append([]byte(nil), withTrailer...))
+		streamDec   = NewDecoder(streamSrc)
+		brDec       = NewDecoder(brSrc)
+		bbDec       = NewDecoder(bbSrc)
+		streamOut   map[string]int64
+		brOut       map[string]int64
+		bbOut       map[string]int64
+		streamAfter string
+		brAfter     string
+		bbAfter     string
+		err         error
+	)
+
+	if err = streamDec.Decode(&streamOut); err != nil {
+		t.Fatalf("stream Decode = %v", err)
+	}
+
+	if err = brDec.Decode(&brOut); err != nil {
+		t.Fatalf("bytes.Reader Decode = %v", err)
+	}
+
+	if err = bbDec.Decode(&bbOut); err != nil {
+		t.Fatalf("bytes.Buffer Decode = %v", err)
+	}
+
+	if !reflect.DeepEqual(brOut, streamOut) || !reflect.DeepEqual(bbOut, streamOut) {
+		t.Fatalf("map[string]int64 mismatch: br=%v bb=%v stream=%v", brOut, bbOut, streamOut)
+	}
+
+	if err = streamDec.Decode(&streamAfter); err != nil || streamAfter != "after" {
+		t.Fatalf("stream trailing = (%q, %v)", streamAfter, err)
+	}
+
+	if err = brDec.Decode(&brAfter); err != nil || brAfter != "after" {
+		t.Fatalf("bytes.Reader trailing = (%q, %v)", brAfter, err)
+	}
+
+	if err = bbDec.Decode(&bbAfter); err != nil || bbAfter != "after" {
+		t.Fatalf("bytes.Buffer trailing = (%q, %v)", bbAfter, err)
+	}
+
+	var multi = make(map[string]int64, 48)
+	for index := 0; index < 48; index++ {
+		multi[fmt.Sprintf("entry-%02d", index)] = int64(index)*300 - 5000
+	}
+
+	var multiBuf bytes.Buffer
+	if err = NewEncoder(&multiBuf).Encode(multi); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		multiWire = multiBuf.Bytes()
+		multiBR   map[string]int64
+		multiBB   map[string]int64
+		multiSR   map[string]int64
+	)
+
+	if err = NewDecoder(&decoderTestReader{data: multiWire, maxRead: 2}).Decode(&multiSR); err != nil || !reflect.DeepEqual(multiSR, multi) {
+		t.Fatalf("multi-refill stream = (%d, %v)", len(multiSR), err)
+	}
+
+	if err = NewDecoder(bytes.NewReader(multiWire)).Decode(&multiBR); err != nil || !reflect.DeepEqual(multiBR, multi) {
+		t.Fatalf("multi-refill bytes.Reader = (%d, %v)", len(multiBR), err)
+	}
+
+	if err = NewDecoder(bytes.NewBuffer(append([]byte(nil), multiWire...))).Decode(&multiBB); err != nil || !reflect.DeepEqual(multiBB, multi) {
+		t.Fatalf("multi-refill bytes.Buffer = (%d, %v)", len(multiBB), err)
+	}
+
+	var refillOverflow = appendSafetyMapHeader(nil, 10)
+	for index := 0; index < 9; index++ {
+		refillOverflow = appendSafetyString(refillOverflow, fmt.Sprintf("pad-%02d-%s", index, strings.Repeat("x", 24)))
+		refillOverflow = append(refillOverflow, byte(index))
+	}
+
+	refillOverflow = appendSafetyString(refillOverflow, "overflow")
+	refillOverflow = append(refillOverflow, 0xcf, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x01)
+
+	var errorCases = []struct {
+		name string
+		wire []byte
+	}{
+		{name: "uint64 overflow MaxInt64+1", wire: []byte{0x81, 0xa1, 'k', 0xcf, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x01}},
+		{name: "uint64 overflow MaxUint64", wire: []byte{0x81, 0xa1, 'k', 0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01}},
+		{name: "refill boundary uint64 overflow", wire: refillOverflow},
+		{name: "0xc1 header", wire: []byte{0xc1, 0x01}},
+		{name: "0xc1 key", wire: []byte{0x81, 0xc1, 0x01}},
+		{name: "0xc1 value", wire: []byte{0x81, 0xa1, 'k', 0xc1, 0x01}},
+		{name: "int key", wire: []byte{0x81, 0x01, 0x02}},
+		{name: "nil key", wire: []byte{0x81, 0xc0, 0x02}},
+		{name: "ext key", wire: []byte{0x81, 0xd4, 0x01, 0x02}},
+		{name: "nil value", wire: []byte{0x81, 0xa1, 'k', 0xc0, 0x01}},
+		{name: "bool value", wire: []byte{0x81, 0xa1, 'k', 0xc3, 0x01}},
+		{name: "float64 value", wire: []byte{0x81, 0xa1, 'k', 0xcb, 0, 0, 0, 0, 0, 0, 0, 0}},
+		{name: "string value", wire: []byte{0x81, 0xa1, 'k', 0xa1, 'v'}},
+		{name: "ext value", wire: []byte{0x81, 0xa1, 'k', 0xd4, 0x01, 0x02}},
+	}
+
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				sSrc = &decoderTestReader{data: tc.wire, maxRead: 2}
+				rSrc = bytes.NewReader(tc.wire)
+				bSrc = bytes.NewBuffer(append([]byte(nil), tc.wire...))
+				sOut map[string]int64
+				rOut map[string]int64
+				bOut map[string]int64
+				sErr = NewDecoder(sSrc).Decode(&sOut)
+				rErr = NewDecoder(rSrc).Decode(&rOut)
+				bErr = NewDecoder(bSrc).Decode(&bOut)
+			)
+
+			assertSafetyMapErrorParity(t, "bytes.Reader/"+tc.name, rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
+			assertSafetyMapErrorParity(t, "bytes.Buffer/"+tc.name, bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
+		})
+	}
+
+	t.Run("key MaxPayloadBytes limit", func(t *testing.T) {
+		var (
+			limitWire = []byte{0x81, 0xa5, 'h', 'e', 'l', 'l', 'o', 0x01}
+			sSrc      = &decoderTestReader{data: limitWire, maxRead: 2}
+			rSrc      = bytes.NewReader(limitWire)
+			bSrc      = bytes.NewBuffer(append([]byte(nil), limitWire...))
+			sDec      = NewDecoder(sSrc)
+			rDec      = NewDecoder(rSrc)
+			bDec      = NewDecoder(bSrc)
+			sOut      map[string]int64
+			rOut      map[string]int64
+			bOut      map[string]int64
+		)
+
+		_ = sDec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 4})
+		_ = rDec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 4})
+		_ = bDec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 4})
+
+		var (
+			sErr = sDec.Decode(&sOut)
+			rErr = rDec.Decode(&rOut)
+			bErr = bDec.Decode(&bOut)
+		)
+
+		if !errors.Is(sErr, ErrLimitExceeded) {
+			t.Fatalf("expected ErrLimitExceeded, got %v", sErr)
+		}
+
+		assertSafetyMapErrorParity(t, "bytes.Reader/limit", rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
+		assertSafetyMapErrorParity(t, "bytes.Buffer/limit", bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
+	})
+
+	t.Run("truncation at every byte offset", func(t *testing.T) {
+		var sample = []byte{0x82, 0xd9, 0x03, 'k', 'e', 'y', 0xcf, 0, 0, 0, 0, 0, 0, 0, 0x05, 0xa1, 'b', 0x01}
+		for cut := 0; cut < len(sample); cut++ {
+			var (
+				prefix = sample[:cut]
+				sSrc   = &decoderTestReader{data: prefix, maxRead: 2}
+				rSrc   = bytes.NewReader(prefix)
+				bSrc   = bytes.NewBuffer(append([]byte(nil), prefix...))
+				sOut   map[string]int64
+				rOut   map[string]int64
+				bOut   map[string]int64
+				sErr   = NewDecoder(sSrc).Decode(&sOut)
+				rErr   = NewDecoder(rSrc).Decode(&rOut)
+				bErr   = NewDecoder(bSrc).Decode(&bOut)
+			)
+
+			assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Reader/cut=%d", cut), rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
+			assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Buffer/cut=%d", cut), bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
+		}
+	})
+}
+
+func testStringMapWire(t *testing.T) {
+	var (
+		longKey  = strings.Repeat("k", 300)
+		str8Key  = strings.Repeat("a", 40)
+		str16Key = strings.Repeat("b", 260)
+		trailer  = appendSafetyString(nil, "after")
+	)
+
+	var (
+		wire   = appendSafetyMapHeader(nil, 7)
+		str8V  = strings.Repeat("v", 40)
+		str16V = strings.Repeat("w", 260)
+		str32V = strings.Repeat("z", 300)
+	)
+
+	wire = appendSafetyString(wire, "")
+	wire = appendSafetyString(wire, "")
+	wire = appendSafetyString(wire, "fix")
+	wire = appendSafetyString(wire, "hello")
+	wire = appendSafetyString(wire, "raw-bytes")
+	wire = appendSafetyString(wire, "\xff\xfe\x00\x80")
+	wire = appendSafetyString(wire, str8Key)
+	wire = appendSafetyString(wire, str8V)
+	wire = appendSafetyString(wire, str16Key)
+	wire = appendSafetyString(wire, str16V)
+	wire = append(wire, 0xdb, 0x00, 0x00, 0x01, 0x2c)
+	wire = append(wire, longKey...)
+	wire = append(wire, 0xdb, 0x00, 0x00, 0x01, 0x2c)
+	wire = append(wire, str32V...)
+	wire = appendSafetyString(wire, "tail")
+	wire = appendSafetyString(wire, "end")
+
+	var (
+		withTrailer = append(append([]byte(nil), wire...), trailer...)
+		streamSrc   = &decoderTestReader{data: withTrailer, maxRead: 2}
+		brSrc       = bytes.NewReader(withTrailer)
+		bbSrc       = bytes.NewBuffer(append([]byte(nil), withTrailer...))
+		streamDec   = NewDecoder(streamSrc)
+		brDec       = NewDecoder(brSrc)
+		bbDec       = NewDecoder(bbSrc)
+		streamOut   map[string]string
+		brOut       map[string]string
+		bbOut       map[string]string
+		streamAfter string
+		brAfter     string
+		bbAfter     string
+		err         error
+	)
+
+	if err = streamDec.Decode(&streamOut); err != nil {
+		t.Fatalf("stream Decode = %v", err)
+	}
+
+	if err = brDec.Decode(&brOut); err != nil {
+		t.Fatalf("bytes.Reader Decode = %v", err)
+	}
+
+	if err = bbDec.Decode(&bbOut); err != nil {
+		t.Fatalf("bytes.Buffer Decode = %v", err)
+	}
+
+	if !reflect.DeepEqual(brOut, streamOut) || !reflect.DeepEqual(bbOut, streamOut) {
+		t.Fatalf("map[string]string mismatch: br=%v bb=%v stream=%v", brOut, bbOut, streamOut)
+	}
+
+	if err = streamDec.Decode(&streamAfter); err != nil || streamAfter != "after" {
+		t.Fatalf("stream trailing = (%q, %v)", streamAfter, err)
+	}
+
+	if err = brDec.Decode(&brAfter); err != nil || brAfter != "after" {
+		t.Fatalf("bytes.Reader trailing = (%q, %v)", brAfter, err)
+	}
+
+	if err = bbDec.Decode(&bbAfter); err != nil || bbAfter != "after" {
+		t.Fatalf("bytes.Buffer trailing = (%q, %v)", bbAfter, err)
+	}
+
+	var multi = make(map[string]string, 48)
+	for index := 0; index < 48; index++ {
+		multi[fmt.Sprintf("entry-%02d", index)] = fmt.Sprintf("value-%02d-%s", index, strings.Repeat("s", index%19))
+	}
+
+	var multiBuf bytes.Buffer
+	if err = NewEncoder(&multiBuf).Encode(multi); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		multiWire = multiBuf.Bytes()
+		multiBR   map[string]string
+		multiBB   map[string]string
+		multiSR   map[string]string
+	)
+
+	if err = NewDecoder(&decoderTestReader{data: multiWire, maxRead: 2}).Decode(&multiSR); err != nil || !reflect.DeepEqual(multiSR, multi) {
+		t.Fatalf("multi-refill stream = (%d, %v)", len(multiSR), err)
+	}
+
+	if err = NewDecoder(bytes.NewReader(multiWire)).Decode(&multiBR); err != nil || !reflect.DeepEqual(multiBR, multi) {
+		t.Fatalf("multi-refill bytes.Reader = (%d, %v)", len(multiBR), err)
+	}
+
+	if err = NewDecoder(bytes.NewBuffer(append([]byte(nil), multiWire...))).Decode(&multiBB); err != nil || !reflect.DeepEqual(multiBB, multi) {
+		t.Fatalf("multi-refill bytes.Buffer = (%d, %v)", len(multiBB), err)
+	}
+
+	var errorCases = []struct {
+		name string
+		wire []byte
+	}{
+		{name: "0xc1 header", wire: []byte{0xc1, 0x01}},
+		{name: "0xc1 key", wire: []byte{0x81, 0xc1, 0xa1, 'v'}},
+		{name: "0xc1 value", wire: []byte{0x81, 0xa1, 'k', 0xc1, 0x01}},
+		{name: "int key", wire: []byte{0x81, 0x01, 0xa1, 'v'}},
+		{name: "nil key", wire: []byte{0x81, 0xc0, 0xa1, 'v'}},
+		{name: "ext key", wire: []byte{0x81, 0xd4, 0x01, 0x02}},
+		{name: "nil value", wire: []byte{0x81, 0xa1, 'k', 0xc0, 0x01}},
+		{name: "int value", wire: []byte{0x81, 0xa1, 'k', 0x01, 0x02}},
+		{name: "bool value", wire: []byte{0x81, 0xa1, 'k', 0xc3, 0x01}},
+		{name: "float64 value", wire: []byte{0x81, 0xa1, 'k', 0xcb, 0, 0, 0, 0, 0, 0, 0, 0}},
+		{name: "binary value", wire: []byte{0x81, 0xa1, 'k', 0xc4, 0x01, 0xaa}},
+		{name: "ext value", wire: []byte{0x81, 0xa1, 'k', 0xd4, 0x01, 0x02}},
+	}
+
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				sSrc = &decoderTestReader{data: tc.wire, maxRead: 2}
+				rSrc = bytes.NewReader(tc.wire)
+				bSrc = bytes.NewBuffer(append([]byte(nil), tc.wire...))
+				sOut map[string]string
+				rOut map[string]string
+				bOut map[string]string
+				sErr = NewDecoder(sSrc).Decode(&sOut)
+				rErr = NewDecoder(rSrc).Decode(&rOut)
+				bErr = NewDecoder(bSrc).Decode(&bOut)
+			)
+
+			assertSafetyMapErrorParity(t, "bytes.Reader/"+tc.name, rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
+			assertSafetyMapErrorParity(t, "bytes.Buffer/"+tc.name, bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
+		})
+	}
+
+	var limitCases = []struct {
+		name string
+		wire []byte
+	}{
+		{name: "key MaxPayloadBytes limit", wire: []byte{0x81, 0xa5, 'h', 'e', 'l', 'l', 'o', 0xa2, 'o', 'k'}},
+		{name: "value MaxPayloadBytes limit", wire: []byte{0x81, 0xa2, 'o', 'k', 0xa5, 'h', 'e', 'l', 'l', 'o'}},
+	}
+
+	for _, tc := range limitCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				sSrc = &decoderTestReader{data: tc.wire, maxRead: 2}
+				rSrc = bytes.NewReader(tc.wire)
+				bSrc = bytes.NewBuffer(append([]byte(nil), tc.wire...))
+				sDec = NewDecoder(sSrc)
+				rDec = NewDecoder(rSrc)
+				bDec = NewDecoder(bSrc)
+				sOut map[string]string
+				rOut map[string]string
+				bOut map[string]string
 			)
 
 			_ = sDec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 4})
@@ -1715,1047 +2604,199 @@ func TestBatchConcreteMapDecodeParity(t *testing.T) {
 				t.Fatalf("expected ErrLimitExceeded, got %v", sErr)
 			}
 
-			assertSafetyMapErrorParity(t, "bytes.Reader/limit", rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
-			assertSafetyMapErrorParity(t, "bytes.Buffer/limit", bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
+			assertSafetyMapErrorParity(t, "bytes.Reader/"+tc.name, rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
+			assertSafetyMapErrorParity(t, "bytes.Buffer/"+tc.name, bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
 		})
-
-		t.Run("truncation at every byte offset", func(t *testing.T) {
-			var sample = []byte{0x82, 0xd9, 0x03, 'k', 'e', 'y', 0xd3, 0, 0, 0, 0, 0, 0, 0, 0x05, 0xa1, 'b', 0x01}
-			for cut := 0; cut < len(sample); cut++ {
-				var (
-					prefix = sample[:cut]
-					sSrc   = &decoderTestReader{data: prefix, maxRead: 2}
-					rSrc   = bytes.NewReader(prefix)
-					bSrc   = bytes.NewBuffer(append([]byte(nil), prefix...))
-					sOut   map[string]int
-					rOut   map[string]int
-					bOut   map[string]int
-					sErr   = NewDecoder(sSrc).Decode(&sOut)
-					rErr   = NewDecoder(rSrc).Decode(&rOut)
-					bErr   = NewDecoder(bSrc).Decode(&bOut)
-				)
-
-				assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Reader/cut=%d", cut), rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
-				assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Buffer/cut=%d", cut), bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
-			}
-		})
-	})
-
-	t.Run("map[string]uint64 wire and tag parity", func(t *testing.T) {
-		var (
-			wire  = appendSafetyMapHeader(nil, 12)
-			buf64 [8]byte
-			buf32 [4]byte
-			buf16 [2]byte
-		)
-
-		wire = appendSafetyString(wire, "")
-		wire = append(wire, 0x00)
-		wire = appendSafetyString(wire, "posfix")
-		wire = append(wire, 0x7f)
-		wire = appendSafetyString(wire, "u8")
-		wire = append(wire, 0xcc, 0xff)
-		binary.BigEndian.PutUint16(buf16[:], 0xffff)
-		wire = appendSafetyString(wire, "u16")
-		wire = append(wire, 0xcd)
-		wire = append(wire, buf16[:]...)
-		binary.BigEndian.PutUint32(buf32[:], math.MaxUint32)
-		wire = appendSafetyString(wire, "u32")
-		wire = append(wire, 0xce)
-		wire = append(wire, buf32[:]...)
-		binary.BigEndian.PutUint64(buf64[:], math.MaxUint64)
-		wire = appendSafetyString(wire, "u64")
-		wire = append(wire, 0xcf)
-		wire = append(wire, buf64[:]...)
-		wire = appendSafetyString(wire, "i8")
-		wire = append(wire, 0xd0, 0x7f)
-		binary.BigEndian.PutUint16(buf16[:], 0x7fff)
-		wire = appendSafetyString(wire, "i16")
-		wire = append(wire, 0xd1)
-		wire = append(wire, buf16[:]...)
-		binary.BigEndian.PutUint32(buf32[:], math.MaxInt32)
-		wire = appendSafetyString(wire, "i32")
-		wire = append(wire, 0xd2)
-		wire = append(wire, buf32[:]...)
-		binary.BigEndian.PutUint64(buf64[:], math.MaxInt64)
-		wire = appendSafetyString(wire, "i64")
-		wire = append(wire, 0xd3)
-		wire = append(wire, buf64[:]...)
-		wire = appendSafetyString(wire, str8Key)
-		wire = append(wire, 0x09)
-		wire = appendSafetyString(wire, longKey)
-		wire = append(wire, 0x2a)
-
-		var (
-			withTrailer = append(append([]byte(nil), wire...), trailer...)
-			streamSrc   = &decoderTestReader{data: withTrailer, maxRead: 2}
-			brSrc       = bytes.NewReader(withTrailer)
-			bbSrc       = bytes.NewBuffer(append([]byte(nil), withTrailer...))
-			streamDec   = NewDecoder(streamSrc)
-			brDec       = NewDecoder(brSrc)
-			bbDec       = NewDecoder(bbSrc)
-			streamOut   map[string]uint64
-			brOut       map[string]uint64
-			bbOut       map[string]uint64
-			streamAfter string
-			brAfter     string
-			bbAfter     string
-			err         error
-		)
-
-		if err = streamDec.Decode(&streamOut); err != nil {
-			t.Fatalf("stream Decode = %v", err)
-		}
-
-		if err = brDec.Decode(&brOut); err != nil {
-			t.Fatalf("bytes.Reader Decode = %v", err)
-		}
-
-		if err = bbDec.Decode(&bbOut); err != nil {
-			t.Fatalf("bytes.Buffer Decode = %v", err)
-		}
-
-		if !reflect.DeepEqual(brOut, streamOut) || !reflect.DeepEqual(bbOut, streamOut) {
-			t.Fatalf("map[string]uint64 mismatch: br=%v bb=%v stream=%v", brOut, bbOut, streamOut)
-		}
-
-		if err = streamDec.Decode(&streamAfter); err != nil || streamAfter != "after" {
-			t.Fatalf("stream trailing = (%q, %v)", streamAfter, err)
-		}
-
-		if err = brDec.Decode(&brAfter); err != nil || brAfter != "after" {
-			t.Fatalf("bytes.Reader trailing = (%q, %v)", brAfter, err)
-		}
-
-		if err = bbDec.Decode(&bbAfter); err != nil || bbAfter != "after" {
-			t.Fatalf("bytes.Buffer trailing = (%q, %v)", bbAfter, err)
-		}
-
-		var errorCases = []struct {
-			name string
-			wire []byte
-		}{
-			{name: "negfix -1", wire: []byte{0x81, 0xa1, 'k', 0xff, 0x01}},
-			{name: "negfix -32", wire: []byte{0x81, 0xa1, 'k', 0xe0, 0x01}},
-			{name: "int8 -1", wire: []byte{0x81, 0xa1, 'k', 0xd0, 0xff, 0x01}},
-			{name: "int16 -1", wire: []byte{0x81, 0xa1, 'k', 0xd1, 0xff, 0xff, 0x01}},
-			{name: "int32 -1", wire: []byte{0x81, 0xa1, 'k', 0xd2, 0xff, 0xff, 0xff, 0xff, 0x01}},
-			{name: "int64 MinInt64", wire: []byte{0x81, 0xa1, 'k', 0xd3, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x01}},
-			{name: "0xc1 header", wire: []byte{0xc1, 0x01}},
-			{name: "0xc1 key", wire: []byte{0x81, 0xc1, 0x01}},
-			{name: "0xc1 value", wire: []byte{0x81, 0xa1, 'k', 0xc1, 0x01}},
-			{name: "int key", wire: []byte{0x81, 0x01, 0x02}},
-			{name: "nil value", wire: []byte{0x81, 0xa1, 'k', 0xc0, 0x01}},
-			{name: "bool value", wire: []byte{0x81, 0xa1, 'k', 0xc2, 0x01}},
-			{name: "float64 value", wire: []byte{0x81, 0xa1, 'k', 0xcb, 0, 0, 0, 0, 0, 0, 0, 0}},
-			{name: "ext value", wire: []byte{0x81, 0xa1, 'k', 0xd4, 0x01, 0x02}},
-		}
-
-		for _, tc := range errorCases {
-			t.Run(tc.name, func(t *testing.T) {
-				var (
-					sSrc = &decoderTestReader{data: tc.wire, maxRead: 2}
-					rSrc = bytes.NewReader(tc.wire)
-					bSrc = bytes.NewBuffer(append([]byte(nil), tc.wire...))
-					sOut map[string]uint64
-					rOut map[string]uint64
-					bOut map[string]uint64
-					sErr = NewDecoder(sSrc).Decode(&sOut)
-					rErr = NewDecoder(rSrc).Decode(&rOut)
-					bErr = NewDecoder(bSrc).Decode(&bOut)
-				)
-
-				assertSafetyMapErrorParity(t, "bytes.Reader/"+tc.name, rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
-				assertSafetyMapErrorParity(t, "bytes.Buffer/"+tc.name, bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
-			})
-		}
-
-		t.Run("truncation at every byte offset", func(t *testing.T) {
-			var sample = []byte{0x82, 0xd9, 0x03, 'k', 'e', 'y', 0xcf, 0, 0, 0, 0, 0, 0, 0, 0x05, 0xa1, 'b', 0x01}
-			for cut := 0; cut < len(sample); cut++ {
-				var (
-					prefix = sample[:cut]
-					sSrc   = &decoderTestReader{data: prefix, maxRead: 2}
-					rSrc   = bytes.NewReader(prefix)
-					bSrc   = bytes.NewBuffer(append([]byte(nil), prefix...))
-					sOut   map[string]uint64
-					rOut   map[string]uint64
-					bOut   map[string]uint64
-					sErr   = NewDecoder(sSrc).Decode(&sOut)
-					rErr   = NewDecoder(rSrc).Decode(&rOut)
-					bErr   = NewDecoder(bSrc).Decode(&bOut)
-				)
-
-				assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Reader/cut=%d", cut), rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
-				assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Buffer/cut=%d", cut), bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
-			}
-		})
-	})
-
-	t.Run("map[string]float64 wire and tag parity", func(t *testing.T) {
-		var (
-			wire          = appendSafetyMapHeader(nil, 17)
-			buf64         [8]byte
-			buf32         [4]byte
-			appendF64Bits = func(k string, bits uint64) {
-				binary.BigEndian.PutUint64(buf64[:], bits)
-				wire = appendSafetyString(wire, k)
-				wire = append(wire, 0xcb)
-				wire = append(wire, buf64[:]...)
-			}
-			appendF32Bits = func(k string, bits uint32) {
-				binary.BigEndian.PutUint32(buf32[:], bits)
-				wire = appendSafetyString(wire, k)
-				wire = append(wire, 0xca)
-				wire = append(wire, buf32[:]...)
-			}
-		)
-
-		appendF64Bits("f64-poszero", math.Float64bits(0))
-		appendF64Bits("f64-negzero", math.Float64bits(math.Copysign(0, -1)))
-		appendF64Bits("f64-val", math.Float64bits(-3.25))
-		appendF64Bits("f64-posinf", math.Float64bits(math.Inf(1)))
-		appendF64Bits("f64-neginf", math.Float64bits(math.Inf(-1)))
-		appendF64Bits("f64-max", math.Float64bits(math.MaxFloat64))
-		appendF64Bits("f64-subnormal", math.Float64bits(math.SmallestNonzeroFloat64))
-		appendF64Bits("f64-qnan", 0x7ff8000000000005)
-		appendF64Bits("f64-snan", 0x7ff0000000000001)
-		appendF32Bits("f32-poszero", math.Float32bits(0))
-		appendF32Bits("f32-negzero", math.Float32bits(float32(math.Copysign(0, -1))))
-		appendF32Bits("f32-val", math.Float32bits(1.5))
-		appendF32Bits("f32-posinf", math.Float32bits(float32(math.Inf(1))))
-		appendF32Bits("f32-neginf", math.Float32bits(float32(math.Inf(-1))))
-		appendF32Bits("f32-nan", 0x7fc00003)
-		appendF64Bits(str8Key, math.Float64bits(42.5))
-		appendF32Bits(longKey, math.Float32bits(-0.5))
-
-		var (
-			withTrailer = append(append([]byte(nil), wire...), trailer...)
-			streamSrc   = &decoderTestReader{data: withTrailer, maxRead: 2}
-			brSrc       = bytes.NewReader(withTrailer)
-			bbSrc       = bytes.NewBuffer(append([]byte(nil), withTrailer...))
-			streamDec   = NewDecoder(streamSrc)
-			brDec       = NewDecoder(brSrc)
-			bbDec       = NewDecoder(bbSrc)
-			streamOut   map[string]float64
-			brOut       map[string]float64
-			bbOut       map[string]float64
-			streamAfter string
-			brAfter     string
-			bbAfter     string
-			err         error
-		)
-
-		if err = streamDec.Decode(&streamOut); err != nil {
-			t.Fatalf("stream Decode = %v", err)
-		}
-
-		if err = brDec.Decode(&brOut); err != nil {
-			t.Fatalf("bytes.Reader Decode = %v", err)
-		}
-
-		if err = bbDec.Decode(&bbOut); err != nil {
-			t.Fatalf("bytes.Buffer Decode = %v", err)
-		}
-
-		compareConcreteMapFloat64(t, "bytes.Reader", brOut, streamOut)
-		compareConcreteMapFloat64(t, "bytes.Buffer", bbOut, streamOut)
-		if !math.Signbit(brOut["f64-negzero"]) || !math.Signbit(brOut["f32-negzero"]) {
-			t.Fatal("negative zero sign bit not preserved")
-		}
-
-		if math.Float64bits(brOut["f64-qnan"]) != 0x7ff8000000000005 {
-			t.Fatalf("f64 qNaN bits = %016x", math.Float64bits(brOut["f64-qnan"]))
-		}
-
-		if math.Float64bits(brOut["f64-snan"]) != 0x7ff0000000000001 {
-			t.Fatalf("f64 sNaN bits = %016x", math.Float64bits(brOut["f64-snan"]))
-		}
-
-		if !math.IsNaN(brOut["f32-nan"]) {
-			t.Fatalf("f32 NaN did not widen to NaN: %v", brOut["f32-nan"])
-		}
-
-		if err = streamDec.Decode(&streamAfter); err != nil || streamAfter != "after" {
-			t.Fatalf("stream trailing = (%q, %v)", streamAfter, err)
-		}
-
-		if err = brDec.Decode(&brAfter); err != nil || brAfter != "after" {
-			t.Fatalf("bytes.Reader trailing = (%q, %v)", brAfter, err)
-		}
-
-		if err = bbDec.Decode(&bbAfter); err != nil || bbAfter != "after" {
-			t.Fatalf("bytes.Buffer trailing = (%q, %v)", bbAfter, err)
-		}
-
-		var errorCases = []struct {
-			name string
-			wire []byte
-		}{
-			{name: "int fixint value", wire: []byte{0x81, 0xa1, 'k', 0x01, 0x02}},
-			{name: "int64 value", wire: []byte{0x81, 0xa1, 'k', 0xd3, 0, 0, 0, 0, 0, 0, 0, 0x01}},
-			{name: "0xc1 header", wire: []byte{0xc1, 0x01}},
-			{name: "0xc1 key", wire: []byte{0x81, 0xc1, 0x01}},
-			{name: "0xc1 value", wire: []byte{0x81, 0xa1, 'k', 0xc1, 0x01}},
-			{name: "int key", wire: []byte{0x81, 0x01, 0xcb, 0, 0, 0, 0, 0, 0, 0, 0}},
-			{name: "nil value", wire: []byte{0x81, 0xa1, 'k', 0xc0, 0x01}},
-			{name: "bool value", wire: []byte{0x81, 0xa1, 'k', 0xc3, 0x01}},
-			{name: "ext value", wire: []byte{0x81, 0xa1, 'k', 0xd4, 0x01, 0x02}},
-		}
-
-		for _, tc := range errorCases {
-			t.Run(tc.name, func(t *testing.T) {
-				var (
-					sSrc = &decoderTestReader{data: tc.wire, maxRead: 2}
-					rSrc = bytes.NewReader(tc.wire)
-					bSrc = bytes.NewBuffer(append([]byte(nil), tc.wire...))
-					sOut map[string]float64
-					rOut map[string]float64
-					bOut map[string]float64
-					sErr = NewDecoder(sSrc).Decode(&sOut)
-					rErr = NewDecoder(rSrc).Decode(&rOut)
-					bErr = NewDecoder(bSrc).Decode(&bOut)
-				)
-
-				assertSafetyMapErrorParity(t, "bytes.Reader/"+tc.name, rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
-				assertSafetyMapErrorParity(t, "bytes.Buffer/"+tc.name, bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
-			})
-		}
-
-		t.Run("truncation at every byte offset", func(t *testing.T) {
-			var sample = []byte{0x82, 0xa1, 'a', 0xca, 0x3f, 0x80, 0, 0, 0xa1, 'b', 0xcb, 0x40, 0, 0, 0, 0, 0, 0, 0}
-			for cut := 0; cut < len(sample); cut++ {
-				var (
-					prefix = sample[:cut]
-					sSrc   = &decoderTestReader{data: prefix, maxRead: 2}
-					rSrc   = bytes.NewReader(prefix)
-					bSrc   = bytes.NewBuffer(append([]byte(nil), prefix...))
-					sOut   map[string]float64
-					rOut   map[string]float64
-					bOut   map[string]float64
-					sErr   = NewDecoder(sSrc).Decode(&sOut)
-					rErr   = NewDecoder(rSrc).Decode(&rOut)
-					bErr   = NewDecoder(bSrc).Decode(&bOut)
-				)
-
-				assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Reader/cut=%d", cut), rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
-				assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Buffer/cut=%d", cut), bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
-			}
-		})
-	})
-
-	t.Run("map[string]bool wire and tag parity", func(t *testing.T) {
-		var wire = appendSafetyMapHeader(nil, 5)
-		wire = appendSafetyString(wire, "")
-		wire = append(wire, 0xc2)
-		wire = appendSafetyString(wire, "yes")
-		wire = append(wire, 0xc3)
-		wire = appendSafetyString(wire, "no")
-		wire = append(wire, 0xc2)
-		wire = appendSafetyString(wire, str8Key)
-		wire = append(wire, 0xc3)
-		wire = appendSafetyString(wire, longKey)
-		wire = append(wire, 0xc2)
-
-		var (
-			withTrailer = append(append([]byte(nil), wire...), trailer...)
-			streamSrc   = &decoderTestReader{data: withTrailer, maxRead: 2}
-			brSrc       = bytes.NewReader(withTrailer)
-			bbSrc       = bytes.NewBuffer(append([]byte(nil), withTrailer...))
-			streamDec   = NewDecoder(streamSrc)
-			brDec       = NewDecoder(brSrc)
-			bbDec       = NewDecoder(bbSrc)
-			streamOut   map[string]bool
-			brOut       map[string]bool
-			bbOut       map[string]bool
-			streamAfter string
-			brAfter     string
-			bbAfter     string
-			err         error
-		)
-
-		if err = streamDec.Decode(&streamOut); err != nil {
-			t.Fatalf("stream Decode = %v", err)
-		}
-
-		if err = brDec.Decode(&brOut); err != nil {
-			t.Fatalf("bytes.Reader Decode = %v", err)
-		}
-
-		if err = bbDec.Decode(&bbOut); err != nil {
-			t.Fatalf("bytes.Buffer Decode = %v", err)
-		}
-
-		if !reflect.DeepEqual(brOut, streamOut) || !reflect.DeepEqual(bbOut, streamOut) {
-			t.Fatalf("map[string]bool mismatch: br=%v bb=%v stream=%v", brOut, bbOut, streamOut)
-		}
-
-		if err = streamDec.Decode(&streamAfter); err != nil || streamAfter != "after" {
-			t.Fatalf("stream trailing = (%q, %v)", streamAfter, err)
-		}
-
-		if err = brDec.Decode(&brAfter); err != nil || brAfter != "after" {
-			t.Fatalf("bytes.Reader trailing = (%q, %v)", brAfter, err)
-		}
-
-		if err = bbDec.Decode(&bbAfter); err != nil || bbAfter != "after" {
-			t.Fatalf("bytes.Buffer trailing = (%q, %v)", bbAfter, err)
-		}
-
-		var errorCases = []struct {
-			name string
-			wire []byte
-		}{
-			{name: "int 0 value", wire: []byte{0x81, 0xa1, 'k', 0x00, 0x01}},
-			{name: "int 1 value", wire: []byte{0x81, 0xa1, 'k', 0x01, 0x01}},
-			{name: "0xc1 header", wire: []byte{0xc1, 0x01}},
-			{name: "0xc1 key", wire: []byte{0x81, 0xc1, 0xc2}},
-			{name: "0xc1 value", wire: []byte{0x81, 0xa1, 'k', 0xc1, 0x01}},
-			{name: "int key", wire: []byte{0x81, 0x01, 0xc2}},
-			{name: "nil value", wire: []byte{0x81, 0xa1, 'k', 0xc0, 0x01}},
-			{name: "string value", wire: []byte{0x81, 0xa1, 'k', 0xa1, 't'}},
-			{name: "ext value", wire: []byte{0x81, 0xa1, 'k', 0xd4, 0x01, 0x02}},
-		}
-
-		for _, tc := range errorCases {
-			t.Run(tc.name, func(t *testing.T) {
-				var (
-					sSrc = &decoderTestReader{data: tc.wire, maxRead: 2}
-					rSrc = bytes.NewReader(tc.wire)
-					bSrc = bytes.NewBuffer(append([]byte(nil), tc.wire...))
-					sOut map[string]bool
-					rOut map[string]bool
-					bOut map[string]bool
-					sErr = NewDecoder(sSrc).Decode(&sOut)
-					rErr = NewDecoder(rSrc).Decode(&rOut)
-					bErr = NewDecoder(bSrc).Decode(&bOut)
-				)
-
-				assertSafetyMapErrorParity(t, "bytes.Reader/"+tc.name, rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
-				assertSafetyMapErrorParity(t, "bytes.Buffer/"+tc.name, bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
-			})
-		}
-
-		t.Run("truncation at every byte offset", func(t *testing.T) {
-			var sample = []byte{0x82, 0xd9, 0x02, 'k', '1', 0xc3, 0xa2, 'k', '2', 0xc2}
-			for cut := 0; cut < len(sample); cut++ {
-				var (
-					prefix = sample[:cut]
-					sSrc   = &decoderTestReader{data: prefix, maxRead: 2}
-					rSrc   = bytes.NewReader(prefix)
-					bSrc   = bytes.NewBuffer(append([]byte(nil), prefix...))
-					sOut   map[string]bool
-					rOut   map[string]bool
-					bOut   map[string]bool
-					sErr   = NewDecoder(sSrc).Decode(&sOut)
-					rErr   = NewDecoder(rSrc).Decode(&rOut)
-					bErr   = NewDecoder(bSrc).Decode(&bOut)
-				)
-
-				assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Reader/cut=%d", cut), rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
-				assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Buffer/cut=%d", cut), bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
-			}
-		})
-	})
-
-	t.Run("map[string]int64 wire and tag parity", func(t *testing.T) {
-		var (
-			wire   = appendSafetyMapHeader(nil, 15)
-			buf64  [8]byte
-			buf32  [4]byte
-			buf16  [2]byte
-			u32val uint32 = math.MaxUint32
-			u64val uint64 = math.MaxInt64
-			i32val int32  = math.MinInt32
-			i64val int64  = math.MinInt64
-		)
-
-		wire = appendSafetyString(wire, "")
-		wire = append(wire, 0x00)
-		wire = appendSafetyString(wire, "posfix")
-		wire = append(wire, 0x7f)
-		wire = appendSafetyString(wire, "negfix-min")
-		wire = append(wire, 0xe0)
-		wire = appendSafetyString(wire, "negfix-one")
-		wire = append(wire, 0xff)
-		wire = appendSafetyString(wire, "u8")
-		wire = append(wire, 0xcc, 0xff)
-		binary.BigEndian.PutUint16(buf16[:], 0xffff)
-		wire = appendSafetyString(wire, "u16")
-		wire = append(wire, 0xcd)
-		wire = append(wire, buf16[:]...)
-		binary.BigEndian.PutUint32(buf32[:], u32val)
-		wire = appendSafetyString(wire, "u32")
-		wire = append(wire, 0xce)
-		wire = append(wire, buf32[:]...)
-		binary.BigEndian.PutUint64(buf64[:], u64val)
-		wire = appendSafetyString(wire, "u64")
-		wire = append(wire, 0xcf)
-		wire = append(wire, buf64[:]...)
-		wire = appendSafetyString(wire, "i8")
-		wire = append(wire, 0xd0, 0x80)
-		binary.BigEndian.PutUint16(buf16[:], 0x8000)
-		wire = appendSafetyString(wire, "i16")
-		wire = append(wire, 0xd1)
-		wire = append(wire, buf16[:]...)
-		binary.BigEndian.PutUint32(buf32[:], uint32(i32val))
-		wire = appendSafetyString(wire, "i32")
-		wire = append(wire, 0xd2)
-		wire = append(wire, buf32[:]...)
-		binary.BigEndian.PutUint64(buf64[:], uint64(i64val))
-		wire = appendSafetyString(wire, "i64")
-		wire = append(wire, 0xd3)
-		wire = append(wire, buf64[:]...)
-		wire = appendSafetyString(wire, str8Key)
-		wire = append(wire, 0x2a)
-		wire = appendSafetyString(wire, str16Key)
-		wire = append(wire, 0xfb)
-		wire = append(wire, 0xdb, 0x00, 0x00, 0x01, 0x2c)
-		wire = append(wire, longKey...)
-		wire = append(wire, 0x07)
-
-		var (
-			withTrailer = append(append([]byte(nil), wire...), trailer...)
-			streamSrc   = &decoderTestReader{data: withTrailer, maxRead: 2}
-			brSrc       = bytes.NewReader(withTrailer)
-			bbSrc       = bytes.NewBuffer(append([]byte(nil), withTrailer...))
-			streamDec   = NewDecoder(streamSrc)
-			brDec       = NewDecoder(brSrc)
-			bbDec       = NewDecoder(bbSrc)
-			streamOut   map[string]int64
-			brOut       map[string]int64
-			bbOut       map[string]int64
-			streamAfter string
-			brAfter     string
-			bbAfter     string
-			err         error
-		)
-
-		if err = streamDec.Decode(&streamOut); err != nil {
-			t.Fatalf("stream Decode = %v", err)
-		}
-
-		if err = brDec.Decode(&brOut); err != nil {
-			t.Fatalf("bytes.Reader Decode = %v", err)
-		}
-
-		if err = bbDec.Decode(&bbOut); err != nil {
-			t.Fatalf("bytes.Buffer Decode = %v", err)
-		}
-
-		if !reflect.DeepEqual(brOut, streamOut) || !reflect.DeepEqual(bbOut, streamOut) {
-			t.Fatalf("map[string]int64 mismatch: br=%v bb=%v stream=%v", brOut, bbOut, streamOut)
-		}
-
-		if err = streamDec.Decode(&streamAfter); err != nil || streamAfter != "after" {
-			t.Fatalf("stream trailing = (%q, %v)", streamAfter, err)
-		}
-
-		if err = brDec.Decode(&brAfter); err != nil || brAfter != "after" {
-			t.Fatalf("bytes.Reader trailing = (%q, %v)", brAfter, err)
-		}
-
-		if err = bbDec.Decode(&bbAfter); err != nil || bbAfter != "after" {
-			t.Fatalf("bytes.Buffer trailing = (%q, %v)", bbAfter, err)
-		}
-
-		var multi = make(map[string]int64, 48)
-		for index := 0; index < 48; index++ {
-			multi[fmt.Sprintf("entry-%02d", index)] = int64(index)*300 - 5000
-		}
-
-		var multiBuf bytes.Buffer
-		if err = NewEncoder(&multiBuf).Encode(multi); err != nil {
-			t.Fatal(err)
-		}
-
-		var (
-			multiWire = multiBuf.Bytes()
-			multiBR   map[string]int64
-			multiBB   map[string]int64
-			multiSR   map[string]int64
-		)
-
-		if err = NewDecoder(&decoderTestReader{data: multiWire, maxRead: 2}).Decode(&multiSR); err != nil || !reflect.DeepEqual(multiSR, multi) {
-			t.Fatalf("multi-refill stream = (%d, %v)", len(multiSR), err)
-		}
-
-		if err = NewDecoder(bytes.NewReader(multiWire)).Decode(&multiBR); err != nil || !reflect.DeepEqual(multiBR, multi) {
-			t.Fatalf("multi-refill bytes.Reader = (%d, %v)", len(multiBR), err)
-		}
-
-		if err = NewDecoder(bytes.NewBuffer(append([]byte(nil), multiWire...))).Decode(&multiBB); err != nil || !reflect.DeepEqual(multiBB, multi) {
-			t.Fatalf("multi-refill bytes.Buffer = (%d, %v)", len(multiBB), err)
-		}
-
-		var refillOverflow = appendSafetyMapHeader(nil, 10)
-		for index := 0; index < 9; index++ {
-			refillOverflow = appendSafetyString(refillOverflow, fmt.Sprintf("pad-%02d-%s", index, strings.Repeat("x", 24)))
-			refillOverflow = append(refillOverflow, byte(index))
-		}
-
-		refillOverflow = appendSafetyString(refillOverflow, "overflow")
-		refillOverflow = append(refillOverflow, 0xcf, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x01)
-
-		var errorCases = []struct {
-			name string
-			wire []byte
-		}{
-			{name: "uint64 overflow MaxInt64+1", wire: []byte{0x81, 0xa1, 'k', 0xcf, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x01}},
-			{name: "uint64 overflow MaxUint64", wire: []byte{0x81, 0xa1, 'k', 0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01}},
-			{name: "refill boundary uint64 overflow", wire: refillOverflow},
-			{name: "0xc1 header", wire: []byte{0xc1, 0x01}},
-			{name: "0xc1 key", wire: []byte{0x81, 0xc1, 0x01}},
-			{name: "0xc1 value", wire: []byte{0x81, 0xa1, 'k', 0xc1, 0x01}},
-			{name: "int key", wire: []byte{0x81, 0x01, 0x02}},
-			{name: "nil key", wire: []byte{0x81, 0xc0, 0x02}},
-			{name: "ext key", wire: []byte{0x81, 0xd4, 0x01, 0x02}},
-			{name: "nil value", wire: []byte{0x81, 0xa1, 'k', 0xc0, 0x01}},
-			{name: "bool value", wire: []byte{0x81, 0xa1, 'k', 0xc3, 0x01}},
-			{name: "float64 value", wire: []byte{0x81, 0xa1, 'k', 0xcb, 0, 0, 0, 0, 0, 0, 0, 0}},
-			{name: "string value", wire: []byte{0x81, 0xa1, 'k', 0xa1, 'v'}},
-			{name: "ext value", wire: []byte{0x81, 0xa1, 'k', 0xd4, 0x01, 0x02}},
-		}
-
-		for _, tc := range errorCases {
-			t.Run(tc.name, func(t *testing.T) {
-				var (
-					sSrc = &decoderTestReader{data: tc.wire, maxRead: 2}
-					rSrc = bytes.NewReader(tc.wire)
-					bSrc = bytes.NewBuffer(append([]byte(nil), tc.wire...))
-					sOut map[string]int64
-					rOut map[string]int64
-					bOut map[string]int64
-					sErr = NewDecoder(sSrc).Decode(&sOut)
-					rErr = NewDecoder(rSrc).Decode(&rOut)
-					bErr = NewDecoder(bSrc).Decode(&bOut)
-				)
-
-				assertSafetyMapErrorParity(t, "bytes.Reader/"+tc.name, rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
-				assertSafetyMapErrorParity(t, "bytes.Buffer/"+tc.name, bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
-			})
-		}
-
-		t.Run("key MaxPayloadBytes limit", func(t *testing.T) {
+	}
+
+	t.Run("truncation at every byte offset", func(t *testing.T) {
+		var sample = []byte{0x82, 0xd9, 0x03, 'k', 'e', 'y', 0xd9, 0x03, 'v', 'a', 'l', 0xa1, 'b', 0xa2, 'o', 'k'}
+		for cut := 0; cut < len(sample); cut++ {
 			var (
-				limitWire = []byte{0x81, 0xa5, 'h', 'e', 'l', 'l', 'o', 0x01}
-				sSrc      = &decoderTestReader{data: limitWire, maxRead: 2}
-				rSrc      = bytes.NewReader(limitWire)
-				bSrc      = bytes.NewBuffer(append([]byte(nil), limitWire...))
-				sDec      = NewDecoder(sSrc)
-				rDec      = NewDecoder(rSrc)
-				bDec      = NewDecoder(bSrc)
-				sOut      map[string]int64
-				rOut      map[string]int64
-				bOut      map[string]int64
+				prefix = sample[:cut]
+				sSrc   = &decoderTestReader{data: prefix, maxRead: 2}
+				rSrc   = bytes.NewReader(prefix)
+				bSrc   = bytes.NewBuffer(append([]byte(nil), prefix...))
+				sOut   map[string]string
+				rOut   map[string]string
+				bOut   map[string]string
+				sErr   = NewDecoder(sSrc).Decode(&sOut)
+				rErr   = NewDecoder(rSrc).Decode(&rOut)
+				bErr   = NewDecoder(bSrc).Decode(&bOut)
 			)
 
-			_ = sDec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 4})
-			_ = rDec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 4})
-			_ = bDec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 4})
+			assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Reader/cut=%d", cut), rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
+			assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Buffer/cut=%d", cut), bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
+		}
+	})
+}
 
+func testDecodedMapReuse(t *testing.T) {
+	var sources = []struct {
+		name  string
+		build func(wire []byte) io.Reader
+	}{
+		{name: "streaming", build: func(wire []byte) (inputReader io.Reader) { return &decoderTestReader{data: wire, maxRead: 2} }},
+		{name: "bytesReader", build: func(wire []byte) (inputReader io.Reader) { return bytes.NewReader(wire) }},
+		{name: "bytesBuffer", build: func(wire []byte) (inputReader io.Reader) { return bytes.NewBuffer(append([]byte(nil), wire...)) }},
+	}
+
+	for _, src := range sources {
+		t.Run(src.name, func(t *testing.T) {
 			var (
-				sErr = sDec.Decode(&sOut)
-				rErr = rDec.Decode(&rOut)
-				bErr = bDec.Decode(&bOut)
+				intMap    = map[string]int{"stale": 1}
+				intPtr    = reflect.ValueOf(intMap).Pointer()
+				uintMap   = map[string]uint64{"stale": 1}
+				uintPtr   = reflect.ValueOf(uintMap).Pointer()
+				floatMap  = map[string]float64{"stale": 1.5}
+				floatPtr  = reflect.ValueOf(floatMap).Pointer()
+				boolMap   = map[string]bool{"stale": true}
+				boolPtr   = reflect.ValueOf(boolMap).Pointer()
+				intWire   = []byte{0x81, 0xa1, 'a', 0x07}
+				uintWire  = []byte{0x81, 0xa1, 'a', 0x09}
+				floatWire = []byte{0x81, 0xa1, 'a', 0xca, 0x3f, 0x80, 0, 0}
+				boolWire  = []byte{0x81, 0xa1, 'a', 0xc3}
+				emptyWire = []byte{0x80}
+				nilWire   = []byte{0xc0}
+				nilInt    map[string]int
+				nilUint   map[string]uint64
+				nilFloat  map[string]float64
+				nilBool   map[string]bool
+				err       error
 			)
 
-			if !errors.Is(sErr, ErrLimitExceeded) {
-				t.Fatalf("expected ErrLimitExceeded, got %v", sErr)
+			if err = NewDecoder(src.build(intWire)).Decode(&intMap); err != nil {
+				t.Fatal(err)
 			}
 
-			assertSafetyMapErrorParity(t, "bytes.Reader/limit", rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
-			assertSafetyMapErrorParity(t, "bytes.Buffer/limit", bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
-		})
+			if reflect.ValueOf(intMap).Pointer() != intPtr || len(intMap) != 1 || intMap["a"] != 7 {
+				t.Fatalf("map[string]int reuse failed: %v", intMap)
+			}
 
-		t.Run("truncation at every byte offset", func(t *testing.T) {
-			var sample = []byte{0x82, 0xd9, 0x03, 'k', 'e', 'y', 0xcf, 0, 0, 0, 0, 0, 0, 0, 0x05, 0xa1, 'b', 0x01}
-			for cut := 0; cut < len(sample); cut++ {
-				var (
-					prefix = sample[:cut]
-					sSrc   = &decoderTestReader{data: prefix, maxRead: 2}
-					rSrc   = bytes.NewReader(prefix)
-					bSrc   = bytes.NewBuffer(append([]byte(nil), prefix...))
-					sOut   map[string]int64
-					rOut   map[string]int64
-					bOut   map[string]int64
-					sErr   = NewDecoder(sSrc).Decode(&sOut)
-					rErr   = NewDecoder(rSrc).Decode(&rOut)
-					bErr   = NewDecoder(bSrc).Decode(&bOut)
-				)
+			if err = NewDecoder(src.build(emptyWire)).Decode(&intMap); err != nil || intMap == nil || len(intMap) != 0 || reflect.ValueOf(intMap).Pointer() != intPtr {
+				t.Fatalf("map[string]int empty reuse failed: %v %v", intMap, err)
+			}
 
-				assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Reader/cut=%d", cut), rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
-				assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Buffer/cut=%d", cut), bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
+			if err = NewDecoder(src.build(nilWire)).Decode(&intMap); err != nil || intMap != nil {
+				t.Fatalf("map[string]int nil decode failed: %v %v", intMap, err)
+			}
+
+			if err = NewDecoder(src.build(emptyWire)).Decode(&nilInt); err != nil || nilInt == nil || len(nilInt) != 0 {
+				t.Fatalf("map[string]int empty into nil failed: %v %v", nilInt, err)
+			}
+
+			if err = NewDecoder(src.build(uintWire)).Decode(&uintMap); err != nil {
+				t.Fatal(err)
+			}
+
+			if reflect.ValueOf(uintMap).Pointer() != uintPtr || len(uintMap) != 1 || uintMap["a"] != 9 {
+				t.Fatalf("map[string]uint64 reuse failed: %v", uintMap)
+			}
+
+			if err = NewDecoder(src.build(emptyWire)).Decode(&uintMap); err != nil || uintMap == nil || len(uintMap) != 0 || reflect.ValueOf(uintMap).Pointer() != uintPtr {
+				t.Fatalf("map[string]uint64 empty reuse failed: %v %v", uintMap, err)
+			}
+
+			if err = NewDecoder(src.build(nilWire)).Decode(&uintMap); err != nil || uintMap != nil {
+				t.Fatalf("map[string]uint64 nil decode failed: %v %v", uintMap, err)
+			}
+
+			if err = NewDecoder(src.build(emptyWire)).Decode(&nilUint); err != nil || nilUint == nil || len(nilUint) != 0 {
+				t.Fatalf("map[string]uint64 empty into nil failed: %v %v", nilUint, err)
+			}
+
+			if err = NewDecoder(src.build(floatWire)).Decode(&floatMap); err != nil {
+				t.Fatal(err)
+			}
+
+			if reflect.ValueOf(floatMap).Pointer() != floatPtr || len(floatMap) != 1 || floatMap["a"] != 1.0 {
+				t.Fatalf("map[string]float64 reuse failed: %v", floatMap)
+			}
+
+			if err = NewDecoder(src.build(emptyWire)).Decode(&floatMap); err != nil || floatMap == nil || len(floatMap) != 0 || reflect.ValueOf(floatMap).Pointer() != floatPtr {
+				t.Fatalf("map[string]float64 empty reuse failed: %v %v", floatMap, err)
+			}
+
+			if err = NewDecoder(src.build(nilWire)).Decode(&floatMap); err != nil || floatMap != nil {
+				t.Fatalf("map[string]float64 nil decode failed: %v %v", floatMap, err)
+			}
+
+			if err = NewDecoder(src.build(emptyWire)).Decode(&nilFloat); err != nil || nilFloat == nil || len(nilFloat) != 0 {
+				t.Fatalf("map[string]float64 empty into nil failed: %v %v", nilFloat, err)
+			}
+
+			if err = NewDecoder(src.build(boolWire)).Decode(&boolMap); err != nil {
+				t.Fatal(err)
+			}
+
+			if reflect.ValueOf(boolMap).Pointer() != boolPtr || len(boolMap) != 1 || !boolMap["a"] {
+				t.Fatalf("map[string]bool reuse failed: %v", boolMap)
+			}
+
+			if err = NewDecoder(src.build(emptyWire)).Decode(&boolMap); err != nil || boolMap == nil || len(boolMap) != 0 || reflect.ValueOf(boolMap).Pointer() != boolPtr {
+				t.Fatalf("map[string]bool empty reuse failed: %v %v", boolMap, err)
+			}
+
+			if err = NewDecoder(src.build(nilWire)).Decode(&boolMap); err != nil || boolMap != nil {
+				t.Fatalf("map[string]bool nil decode failed: %v %v", boolMap, err)
+			}
+
+			if err = NewDecoder(src.build(emptyWire)).Decode(&nilBool); err != nil || nilBool == nil || len(nilBool) != 0 {
+				t.Fatalf("map[string]bool empty into nil failed: %v %v", nilBool, err)
 			}
 		})
-	})
+	}
+}
 
-	t.Run("map[string]string wire and tag parity", func(t *testing.T) {
-		var (
-			wire   = appendSafetyMapHeader(nil, 7)
-			str8V  = strings.Repeat("v", 40)
-			str16V = strings.Repeat("w", 260)
-			str32V = strings.Repeat("z", 300)
-		)
-
-		wire = appendSafetyString(wire, "")
-		wire = appendSafetyString(wire, "")
-		wire = appendSafetyString(wire, "fix")
-		wire = appendSafetyString(wire, "hello")
-		wire = appendSafetyString(wire, "raw-bytes")
-		wire = appendSafetyString(wire, "\xff\xfe\x00\x80")
-		wire = appendSafetyString(wire, str8Key)
-		wire = appendSafetyString(wire, str8V)
-		wire = appendSafetyString(wire, str16Key)
-		wire = appendSafetyString(wire, str16V)
-		wire = append(wire, 0xdb, 0x00, 0x00, 0x01, 0x2c)
-		wire = append(wire, longKey...)
-		wire = append(wire, 0xdb, 0x00, 0x00, 0x01, 0x2c)
-		wire = append(wire, str32V...)
-		wire = appendSafetyString(wire, "tail")
-		wire = appendSafetyString(wire, "end")
-
-		var (
-			withTrailer = append(append([]byte(nil), wire...), trailer...)
-			streamSrc   = &decoderTestReader{data: withTrailer, maxRead: 2}
-			brSrc       = bytes.NewReader(withTrailer)
-			bbSrc       = bytes.NewBuffer(append([]byte(nil), withTrailer...))
-			streamDec   = NewDecoder(streamSrc)
-			brDec       = NewDecoder(brSrc)
-			bbDec       = NewDecoder(bbSrc)
-			streamOut   map[string]string
-			brOut       map[string]string
-			bbOut       map[string]string
-			streamAfter string
-			brAfter     string
-			bbAfter     string
-			err         error
-		)
-
-		if err = streamDec.Decode(&streamOut); err != nil {
-			t.Fatalf("stream Decode = %v", err)
-		}
-
-		if err = brDec.Decode(&brOut); err != nil {
-			t.Fatalf("bytes.Reader Decode = %v", err)
-		}
-
-		if err = bbDec.Decode(&bbOut); err != nil {
-			t.Fatalf("bytes.Buffer Decode = %v", err)
-		}
-
-		if !reflect.DeepEqual(brOut, streamOut) || !reflect.DeepEqual(bbOut, streamOut) {
-			t.Fatalf("map[string]string mismatch: br=%v bb=%v stream=%v", brOut, bbOut, streamOut)
-		}
-
-		if err = streamDec.Decode(&streamAfter); err != nil || streamAfter != "after" {
-			t.Fatalf("stream trailing = (%q, %v)", streamAfter, err)
-		}
-
-		if err = brDec.Decode(&brAfter); err != nil || brAfter != "after" {
-			t.Fatalf("bytes.Reader trailing = (%q, %v)", brAfter, err)
-		}
-
-		if err = bbDec.Decode(&bbAfter); err != nil || bbAfter != "after" {
-			t.Fatalf("bytes.Buffer trailing = (%q, %v)", bbAfter, err)
-		}
-
-		var multi = make(map[string]string, 48)
-		for index := 0; index < 48; index++ {
-			multi[fmt.Sprintf("entry-%02d", index)] = fmt.Sprintf("value-%02d-%s", index, strings.Repeat("s", index%19))
-		}
-
-		var multiBuf bytes.Buffer
-		if err = NewEncoder(&multiBuf).Encode(multi); err != nil {
-			t.Fatal(err)
-		}
-
-		var (
-			multiWire = multiBuf.Bytes()
-			multiBR   map[string]string
-			multiBB   map[string]string
-			multiSR   map[string]string
-		)
-
-		if err = NewDecoder(&decoderTestReader{data: multiWire, maxRead: 2}).Decode(&multiSR); err != nil || !reflect.DeepEqual(multiSR, multi) {
-			t.Fatalf("multi-refill stream = (%d, %v)", len(multiSR), err)
-		}
-
-		if err = NewDecoder(bytes.NewReader(multiWire)).Decode(&multiBR); err != nil || !reflect.DeepEqual(multiBR, multi) {
-			t.Fatalf("multi-refill bytes.Reader = (%d, %v)", len(multiBR), err)
-		}
-
-		if err = NewDecoder(bytes.NewBuffer(append([]byte(nil), multiWire...))).Decode(&multiBB); err != nil || !reflect.DeepEqual(multiBB, multi) {
-			t.Fatalf("multi-refill bytes.Buffer = (%d, %v)", len(multiBB), err)
-		}
-
-		var errorCases = []struct {
-			name string
-			wire []byte
-		}{
-			{name: "0xc1 header", wire: []byte{0xc1, 0x01}},
-			{name: "0xc1 key", wire: []byte{0x81, 0xc1, 0xa1, 'v'}},
-			{name: "0xc1 value", wire: []byte{0x81, 0xa1, 'k', 0xc1, 0x01}},
-			{name: "int key", wire: []byte{0x81, 0x01, 0xa1, 'v'}},
-			{name: "nil key", wire: []byte{0x81, 0xc0, 0xa1, 'v'}},
-			{name: "ext key", wire: []byte{0x81, 0xd4, 0x01, 0x02}},
-			{name: "nil value", wire: []byte{0x81, 0xa1, 'k', 0xc0, 0x01}},
-			{name: "int value", wire: []byte{0x81, 0xa1, 'k', 0x01, 0x02}},
-			{name: "bool value", wire: []byte{0x81, 0xa1, 'k', 0xc3, 0x01}},
-			{name: "float64 value", wire: []byte{0x81, 0xa1, 'k', 0xcb, 0, 0, 0, 0, 0, 0, 0, 0}},
-			{name: "binary value", wire: []byte{0x81, 0xa1, 'k', 0xc4, 0x01, 0xaa}},
-			{name: "ext value", wire: []byte{0x81, 0xa1, 'k', 0xd4, 0x01, 0x02}},
-		}
-
-		for _, tc := range errorCases {
-			t.Run(tc.name, func(t *testing.T) {
-				var (
-					sSrc = &decoderTestReader{data: tc.wire, maxRead: 2}
-					rSrc = bytes.NewReader(tc.wire)
-					bSrc = bytes.NewBuffer(append([]byte(nil), tc.wire...))
-					sOut map[string]string
-					rOut map[string]string
-					bOut map[string]string
-					sErr = NewDecoder(sSrc).Decode(&sOut)
-					rErr = NewDecoder(rSrc).Decode(&rOut)
-					bErr = NewDecoder(bSrc).Decode(&bOut)
-				)
-
-				assertSafetyMapErrorParity(t, "bytes.Reader/"+tc.name, rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
-				assertSafetyMapErrorParity(t, "bytes.Buffer/"+tc.name, bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
-			})
-		}
-
-		var limitCases = []struct {
-			name string
-			wire []byte
-		}{
-			{name: "key MaxPayloadBytes limit", wire: []byte{0x81, 0xa5, 'h', 'e', 'l', 'l', 'o', 0xa2, 'o', 'k'}},
-			{name: "value MaxPayloadBytes limit", wire: []byte{0x81, 0xa2, 'o', 'k', 0xa5, 'h', 'e', 'l', 'l', 'o'}},
-		}
-
-		for _, tc := range limitCases {
-			t.Run(tc.name, func(t *testing.T) {
-				var (
-					sSrc = &decoderTestReader{data: tc.wire, maxRead: 2}
-					rSrc = bytes.NewReader(tc.wire)
-					bSrc = bytes.NewBuffer(append([]byte(nil), tc.wire...))
-					sDec = NewDecoder(sSrc)
-					rDec = NewDecoder(rSrc)
-					bDec = NewDecoder(bSrc)
-					sOut map[string]string
-					rOut map[string]string
-					bOut map[string]string
-				)
-
-				_ = sDec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 4})
-				_ = rDec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 4})
-				_ = bDec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 4})
-
-				var (
-					sErr = sDec.Decode(&sOut)
-					rErr = rDec.Decode(&rOut)
-					bErr = bDec.Decode(&bOut)
-				)
-
-				if !errors.Is(sErr, ErrLimitExceeded) {
-					t.Fatalf("expected ErrLimitExceeded, got %v", sErr)
-				}
-
-				assertSafetyMapErrorParity(t, "bytes.Reader/"+tc.name, rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
-				assertSafetyMapErrorParity(t, "bytes.Buffer/"+tc.name, bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
-			})
-		}
-
-		t.Run("truncation at every byte offset", func(t *testing.T) {
-			var sample = []byte{0x82, 0xd9, 0x03, 'k', 'e', 'y', 0xd9, 0x03, 'v', 'a', 'l', 0xa1, 'b', 0xa2, 'o', 'k'}
-			for cut := 0; cut < len(sample); cut++ {
-				var (
-					prefix = sample[:cut]
-					sSrc   = &decoderTestReader{data: prefix, maxRead: 2}
-					rSrc   = bytes.NewReader(prefix)
-					bSrc   = bytes.NewBuffer(append([]byte(nil), prefix...))
-					sOut   map[string]string
-					rOut   map[string]string
-					bOut   map[string]string
-					sErr   = NewDecoder(sSrc).Decode(&sOut)
-					rErr   = NewDecoder(rSrc).Decode(&rOut)
-					bErr   = NewDecoder(bSrc).Decode(&bOut)
-				)
-
-				assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Reader/cut=%d", cut), rErr, sErr, rSrc.Len(), len(sSrc.data)-sSrc.position)
-				assertSafetyMapErrorParity(t, fmt.Sprintf("bytes.Buffer/cut=%d", cut), bErr, sErr, bSrc.Len(), len(sSrc.data)-sSrc.position)
-			}
-		})
-	})
-
-	t.Run("nil empty and clear(*dst) reuse", func(t *testing.T) {
-		var sources = []struct {
+func testTruncatedMap32(t *testing.T) {
+	var (
+		sources = []struct {
 			name  string
 			build func(wire []byte) io.Reader
 		}{
-			{name: "streaming", build: func(wire []byte) io.Reader { return &decoderTestReader{data: wire, maxRead: 2} }},
-			{name: "bytesReader", build: func(wire []byte) io.Reader { return bytes.NewReader(wire) }},
-			{name: "bytesBuffer", build: func(wire []byte) io.Reader { return bytes.NewBuffer(append([]byte(nil), wire...)) }},
+			{name: "streaming", build: func(wire []byte) (inputReader io.Reader) { return &decoderTestReader{data: wire, maxRead: 2} }},
+			{name: "bytesReader", build: func(wire []byte) (inputReader io.Reader) { return bytes.NewReader(wire) }},
+			{name: "bytesBuffer", build: func(wire []byte) (inputReader io.Reader) { return bytes.NewBuffer(append([]byte(nil), wire...)) }},
 		}
+		cases = []struct {
+			name    string
+			wire    []byte
+			wantErr error
+		}{
+			{name: "map32 0xffffffff", wire: []byte{0xdf, 0xff, 0xff, 0xff, 0xff}, wantErr: ErrLimitExceeded},
+			{name: "map32 65536 truncated", wire: []byte{0xdf, 0x00, 0x01, 0x00, 0x00}, wantErr: io.ErrUnexpectedEOF},
+		}
+	)
 
-		for _, src := range sources {
-			t.Run(src.name, func(t *testing.T) {
+	for _, src := range sources {
+		for _, tc := range cases {
+			t.Run(src.name+"/"+tc.name, func(t *testing.T) {
 				var (
-					intMap    = map[string]int{"stale": 1}
-					intPtr    = reflect.ValueOf(intMap).Pointer()
-					uintMap   = map[string]uint64{"stale": 1}
-					uintPtr   = reflect.ValueOf(uintMap).Pointer()
-					floatMap  = map[string]float64{"stale": 1.5}
-					floatPtr  = reflect.ValueOf(floatMap).Pointer()
-					boolMap   = map[string]bool{"stale": true}
-					boolPtr   = reflect.ValueOf(boolMap).Pointer()
-					intWire   = []byte{0x81, 0xa1, 'a', 0x07}
-					uintWire  = []byte{0x81, 0xa1, 'a', 0x09}
-					floatWire = []byte{0x81, 0xa1, 'a', 0xca, 0x3f, 0x80, 0, 0}
-					boolWire  = []byte{0x81, 0xa1, 'a', 0xc3}
-					emptyWire = []byte{0x80}
-					nilWire   = []byte{0xc0}
-					nilInt    map[string]int
-					nilUint   map[string]uint64
-					nilFloat  map[string]float64
-					nilBool   map[string]bool
-					err       error
+					intMap   map[string]int
+					uintMap  map[string]uint64
+					floatMap map[string]float64
+					boolMap  map[string]bool
+					err      error
 				)
 
-				if err = NewDecoder(src.build(intWire)).Decode(&intMap); err != nil {
-					t.Fatal(err)
+				if err = NewDecoder(src.build(tc.wire)).Decode(&intMap); !errors.Is(err, tc.wantErr) {
+					t.Fatalf("map[string]int = %v, want %v", err, tc.wantErr)
 				}
 
-				if reflect.ValueOf(intMap).Pointer() != intPtr || len(intMap) != 1 || intMap["a"] != 7 {
-					t.Fatalf("map[string]int reuse failed: %v", intMap)
+				if err = NewDecoder(src.build(tc.wire)).Decode(&uintMap); !errors.Is(err, tc.wantErr) {
+					t.Fatalf("map[string]uint64 = %v, want %v", err, tc.wantErr)
 				}
 
-				if err = NewDecoder(src.build(emptyWire)).Decode(&intMap); err != nil || intMap == nil || len(intMap) != 0 || reflect.ValueOf(intMap).Pointer() != intPtr {
-					t.Fatalf("map[string]int empty reuse failed: %v %v", intMap, err)
+				if err = NewDecoder(src.build(tc.wire)).Decode(&floatMap); !errors.Is(err, tc.wantErr) {
+					t.Fatalf("map[string]float64 = %v, want %v", err, tc.wantErr)
 				}
 
-				if err = NewDecoder(src.build(nilWire)).Decode(&intMap); err != nil || intMap != nil {
-					t.Fatalf("map[string]int nil decode failed: %v %v", intMap, err)
-				}
-
-				if err = NewDecoder(src.build(emptyWire)).Decode(&nilInt); err != nil || nilInt == nil || len(nilInt) != 0 {
-					t.Fatalf("map[string]int empty into nil failed: %v %v", nilInt, err)
-				}
-
-				if err = NewDecoder(src.build(uintWire)).Decode(&uintMap); err != nil {
-					t.Fatal(err)
-				}
-
-				if reflect.ValueOf(uintMap).Pointer() != uintPtr || len(uintMap) != 1 || uintMap["a"] != 9 {
-					t.Fatalf("map[string]uint64 reuse failed: %v", uintMap)
-				}
-
-				if err = NewDecoder(src.build(emptyWire)).Decode(&uintMap); err != nil || uintMap == nil || len(uintMap) != 0 || reflect.ValueOf(uintMap).Pointer() != uintPtr {
-					t.Fatalf("map[string]uint64 empty reuse failed: %v %v", uintMap, err)
-				}
-
-				if err = NewDecoder(src.build(nilWire)).Decode(&uintMap); err != nil || uintMap != nil {
-					t.Fatalf("map[string]uint64 nil decode failed: %v %v", uintMap, err)
-				}
-
-				if err = NewDecoder(src.build(emptyWire)).Decode(&nilUint); err != nil || nilUint == nil || len(nilUint) != 0 {
-					t.Fatalf("map[string]uint64 empty into nil failed: %v %v", nilUint, err)
-				}
-
-				if err = NewDecoder(src.build(floatWire)).Decode(&floatMap); err != nil {
-					t.Fatal(err)
-				}
-
-				if reflect.ValueOf(floatMap).Pointer() != floatPtr || len(floatMap) != 1 || floatMap["a"] != 1.0 {
-					t.Fatalf("map[string]float64 reuse failed: %v", floatMap)
-				}
-
-				if err = NewDecoder(src.build(emptyWire)).Decode(&floatMap); err != nil || floatMap == nil || len(floatMap) != 0 || reflect.ValueOf(floatMap).Pointer() != floatPtr {
-					t.Fatalf("map[string]float64 empty reuse failed: %v %v", floatMap, err)
-				}
-
-				if err = NewDecoder(src.build(nilWire)).Decode(&floatMap); err != nil || floatMap != nil {
-					t.Fatalf("map[string]float64 nil decode failed: %v %v", floatMap, err)
-				}
-
-				if err = NewDecoder(src.build(emptyWire)).Decode(&nilFloat); err != nil || nilFloat == nil || len(nilFloat) != 0 {
-					t.Fatalf("map[string]float64 empty into nil failed: %v %v", nilFloat, err)
-				}
-
-				if err = NewDecoder(src.build(boolWire)).Decode(&boolMap); err != nil {
-					t.Fatal(err)
-				}
-
-				if reflect.ValueOf(boolMap).Pointer() != boolPtr || len(boolMap) != 1 || !boolMap["a"] {
-					t.Fatalf("map[string]bool reuse failed: %v", boolMap)
-				}
-
-				if err = NewDecoder(src.build(emptyWire)).Decode(&boolMap); err != nil || boolMap == nil || len(boolMap) != 0 || reflect.ValueOf(boolMap).Pointer() != boolPtr {
-					t.Fatalf("map[string]bool empty reuse failed: %v %v", boolMap, err)
-				}
-
-				if err = NewDecoder(src.build(nilWire)).Decode(&boolMap); err != nil || boolMap != nil {
-					t.Fatalf("map[string]bool nil decode failed: %v %v", boolMap, err)
-				}
-
-				if err = NewDecoder(src.build(emptyWire)).Decode(&nilBool); err != nil || nilBool == nil || len(nilBool) != 0 {
-					t.Fatalf("map[string]bool empty into nil failed: %v %v", nilBool, err)
+				if err = NewDecoder(src.build(tc.wire)).Decode(&boolMap); !errors.Is(err, tc.wantErr) {
+					t.Fatalf("map[string]bool = %v, want %v", err, tc.wantErr)
 				}
 			})
 		}
-	})
-
-	t.Run("truncated map32 OOM guard", func(t *testing.T) {
-		var (
-			sources = []struct {
-				name  string
-				build func(wire []byte) io.Reader
-			}{
-				{name: "streaming", build: func(wire []byte) io.Reader { return &decoderTestReader{data: wire, maxRead: 2} }},
-				{name: "bytesReader", build: func(wire []byte) io.Reader { return bytes.NewReader(wire) }},
-				{name: "bytesBuffer", build: func(wire []byte) io.Reader { return bytes.NewBuffer(append([]byte(nil), wire...)) }},
-			}
-			cases = []struct {
-				name    string
-				wire    []byte
-				wantErr error
-			}{
-				{name: "map32 0xffffffff", wire: []byte{0xdf, 0xff, 0xff, 0xff, 0xff}, wantErr: ErrLimitExceeded},
-				{name: "map32 65536 truncated", wire: []byte{0xdf, 0x00, 0x01, 0x00, 0x00}, wantErr: io.ErrUnexpectedEOF},
-			}
-		)
-
-		for _, src := range sources {
-			for _, tc := range cases {
-				t.Run(src.name+"/"+tc.name, func(t *testing.T) {
-					var (
-						intMap   map[string]int
-						uintMap  map[string]uint64
-						floatMap map[string]float64
-						boolMap  map[string]bool
-						err      error
-					)
-
-					if err = NewDecoder(src.build(tc.wire)).Decode(&intMap); !errors.Is(err, tc.wantErr) {
-						t.Fatalf("map[string]int = %v, want %v", err, tc.wantErr)
-					}
-
-					if err = NewDecoder(src.build(tc.wire)).Decode(&uintMap); !errors.Is(err, tc.wantErr) {
-						t.Fatalf("map[string]uint64 = %v, want %v", err, tc.wantErr)
-					}
-
-					if err = NewDecoder(src.build(tc.wire)).Decode(&floatMap); !errors.Is(err, tc.wantErr) {
-						t.Fatalf("map[string]float64 = %v, want %v", err, tc.wantErr)
-					}
-
-					if err = NewDecoder(src.build(tc.wire)).Decode(&boolMap); !errors.Is(err, tc.wantErr) {
-						t.Fatalf("map[string]bool = %v, want %v", err, tc.wantErr)
-					}
-				})
-			}
-		}
-	})
+	}
 }
 
 func TestCloseBufferReleaseAndResetReuse(t *testing.T) {
