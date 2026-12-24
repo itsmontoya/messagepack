@@ -4884,3 +4884,96 @@ func TestReaderCoverageEdgesPass2(t *testing.T) {
 		_ = r.decodeStringSliceReader(bytes.NewReader([]byte{0xa1, 'a', 0xa5, 'b'}), dstS)
 	})
 }
+
+func TestReaderCoalescedIntegerTruncation(t *testing.T) {
+	var tests = []struct {
+		name     string
+		tag      byte
+		bodySize int
+		unsigned bool
+	}{
+		{name: "uint8", tag: 0xcc, bodySize: 1, unsigned: true},
+		{name: "uint16", tag: 0xcd, bodySize: 2, unsigned: true},
+		{name: "uint32", tag: 0xce, bodySize: 4, unsigned: true},
+		{name: "uint64", tag: 0xcf, bodySize: 8, unsigned: true},
+		{name: "int8", tag: 0xd0, bodySize: 1},
+		{name: "int16", tag: 0xd1, bodySize: 2},
+		{name: "int32", tag: 0xd2, bodySize: 4},
+		{name: "int64", tag: 0xd3, bodySize: 8},
+		{name: "unsigned tag in signed decoder", tag: 0xce, bodySize: 4},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for received := range tc.bodySize + 1 {
+				var (
+					source = &decoderTestReader{data: make([]byte, received), maxRead: 1}
+					reader = NewReader(source)
+					hasTag bool
+					err    error
+					want   = io.ErrUnexpectedEOF
+				)
+
+				if received == tc.bodySize {
+					want = io.EOF
+				}
+
+				if tc.unsigned {
+					_, _, hasTag, err = reader.readCoalescedUint64(tc.tag, 1)
+				} else {
+					_, _, hasTag, err = reader.readCoalescedInt64(tc.tag, 1)
+				}
+
+				if !errors.Is(err, want) || hasTag || source.position != received {
+					t.Fatalf("received %d bytes: next tag available = %t, error = %v, consumed = %d, want no tag, %v, %d bytes", received, hasTag, err, source.position, want, received)
+				}
+			}
+		})
+	}
+}
+
+func TestReaderCoalescedString32(t *testing.T) {
+	var tests = []struct {
+		name    string
+		wire    []byte
+		wantErr error
+		next    byte
+	}{
+		{name: "empty string", wire: []byte{0, 0, 0, 0, 0xc3}, next: 0xc3},
+		{name: "three bytes", wire: []byte{0, 0, 0, 3, 'a', 'b', 'c', 0xc2}, next: 0xc2},
+		{name: "partial length", wire: []byte{0, 0, 0}, wantErr: io.ErrUnexpectedEOF},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				source  = &decoderTestReader{data: tc.wire, maxRead: 1}
+				r       = NewReader(source)
+				target  = []string{"initial"}
+				next    byte
+				hasNext bool
+				err     error
+			)
+
+			next, hasNext, err = r.decodeStringSliceGeneric(target, true, 0xdb, true)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("decode = %v, want %v", err, tc.wantErr)
+			}
+
+			if tc.wantErr == nil {
+				var want = string(tc.wire[4 : len(tc.wire)-1])
+				if !hasNext && want == "" {
+					if value, readErr := r.DecodeBool(); readErr != nil || !value || target[0] != "" {
+						t.Fatalf("decode after empty str32 = (%t, %v), str32 = %q", value, readErr, target[0])
+					}
+
+					return
+				}
+
+				if !hasNext || next != tc.next || target[0] != want {
+					t.Fatalf("decode = %q, next tag = (%#x, %t), want %q, %#x", target[0], next, hasNext, want, tc.next)
+				}
+			}
+		})
+	}
+}
