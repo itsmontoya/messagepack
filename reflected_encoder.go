@@ -1039,22 +1039,10 @@ func (e *reflectedEncoder) encodeBufferMapStringAny(value map[string]any, depth 
 				return err
 			}
 
-			if e.writer.state == nil {
-				return ErrUninitialized
+			if buf, dst, err = e.resumeMapBuffer(buf); err != nil {
+				return err
 			}
 
-			if e.writer.state.err != nil {
-				return e.writer.state.err
-			}
-
-			if e.writer.state.writer == nil || e.writer.state.bufferWriter != buf {
-				buf = nil
-				dst = nil
-				continue
-			}
-
-			dst = buf.AvailableBuffer()
-			dst = dst[:cap(dst)]
 			continue
 		}
 
@@ -1091,70 +1079,14 @@ func (e *reflectedEncoder) encodeBufferMapStringAny(value map[string]any, depth 
 			dst[pos] = tag
 			pos++
 		case string:
-			var valLen = len(val)
-			if uint64(valLen) > math.MaxUint32 {
-				_, _ = buf.Write(dst[:pos])
-				e.writer.writeBufferString(key)
-				return ErrOverflow
+			if dst, pos, err = e.appendStringMapEntry(buf, dst, pos, key, val); err != nil {
+				return err
 			}
 
-			if valLen > math.MaxInt-10-keyLen {
-				_, _ = buf.Write(dst[:pos])
-				e.writer.writeBufferString(key)
-				e.writer.writeBufferString(val)
-				dst = buf.AvailableBuffer()
-				dst = dst[:cap(dst)]
-				pos = 0
-				continue
-			}
-
-			var need = 10 + keyLen + valLen
-			if need > len(dst)-pos {
-				need = stringHeaderLen(keyLen) + keyLen + stringHeaderLen(valLen) + valLen
-				if need > len(dst)-pos {
-					dst = flushAndGrowBuffer(buf, dst, pos, need)
-					pos = 0
-				}
-			}
-
-			pos += putString(dst[pos:], key)
-			pos += putString(dst[pos:], val)
 		case int:
-			var (
-				signed = int64(val)
-				need   = 14 + keyLen
-			)
-
-			if need > len(dst)-pos {
-				need = stringHeaderLen(keyLen) + keyLen + int64WireLen(signed)
-				if need > len(dst)-pos {
-					dst = flushAndGrowBuffer(buf, dst, pos, need)
-					pos = 0
-				}
-			}
-
-			pos += putString(dst[pos:], key)
-			if signed >= 0 {
-				pos += putUint64(dst[pos:], uint64(signed))
-			} else {
-				pos += putNegativeInt64(dst[pos:], signed)
-			}
+			dst, pos = appendInt64MapEntry(buf, dst, pos, key, int64(val))
 		case int64:
-			var need = 14 + keyLen
-			if need > len(dst)-pos {
-				need = stringHeaderLen(keyLen) + keyLen + int64WireLen(val)
-				if need > len(dst)-pos {
-					dst = flushAndGrowBuffer(buf, dst, pos, need)
-					pos = 0
-				}
-			}
-
-			pos += putString(dst[pos:], key)
-			if val >= 0 {
-				pos += putUint64(dst[pos:], uint64(val))
-			} else {
-				pos += putNegativeInt64(dst[pos:], val)
-			}
+			dst, pos = appendInt64MapEntry(buf, dst, pos, key, val)
 		case uint64:
 			var need = 14 + keyLen
 			if need > len(dst)-pos {
@@ -1193,22 +1125,9 @@ func (e *reflectedEncoder) encodeBufferMapStringAny(value map[string]any, depth 
 				return err
 			}
 
-			if e.writer.state == nil {
-				return ErrUninitialized
+			if buf, dst, err = e.resumeMapBuffer(buf); err != nil {
+				return err
 			}
-
-			if e.writer.state.err != nil {
-				return e.writer.state.err
-			}
-
-			if e.writer.state.writer == nil || e.writer.state.bufferWriter != buf {
-				buf = nil
-				dst = nil
-				continue
-			}
-
-			dst = buf.AvailableBuffer()
-			dst = dst[:cap(dst)]
 		}
 	}
 	if buf != nil {
@@ -1216,6 +1135,72 @@ func (e *reflectedEncoder) encodeBufferMapStringAny(value map[string]any, depth 
 	}
 
 	return nil
+}
+
+func (e *reflectedEncoder) resumeMapBuffer(buf *bytes.Buffer) (out *bytes.Buffer, dst []byte, err error) {
+	var state = e.writer.state
+	if state == nil {
+		return nil, nil, ErrUninitialized
+	}
+
+	if state.err != nil {
+		return nil, nil, state.err
+	}
+
+	if state.writer == nil || state.bufferWriter != buf {
+		return nil, nil, nil
+	}
+
+	dst = buf.AvailableBuffer()
+	return buf, dst[:cap(dst)], nil
+}
+
+func (e *reflectedEncoder) appendStringMapEntry(buf *bytes.Buffer, dst []byte, pos int, key string, value string) (next []byte, nextPos int, err error) {
+	var keyLen, valueLen = len(key), len(value)
+	if uint64(valueLen) > math.MaxUint32 {
+		_, _ = buf.Write(dst[:pos])
+		e.writer.writeBufferString(key)
+		return nil, 0, ErrOverflow
+	}
+
+	if valueLen > math.MaxInt-10-keyLen {
+		_, _ = buf.Write(dst[:pos])
+		e.writer.writeBufferString(key)
+		e.writer.writeBufferString(value)
+		dst = buf.AvailableBuffer()
+		return dst[:cap(dst)], 0, nil
+	}
+
+	var need = 10 + keyLen + valueLen
+	if need > len(dst)-pos {
+		need = stringHeaderLen(keyLen) + keyLen + stringHeaderLen(valueLen) + valueLen
+		if need > len(dst)-pos {
+			dst = flushAndGrowBuffer(buf, dst, pos, need)
+			pos = 0
+		}
+	}
+
+	pos += putString(dst[pos:], key)
+	pos += putString(dst[pos:], value)
+	return dst, pos, nil
+}
+
+func appendInt64MapEntry(buf *bytes.Buffer, dst []byte, pos int, key string, value int64) (next []byte, nextPos int) {
+	var need = 14 + len(key)
+	if need > len(dst)-pos {
+		need = stringHeaderLen(len(key)) + len(key) + int64WireLen(value)
+		if need > len(dst)-pos {
+			dst = flushAndGrowBuffer(buf, dst, pos, need)
+			pos = 0
+		}
+	}
+
+	pos += putString(dst[pos:], key)
+	if value >= 0 {
+		return dst, pos + putUint64(dst[pos:], uint64(value))
+	}
+
+	return dst, pos + putNegativeInt64(dst[pos:], value)
 }
 
 func (e *reflectedEncoder) encodeMapAnyAny(value map[any]any, depth int) (err error) {
