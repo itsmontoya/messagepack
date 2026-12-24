@@ -992,79 +992,6 @@ func TestDecoderPublicMethods(t *testing.T) {
 	}
 }
 
-type (
-	ptrBoolDecodee    bool
-	ptrIntDecodee     int
-	ptrUintDecodee    uint
-	ptrFloat32Decodee float32
-	ptrFloat64Decodee float64
-	ptrStringDecodee  string
-	ptrBytesDecodee   []byte
-	ptrChanDecodee    chan int
-	ptrStructDecodee  struct{ V int }
-)
-
-func (p *ptrBoolDecodee) DecodeMessagePack(r Reader) error {
-	v, err := r.DecodeBool()
-	*p = ptrBoolDecodee(v)
-	return err
-}
-
-func (p *ptrIntDecodee) DecodeMessagePack(r Reader) error {
-	v, err := r.DecodeInt64()
-	*p = ptrIntDecodee(v)
-	return err
-}
-
-func (p *ptrUintDecodee) DecodeMessagePack(r Reader) error {
-	v, err := r.DecodeUint64()
-	*p = ptrUintDecodee(v)
-	return err
-}
-
-func (p *ptrFloat32Decodee) DecodeMessagePack(r Reader) error {
-	v, err := r.DecodeFloat32()
-	*p = ptrFloat32Decodee(v)
-	return err
-}
-
-func (p *ptrFloat64Decodee) DecodeMessagePack(r Reader) error {
-	v, err := r.DecodeFloat64()
-	*p = ptrFloat64Decodee(v)
-	return err
-}
-
-func (p *ptrStringDecodee) DecodeMessagePack(r Reader) error {
-	v, err := r.DecodeString()
-	*p = ptrStringDecodee(v)
-	return err
-}
-
-func (p *ptrBytesDecodee) DecodeMessagePack(r Reader) error {
-	v, err := r.DecodeBytes()
-	*p = ptrBytesDecodee(v)
-	return err
-}
-
-func (p *ptrChanDecodee) DecodeMessagePack(_ Reader) error { return ErrUnsupportedType }
-
-func (p *ptrStructDecodee) DecodeMessagePack(r Reader) error {
-	_, err := r.DecodeMapHeader()
-	return err
-}
-
-type switchReaderHook struct {
-	next io.Reader
-}
-
-func (h *switchReaderHook) DecodeMessagePack(r Reader) error {
-	if h.next != nil {
-		r.Reset(h.next)
-	}
-
-	return r.DecodeNil()
-}
-
 func TestDecoderCoverageEdges(t *testing.T) {
 	t.Run("non-addressable decode fallbacks via reflectedDecoder", func(t *testing.T) {
 		var encode = func(v any) []byte {
@@ -2863,6 +2790,7 @@ func TestDecoderCoverageEdgesPass3(t *testing.T) {
 			} else if tg == 0xda {
 				cur += 3 + int(binary.BigEndian.Uint16(arrWrapFix[cur+1:cur+3]))
 			}
+
 			arrWrapCount++
 		}
 

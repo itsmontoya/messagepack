@@ -767,47 +767,6 @@ func TestEncoderPublicMethods(t *testing.T) {
 	}
 }
 
-type (
-	ptrBoolEncodee    bool
-	ptrIntEncodee     int
-	ptrUintEncodee    uint
-	ptrFloat32Encodee float32
-	ptrFloat64Encodee float64
-	ptrStringEncodee  string
-	ptrBytesEncodee   []byte
-)
-
-func (p *ptrBoolEncodee) EncodeMessagePack(w Writer) error    { return w.EncodeBool(bool(*p)) }
-func (p *ptrIntEncodee) EncodeMessagePack(w Writer) error     { return w.EncodeInt64(int64(*p)) }
-func (p *ptrUintEncodee) EncodeMessagePack(w Writer) error    { return w.EncodeUint64(uint64(*p)) }
-func (p *ptrFloat32Encodee) EncodeMessagePack(w Writer) error { return w.EncodeFloat32(float32(*p)) }
-func (p *ptrFloat64Encodee) EncodeMessagePack(w Writer) error { return w.EncodeFloat64(float64(*p)) }
-func (p *ptrStringEncodee) EncodeMessagePack(w Writer) error  { return w.EncodeString(string(*p)) }
-func (p *ptrBytesEncodee) EncodeMessagePack(w Writer) error   { return w.EncodeBytes(*p) }
-
-type largeStageEncodee struct {
-	size    int
-	failErr error
-}
-
-func (l largeStageEncodee) EncodeMessagePack(w Writer) error {
-	var data = bytes.Repeat([]byte{0x41}, l.size)
-	if w.state.bufferWriter != nil {
-		_, _ = w.state.bufferWriter.Write(data)
-		if l.failErr != nil {
-			w.state.err = l.failErr
-		}
-
-		return l.failErr
-	}
-
-	if err := w.EncodeBytes(data); err != nil {
-		return err
-	}
-
-	return l.failErr
-}
-
 func TestEncoderCoverageEdges(t *testing.T) {
 	t.Run("zero encoder close and unsupported types", func(t *testing.T) {
 		var zero Encoder
@@ -1340,14 +1299,6 @@ func TestEncoderCoverageEdges(t *testing.T) {
 	})
 }
 
-type resetDuringEncodeHook struct {
-	fn func(w Writer) error
-}
-
-func (h resetDuringEncodeHook) EncodeMessagePack(w Writer) error {
-	return h.fn(w)
-}
-
 func TestEncoderCoverageEdgesSweep(t *testing.T) {
 	var boom = errors.New("sweep encode boom")
 
@@ -1395,13 +1346,13 @@ func TestEncoderCoverageEdgesSweep(t *testing.T) {
 		// Failing staged flush before Encodee at depth+1 == maximumReflectionDepth and normal depth.
 		var makeStaged = func() reflectedEncoder {
 			var (
-				dst = &coverageStringWriter{failCall: 1, err: boom}
-				e   = reflectedEncoder{writer: *NewWriter(dst)}
-				sb  = bytes.NewBuffer(make([]byte, 0, stageMaxSize))
+				dst   = &coverageStringWriter{failCall: 1, err: boom}
+				e     = reflectedEncoder{writer: *NewWriter(dst)}
+				stage = bytes.NewBuffer(make([]byte, 0, stageMaxSize))
 			)
 
-			sb.Write(make([]byte, 16))
-			e.writer.state.bufferWriter = sb
+			stage.Write(make([]byte, 16))
+			e.writer.state.bufferWriter = stage
 			return e
 		}
 
@@ -1677,15 +1628,15 @@ func TestEncoderCoverageEdgesSweep(t *testing.T) {
 		_ = NewEncoder(&buf).Encode(&badAfterDetach)
 
 		// Force exact tight buffer remaining space before bool/int64/uint64 values in map[string]any.
-		for _, val := range []any{nil, true, int64(-1 << 40), uint64(1 << 40), float64(1.5)} {
+		for _, limitValue := range []any{nil, true, int64(-1 << 40), uint64(1 << 40), float64(1.5)} {
 			for keyLen := 0; keyLen <= 96; keyLen++ {
 				var (
 					tbf = bytes.NewBuffer(make([]byte, 0, 64))
-					m   = map[string]any{strings.Repeat("k", keyLen): val}
+					m   = map[string]any{strings.Repeat("k", keyLen): limitValue}
 				)
 
 				if err := NewEncoder(tbf).Encode(&m); err != nil {
-					t.Fatalf("tight map[string]any keyLen=%d val=%T: %v", keyLen, val, err)
+					t.Fatalf("tight map[string]any keyLen=%d val=%T: %v", keyLen, limitValue, err)
 				}
 			}
 		}
@@ -2258,62 +2209,62 @@ func TestEncoderCoverageEdgesSweep(t *testing.T) {
 		// Force encodeStructBufferInto flush/encode errors on every scalar field kind and large string/bytes.
 		var scalarFields = []struct {
 			name string
-			run  func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error
+			run  func(encoder *reflectedEncoder, buf *bytes.Buffer, dst []byte) error
 		}{
-			{name: "nested-prefix", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+			{name: "nested-prefix", run: func(encoder *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
 				type inner struct{ A int }
-				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[inner]()), reflect.ValueOf(inner{A: 1}), 0)
+				var _, _, _, err = encoder.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[inner]()), reflect.ValueOf(inner{A: 1}), 0)
 				return err
 			}},
-			{name: "uint", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+			{name: "uint", run: func(encoder *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
 				type s struct{ U uint64 }
-				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{U: 1 << 40}), 0)
+				var _, _, _, err = encoder.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{U: 1 << 40}), 0)
 				return err
 			}},
-			{name: "int", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+			{name: "int", run: func(encoder *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
 				type s struct{ I int64 }
-				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{I: -1 << 40}), 0)
+				var _, _, _, err = encoder.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{I: -1 << 40}), 0)
 				return err
 			}},
-			{name: "bool", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+			{name: "bool", run: func(encoder *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
 				type s struct{ B bool }
-				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{B: true}), 0)
+				var _, _, _, err = encoder.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{B: true}), 0)
 				return err
 			}},
-			{name: "float64", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+			{name: "float64", run: func(encoder *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
 				type s struct{ F float64 }
-				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{F: 1.5}), 0)
+				var _, _, _, err = encoder.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{F: 1.5}), 0)
 				return err
 			}},
-			{name: "float32", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+			{name: "float32", run: func(encoder *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
 				type s struct{ F float32 }
-				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{F: 1.5}), 0)
+				var _, _, _, err = encoder.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{F: 1.5}), 0)
 				return err
 			}},
-			{name: "string", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+			{name: "string", run: func(encoder *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
 				type s struct{ S string }
-				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{S: "abc"}), 0)
+				var _, _, _, err = encoder.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{S: "abc"}), 0)
 				return err
 			}},
-			{name: "big-string", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+			{name: "big-string", run: func(encoder *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
 				type s struct{ S string }
-				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{S: strings.Repeat("x", stageMaxSize)}), 0)
+				var _, _, _, err = encoder.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{S: strings.Repeat("x", stageMaxSize)}), 0)
 				return err
 			}},
-			{name: "bytes", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+			{name: "bytes", run: func(encoder *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
 				type s struct{ By []byte }
-				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{By: []byte("abc")}), 0)
+				var _, _, _, err = encoder.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{By: []byte("abc")}), 0)
 				return err
 			}},
-			{name: "big-bytes", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+			{name: "big-bytes", run: func(encoder *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
 				type s struct{ By []byte }
-				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{By: bytes.Repeat([]byte{1}, stageMaxSize)}), 0)
+				var _, _, _, err = encoder.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{By: bytes.Repeat([]byte{1}, stageMaxSize)}), 0)
 				return err
 			}},
-			{name: "struct-field", run: func(re *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
+			{name: "struct-field", run: func(encoder *reflectedEncoder, buf *bytes.Buffer, dst []byte) error {
 				type inner struct{ A int }
 				type s struct{ N inner }
-				var _, _, _, err = re.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{N: inner{A: 1}}), 0)
+				var _, _, _, err = encoder.encodeStructBufferInto(buf, dst, 0, loadReflectionPlan(reflect.TypeFor[s]()), reflect.ValueOf(s{N: inner{A: 1}}), 0)
 				return err
 			}},
 		}
