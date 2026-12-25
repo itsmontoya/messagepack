@@ -232,6 +232,41 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		return e.writer.EncodeUint64(uint64(v))
 	case []string:
 		return e.encodeStringSlice(v, depth)
+	case []int:
+		return e.encodeIntSlice(v, depth)
+	case []int64:
+		return e.encodeInt64Slice(v, depth)
+	case []uint64:
+		return e.encodeUint64Slice(v, depth)
+	case []float64:
+		return e.encodeFloat64Slice(v, depth)
+	case []bool:
+		return e.encodeBoolSlice(v, depth)
+	case []any:
+		return e.encodeAnySlice(v, depth)
+	case map[string]string:
+		return e.encodeMapStringString(v, depth)
+	case map[string]int:
+		return e.encodeMapStringInt(v, depth)
+	case map[string]int64:
+		return e.encodeMapStringInt64(v, depth)
+	case map[string]uint64:
+		return e.encodeMapStringUint64(v, depth)
+	case map[string]float64:
+		return e.encodeMapStringFloat64(v, depth)
+	case map[string]bool:
+		return e.encodeMapStringBool(v, depth)
+	case map[string]any:
+		return e.encodeMapStringAny(v, depth)
+	case map[any]any:
+		return e.encodeMapAnyAny(v, depth)
+	default:
+		return e.encodeAnyFallback(value, depth)
+	}
+}
+
+func (e *reflectedEncoder) encodeAnyFallback(value any, depth int) (err error) {
+	switch v := value.(type) {
 	case *[]string:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -242,8 +277,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeStringSlice(*v, depth+1)
-	case []int:
-		return e.encodeIntSlice(v, depth)
 	case *[]int:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -254,8 +287,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeIntSlice(*v, depth+1)
-	case []int64:
-		return e.encodeInt64Slice(v, depth)
 	case *[]int64:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -266,8 +297,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeInt64Slice(*v, depth+1)
-	case []uint64:
-		return e.encodeUint64Slice(v, depth)
 	case *[]uint64:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -278,8 +307,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeUint64Slice(*v, depth+1)
-	case []float64:
-		return e.encodeFloat64Slice(v, depth)
 	case *[]float64:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -290,8 +317,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeFloat64Slice(*v, depth+1)
-	case []bool:
-		return e.encodeBoolSlice(v, depth)
 	case *[]bool:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -302,10 +327,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeBoolSlice(*v, depth+1)
-	case []any:
-		return e.encodeAnySlice(v, depth)
-	case map[string]string:
-		return e.encodeMapStringString(v, depth)
 	case *map[string]string:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -316,8 +337,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeMapStringString(*v, depth+1)
-	case map[string]int:
-		return e.encodeMapStringInt(v, depth)
 	case *map[string]int:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -328,8 +347,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeMapStringInt(*v, depth+1)
-	case map[string]int64:
-		return e.encodeMapStringInt64(v, depth)
 	case *map[string]int64:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -340,8 +357,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeMapStringInt64(*v, depth+1)
-	case map[string]uint64:
-		return e.encodeMapStringUint64(v, depth)
 	case *map[string]uint64:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -352,8 +367,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeMapStringUint64(*v, depth+1)
-	case map[string]float64:
-		return e.encodeMapStringFloat64(v, depth)
 	case *map[string]float64:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -364,8 +377,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeMapStringFloat64(*v, depth+1)
-	case map[string]bool:
-		return e.encodeMapStringBool(v, depth)
 	case *map[string]bool:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -376,8 +387,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeMapStringBool(*v, depth+1)
-	case map[string]any:
-		return e.encodeMapStringAny(v, depth)
 	case *map[string]any:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -388,8 +397,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeMapStringAny(*v, depth+1)
-	case map[any]any:
-		return e.encodeMapAnyAny(v, depth)
 	default:
 		if hook, ok := value.(Encodee); ok {
 			if err = e.writer.flushStaged("encode value"); err != nil {
