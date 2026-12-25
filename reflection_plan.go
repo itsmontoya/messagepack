@@ -218,56 +218,22 @@ func (p *reflectionPlan) initializePrefixes() {
 	)
 
 	for index := range p.fields {
-		var keyStart = prefix.Len()
-		if p.encodeErr = writer.EncodeString(p.fields[index].name); p.encodeErr != nil {
+		var (
+			encoded   []byte
+			fastField bool
+			keyStart  = prefix.Len()
+		)
+
+		if encoded, fastField, p.encodeErr = initializeFieldPrefix(&prefix, writer, &p.fields[index], keyStart); p.encodeErr != nil {
 			return
 		}
 
-		var encoded = append([]byte(nil), prefix.Bytes()...)
-		p.fields[index].prefix = encoded
-		if len(encoded) <= 8 {
-			var raw [8]byte
-			copy(raw[:], encoded)
-			p.fields[index].prefix8 = binary.LittleEndian.Uint64(raw[:])
-		}
-
-		var keyEncoded = encoded[keyStart:]
-		if len(keyEncoded) <= 8 {
-			var raw [8]byte
-			copy(raw[:], keyEncoded)
-			p.fields[index].keyPrefix8 = binary.LittleEndian.Uint64(raw[:])
-			if len(keyEncoded) > 0 {
-				p.fields[index].keyMask = ^uint64(0) >> ((8 - len(keyEncoded)) * 8)
-				p.fields[index].keyLen = uint8(len(keyEncoded))
-			}
-		}
-
-		if len(encoded) > stageMaxSize-16 {
+		if !fastField {
 			fastPrefixes = false
 		}
 
-		prefix.Reset()
-
 		if hint < maxStructGrowHint {
-			var add = len(encoded)
-			switch p.fields[index].encodeKind {
-			case planKindBool:
-				add += 1
-			case planKindFloat32:
-				add += 5
-			case planKindInt, planKindUint, planKindFloat64:
-				add += 9
-			case planKindString, planKindBytes:
-				add += 24
-			case planKindSliceString, planKindSliceInt, planKindSliceInt64,
-				planKindSliceUint64, planKindSliceFloat64, planKindSliceBool:
-				add += 32
-			case planKindStruct:
-				add += p.fields[index].plan.structGrowHint
-			default:
-				add += 8
-			}
-
+			var add = fieldGrowHint(&p.fields[index], len(encoded))
 			if add >= maxStructGrowHint-hint {
 				hint = maxStructGrowHint
 			} else {
@@ -277,4 +243,55 @@ func (p *reflectionPlan) initializePrefixes() {
 	}
 	p.structGrowHint = hint
 	p.fastPrefixes = fastPrefixes
+}
+
+func initializeFieldPrefix(prefix *bytes.Buffer, writer *Writer, field *reflectionField, keyStart int) (encoded []byte, fastPrefix bool, err error) {
+	if err = writer.EncodeString(field.name); err != nil {
+		return nil, false, err
+	}
+
+	encoded = append([]byte(nil), prefix.Bytes()...)
+	field.prefix = encoded
+	if len(encoded) <= 8 {
+		var raw [8]byte
+		copy(raw[:], encoded)
+		field.prefix8 = binary.LittleEndian.Uint64(raw[:])
+	}
+
+	var keyEncoded = encoded[keyStart:]
+	if len(keyEncoded) <= 8 {
+		var raw [8]byte
+		copy(raw[:], keyEncoded)
+		field.keyPrefix8 = binary.LittleEndian.Uint64(raw[:])
+		if len(keyEncoded) > 0 {
+			field.keyMask = ^uint64(0) >> ((8 - len(keyEncoded)) * 8)
+			field.keyLen = uint8(len(keyEncoded))
+		}
+	}
+
+	fastPrefix = len(encoded) <= stageMaxSize-16
+	prefix.Reset()
+	return encoded, fastPrefix, nil
+}
+
+func fieldGrowHint(field *reflectionField, prefixLen int) (add int) {
+	add = prefixLen
+	switch field.encodeKind {
+	case planKindBool:
+		add += 1
+	case planKindFloat32:
+		add += 5
+	case planKindInt, planKindUint, planKindFloat64:
+		add += 9
+	case planKindString, planKindBytes:
+		add += 24
+	case planKindSliceString, planKindSliceInt, planKindSliceInt64,
+		planKindSliceUint64, planKindSliceFloat64, planKindSliceBool:
+		add += 32
+	case planKindStruct:
+		add += field.plan.structGrowHint
+	default:
+		add += 8
+	}
+	return add
 }
