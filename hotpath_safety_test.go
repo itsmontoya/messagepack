@@ -7271,3 +7271,442 @@ func TestV060StructAndStreamDecodeSafety(t *testing.T) {
 		}
 	})
 }
+
+func TestCodecOvernightCoverageExpansion(t *testing.T) {
+	t.Run("reflected decoder visit budgets and depth limits across cursors", func(t *testing.T) {
+		type inner struct {
+			A int64
+		}
+
+		type outer struct {
+			I   inner
+			S   []string
+			Raw []byte
+			Arr [2]int64
+		}
+
+		var (
+			simpleMap = append(appendSafetyString(appendSafetyMapHeader(nil, 1), "A"), 0x01)
+			nestedMap = append(appendSafetyString(appendSafetyMapHeader(nil, 1), "I"), simpleMap...)
+			nestedArr = append(appendSafetyString(appendSafetyMapHeader(nil, 1), "S"), 0x91, 0xa1, 'x')
+			nestedRaw = append(appendSafetyString(appendSafetyMapHeader(nil, 1), "Raw"), 0xc4, 0x01, 0xaa)
+			nestedFix = append(appendSafetyString(appendSafetyMapHeader(nil, 1), "Arr"), 0x92, 0x01, 0x02)
+			unknownM  = append(appendSafetyString(appendSafetyMapHeader(nil, 1), "ZZZ"), 0x01)
+		)
+
+		for _, kind := range []string{"buffer", "reader", "generic", "slow"} {
+			t.Run(kind, func(t *testing.T) {
+				var newDec = func(data []byte) *Decoder {
+					switch kind {
+					case "buffer":
+						return NewDecoder(bytes.NewBuffer(append([]byte(nil), data...)))
+					case "reader":
+						return NewDecoder(bytes.NewReader(data))
+					case "generic":
+						return NewDecoder(&decoderTestReader{data: data, maxRead: 7})
+					default:
+						var d = NewDecoder(bytes.NewBuffer(append([]byte(nil), data...)))
+						d.reflected.reader.state.hasTag = true
+						d.reflected.reader.state.tag = data[0]
+						_ = d.reflected.reader.state.reader.(*bytes.Buffer).Next(1)
+						return d
+					}
+				}
+
+				// Visit budget 1 allows map header (count=1 -> 2>1) or 2 allows header + key then fails on value/skip.
+				for _, tc := range []struct {
+					name   string
+					wire   []byte
+					visits uint64
+				}{
+					{name: "key-budget", wire: simpleMap, visits: 1},
+					{name: "skip-budget", wire: unknownM, visits: 1},
+					{name: "nested-depth-zero", wire: nestedMap, visits: 100},
+					{name: "slice-depth-zero", wire: nestedArr, visits: 100},
+					{name: "raw-depth-zero", wire: nestedRaw, visits: 100},
+					{name: "arr-depth-zero", wire: nestedFix, visits: 100},
+				} {
+					var (
+						d    = newDec(tc.wire)
+						dst  outer
+						plan = loadReflectionPlan(reflect.TypeOf(dst))
+						val  = reflect.ValueOf(&dst).Elem()
+						dpt  = 0
+					)
+
+					if strings.Contains(tc.name, "depth-zero") {
+						dpt = maximumReflectionDepth - 1
+					}
+
+					d.reflected.remainingVisits = tc.visits
+					if err := d.reflected.decodeStruct(val, plan.fields, plan.fieldsByName, dpt); err == nil {
+						t.Fatalf("%s/%s: expected limit error", kind, tc.name)
+					}
+				}
+
+				// Exact remainingVisits=0 at key entry in cursor loops.
+				var (
+					d   = newDec(simpleMap)
+					dst inner
+				)
+
+				d.reflected.remainingVisits = 0
+				if err := d.reflected.decodeStruct(reflect.ValueOf(&dst).Elem(), loadReflectionPlan(reflect.TypeOf(dst)).fields, loadReflectionPlan(reflect.TypeOf(dst)).fieldsByName, 0); err == nil {
+					t.Fatalf("%s: expected error at remainingVisits=0", kind)
+				}
+			})
+		}
+
+		// Empty string slice and depth-limit inside buffer/reader string slice cursor.
+		var emptyArr = []byte{0x90}
+		for _, kind := range []string{"buffer", "reader"} {
+			var (
+				dst []string
+				err error
+			)
+
+			if kind == "buffer" {
+				var bb = bytes.NewBuffer(emptyArr)
+				_, _, err = NewDecoder(bb).reflected.decodeStringSliceBufferCursor(&dst, 0, bb, bb.Bytes(), 0, 1024)
+			} else {
+				var (
+					br  = bytes.NewReader(emptyArr)
+					buf [512]byte
+					n   int
+				)
+
+				n, _ = br.Read(buf[:])
+				_, _, err = NewDecoder(br).reflected.decodeStringSliceReaderCursor(&dst, 0, br, &buf, 0, n, 1024)
+			}
+
+			if err != nil || dst == nil || len(dst) != 0 {
+				t.Fatalf("%s empty string slice cursor = (%#v, %v)", kind, dst, err)
+			}
+		}
+
+		// decodeStructGeneric specific edges: negfix into uint, empty str8, trunc map32, hasTag=false slice.
+		type genEdges struct {
+			U uint64
+			S string
+			L []string
+		}
+
+		var (
+			negIntoU = append(appendSafetyString(appendSafetyMapHeader(nil, 1), "U"), 0xff)
+			emptyS8  = append(appendSafetyString(appendSafetyMapHeader(nil, 1), "S"), 0xd9, 0x00)
+			truncM32 = []byte{0xdf, 0x00, 0x01}
+			badAny   = []byte{0xc1}
+		)
+
+		if err := NewDecoder(&decoderTestReader{data: negIntoU, maxRead: 3}).Decode(new(genEdges)); !errors.Is(err, ErrOverflow) {
+			t.Fatalf("negIntoU err = %v, want ErrOverflow", err)
+		}
+
+		var gotGen genEdges
+		if err := NewDecoder(&decoderTestReader{data: emptyS8, maxRead: 3}).Decode(&gotGen); err != nil || gotGen.S != "" {
+			t.Fatalf("emptyS8 = (%+v, %v)", gotGen, err)
+		}
+
+		if err := NewDecoder(&decoderTestReader{data: truncM32, maxRead: 1}).Decode(new(genEdges)); err == nil {
+			t.Fatalf("truncM32 expected error")
+		}
+
+		var anyDst any
+		if err := NewDecoder(bytes.NewReader(badAny)).Decode(&anyDst); !errors.Is(err, ErrInvalidFormat) {
+			t.Fatalf("badAny err = %v, want ErrInvalidFormat", err)
+		}
+
+		var (
+			dStr = NewDecoder(&decoderTestReader{data: []byte{0x90}, maxRead: 1})
+			sDst []string
+		)
+
+		if _, _, err := dStr.reflected.decodeStringSliceGenericField(&sDst, 0, false, 0, false); err != nil || len(sDst) != 0 {
+			t.Fatalf("decodeStringSliceGenericField hasTag=false = (%#v, %v)", sDst, err)
+		}
+
+		// Non-empty interface target returns ErrUnsupportedType.
+		var iface io.Reader
+		if err := NewDecoder(bytes.NewReader([]byte{0x01})).Decode(&iface); !errors.Is(err, ErrUnsupportedType) {
+			t.Fatalf("non-empty interface err = %v, want ErrUnsupportedType", err)
+		}
+
+		// Empty str8 via decodeAnyTaggedLeafFast.
+		if v, step, ok := decodeAnyTaggedLeafFast(0xd9, []byte{0x00}, 1024); !ok || step != 2 || v != "" {
+			t.Fatalf("decodeAnyTaggedLeafFast empty str8 = (%v, %d, %v)", v, step, ok)
+		}
+
+		// Fixed array & generic map element decode errors.
+		var arr [2]int64
+		if err := NewDecoder(bytes.NewReader([]byte{0x92, 0x01, 0xc3})).Decode(&arr); !errors.Is(err, ErrTypeMismatch) {
+			t.Fatalf("fixed array bad elem err = %v, want ErrTypeMismatch", err)
+		}
+
+		var mIntKey map[int]string
+		if err := NewDecoder(bytes.NewReader([]byte{0x81, 0xc3, 0xa1, 'a'})).Decode(&mIntKey); !errors.Is(err, ErrTypeMismatch) {
+			t.Fatalf("map bad key err = %v, want ErrTypeMismatch", err)
+		}
+
+		if err := NewDecoder(bytes.NewReader([]byte{0x81, 0x01, 0xc3})).Decode(&mIntKey); !errors.Is(err, ErrTypeMismatch) {
+			t.Fatalf("map bad val err = %v, want ErrTypeMismatch", err)
+		}
+	})
+
+	t.Run("any slice and map[string]any slab wrap, visit limit, and nested error edges", func(t *testing.T) {
+		// []any with >=40 strings triggers slab batch/wrap flushes across buffer and reader.
+		var (
+			arrN    = 40
+			anyWire = []byte{0xdc, 0x00, byte(arrN)}
+		)
+
+		for index := 0; index < arrN; index++ {
+			anyWire = appendSafetyString(anyWire, fmt.Sprintf("item-%02d-%s", index, strings.Repeat("s", 16)))
+		}
+
+		for _, kind := range []string{"buffer", "reader"} {
+			var (
+				dst []any
+				src io.Reader
+			)
+
+			if kind == "buffer" {
+				src = bytes.NewBuffer(append([]byte(nil), anyWire...))
+			} else {
+				src = bytes.NewReader(anyWire)
+			}
+
+			if err := NewDecoder(src).Decode(&dst); err != nil || len(dst) != arrN {
+				t.Fatalf("%s []any slab flush = (len %d, %v)", kind, len(dst), err)
+			}
+		}
+
+		// map[string]any slab-wrap where value overflows slabBuf after key is written.
+		var (
+			wrapMap = appendSafetyMapHeader(nil, 24)
+			badMap  = append(appendSafetyString(appendSafetyMapHeader(nil, 1), "k"), 0xc1)
+			bigVal  = append(appendSafetyString(appendSafetyMapHeader(nil, 1), "k"), 0xd9, 50)
+		)
+
+		bigVal = append(bigVal, bytes.Repeat([]byte{'a'}, 50)...)
+		for index := 0; index < 24; index++ {
+			wrapMap = appendSafetyString(wrapMap, fmt.Sprintf("k%02d-%s", index, strings.Repeat("k", 200)))
+			wrapMap = appendSafetyString(wrapMap, fmt.Sprintf("v%02d-%s", index, strings.Repeat("v", 120)))
+		}
+
+		for _, kind := range []string{"buffer", "reader", "generic"} {
+			var makeSrc = func(w []byte) io.Reader {
+				switch kind {
+				case "buffer":
+					return bytes.NewBuffer(append([]byte(nil), w...))
+				case "reader":
+					return bytes.NewReader(w)
+				default:
+					return &decoderTestReader{data: w, maxRead: 13}
+				}
+			}
+
+			var m map[string]any
+			if err := NewDecoder(makeSrc(wrapMap)).Decode(&m); err != nil || len(m) != 24 {
+				t.Fatalf("%s map[string]any slab wrap = (len %d, %v)", kind, len(m), err)
+			}
+
+			if err := NewDecoder(makeSrc(badMap)).Decode(&m); err == nil {
+				t.Fatalf("%s map[string]any badMap expected error", kind)
+			}
+
+			var limDec = NewDecoder(makeSrc(bigVal))
+			if err := limDec.reflected.reader.SetLimits(ReaderLimits{MaxPayloadBytes: 10}); err != nil {
+				t.Fatalf("SetLimits = %v", err)
+			}
+
+			if err := limDec.Decode(&m); !errors.Is(err, ErrLimitExceeded) {
+				t.Fatalf("%s map[string]any limit err = %v, want ErrLimitExceeded", kind, err)
+			}
+
+			// Exact remainingVisits=0 at key entry in map[string]any batched/single paths.
+			var vDec = NewDecoder(makeSrc(wrapMap))
+			vDec.reflected.remainingVisits = 0
+			var gotMap = make(map[string]any)
+			switch kind {
+			case "buffer":
+				var bb = vDec.reflected.reader.state.reader.(*bytes.Buffer)
+				if err := vDec.reflected.decodeMapStringAnyBufferBatched(gotMap, 1, 0, bb, bb.Bytes(), 0, 1024); !errors.Is(err, ErrLimitExceeded) {
+					t.Fatalf("buffer batched visit limit = %v", err)
+				}
+
+				if err := vDec.reflected.decodeMapStringAnyBufferSingle(gotMap, 0, bb, bb.Bytes(), 0, 1024); !errors.Is(err, ErrLimitExceeded) {
+					t.Fatalf("buffer single visit limit = %v", err)
+				}
+			case "reader":
+				var (
+					br  = vDec.reflected.reader.state.reader.(*bytes.Reader)
+					buf [512]byte
+					n   int
+				)
+
+				n, _ = br.Read(buf[:])
+				if err := vDec.reflected.decodeMapStringAnyReaderBatched(gotMap, 1, 0, br, &buf, 0, n, 1024); !errors.Is(err, ErrLimitExceeded) {
+					t.Fatalf("reader batched visit limit = %v", err)
+				}
+
+				if err := vDec.reflected.decodeMapStringAnyReaderSingle(gotMap, 0, br, &buf, 0, n, 1024); !errors.Is(err, ErrLimitExceeded) {
+					t.Fatalf("reader single visit limit = %v", err)
+				}
+			default:
+				if err := vDec.reflected.decodeMapStringAnyGenericBatched(gotMap, 1, 0); !errors.Is(err, ErrLimitExceeded) {
+					t.Fatalf("generic batched visit limit = %v", err)
+				}
+			}
+		}
+	})
+
+	t.Run("reflected encoder large struct growHint and staged writeEncoded failures", func(t *testing.T) {
+		type hugeMeta struct {
+			F01 string
+			F02 string
+			F03 string
+			F04 string
+			F05 string
+			F06 string
+			F07 string
+			F08 string
+			F09 string
+			F10 string
+			F11 string
+			F12 string
+			F13 string
+			F14 string
+			F15 string
+			F16 string
+			F17 string
+			F18 string
+			F19 string
+			F20 string
+		}
+
+		type hugeOuter struct {
+			A hugeMeta
+			B hugeMeta
+			C hugeMeta
+			D hugeMeta
+			E hugeMeta
+			F hugeMeta
+			G hugeMeta
+			H hugeMeta
+			I hugeMeta
+			J hugeMeta
+			K hugeMeta
+		}
+
+		var (
+			enc = NewEncoder(&bytes.Buffer{})
+			ho  hugeOuter
+		)
+
+		if err := enc.Encode(ho); err != nil {
+			t.Fatalf("hugeOuter Encode = %v", err)
+		}
+
+		// Force writeEncoded(prefix) failure after flushStaged succeeds in encodeStructStagedString/Bytes.
+		type stagedPayload struct {
+			S string
+			B []byte
+		}
+
+		var (
+			bigStr    = strings.Repeat("s", stageMaxSize)
+			bigBytes  = bytes.Repeat([]byte{'b'}, stageMaxSize)
+			calls     int
+			failOn2nd = safetyFuncWriter(func(p []byte) (int, error) {
+				calls++
+				if calls >= 2 {
+					return 0, errors.New("boom")
+				}
+
+				return len(p), nil
+			})
+		)
+
+		if err := NewEncoder(failOn2nd).Encode(stagedPayload{S: bigStr}); err == nil {
+			t.Fatalf("expected error on staged string prefix write")
+		}
+
+		calls = 0
+		if err := NewEncoder(failOn2nd).Encode(stagedPayload{B: bigBytes}); err == nil {
+			t.Fatalf("expected error on staged bytes prefix write")
+		}
+
+		// Trigger flushAndGrowBuffer on int value inside encodeBufferMapStringAny.
+		var (
+			tightMap = make(map[string]any, 40)
+			encBuf   bytes.Buffer
+		)
+
+		for index := 0; index < 40; index++ {
+			tightMap[fmt.Sprintf("k%02d-%s", index, strings.Repeat("m", index*3))] = index
+		}
+
+		if err := NewEncoder(&encBuf).Encode(tightMap); err != nil {
+			t.Fatalf("tightMap Encode = %v", err)
+		}
+
+		// Empty nested struct when buffer has 0 bytes left.
+		type emptySub struct{}
+		type withEmpty struct {
+			A string
+			E emptySub
+		}
+
+		if err := NewEncoder(&encBuf).Encode(withEmpty{A: strings.Repeat("a", 60)}); err != nil {
+			t.Fatalf("withEmpty Encode = %v", err)
+		}
+
+		// DecodeStructGeneric remainingVisits=0 at key entry, plus nested uninitialized childPlan.
+		type freshChild struct {
+			Z int64
+		}
+
+		type freshParent struct {
+			C freshChild
+		}
+
+		var (
+			freshWire = append(appendSafetyString(appendSafetyMapHeader(nil, 1), "C"), append(appendSafetyString(appendSafetyMapHeader(nil, 1), "Z"), 0x09)...)
+			gotParent freshParent
+		)
+
+		if err := NewDecoder(&decoderTestReader{data: freshWire, maxRead: 3}).Decode(&gotParent); err != nil || gotParent.C.Z != 9 {
+			t.Fatalf("freshParent generic = (%+v, %v)", gotParent, err)
+		}
+
+		// DecodeNil error paths inside decoder helpers via non-nil byte.
+		var (
+			badNil  = []byte{0x01}
+			gotMap  map[string]int64
+			gotSlc  []int64
+			gotByte []byte
+		)
+
+		if err := NewDecoder(bytes.NewReader(badNil)).Decode(&gotMap); err == nil {
+			t.Fatalf("expected error decoding 0x01 into map[string]int64")
+		}
+
+		if err := NewDecoder(bytes.NewReader(badNil)).Decode(&gotSlc); err == nil {
+			t.Fatalf("expected error decoding 0x01 into []int64")
+		}
+
+		if err := NewDecoder(bytes.NewReader(badNil)).Decode(&gotByte); err == nil {
+			t.Fatalf("expected error decoding 0x01 into []byte")
+		}
+
+		// encodeBufferMapAnyRevalidate with nil writer state.
+		var (
+			refEnc reflectedEncoder
+			buf    bytes.Buffer
+		)
+
+		if _, _, err := refEnc.encodeBufferMapAnyRevalidate(&buf, 1, 0); !errors.Is(err, ErrUninitialized) {
+			t.Fatalf("encodeBufferMapAnyRevalidate nil state = %v, want ErrUninitialized", err)
+		}
+	})
+}

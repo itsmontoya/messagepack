@@ -4903,3 +4903,538 @@ func TestReaderCoverageEdgesPass2(t *testing.T) {
 		_ = r.decodeStringSliceReader(bytes.NewReader([]byte{0xa1, 'a', 0xa5, 'b'}), dstS)
 	})
 }
+
+func TestReaderOvernightCoverageExpansion(t *testing.T) {
+	t.Run("DecodeBool false on bytes.Buffer and buffer helper", func(t *testing.T) {
+		var (
+			r   = NewReader(bytes.NewBuffer([]byte{0xc2}))
+			got bool
+			err error
+		)
+
+		if got, err = r.DecodeBool(); err != nil || got {
+			t.Fatalf("DecodeBool() = (%v, %v), want (false, nil)", got, err)
+		}
+
+		var pos int
+		if got, pos, err = r.decodeBoolFromBuffer(bytes.NewBuffer(nil), []byte{0xc2}, 0); err != nil || got || pos != 1 {
+			t.Fatalf("decodeBoolFromBuffer() = (%v, %d, %v), want (false, 1, nil)", got, pos, err)
+		}
+	})
+
+	t.Run("readPayload string/dst reuse and helper zero guards", func(t *testing.T) {
+		var (
+			r    *Reader
+			got  []byte
+			err  error
+			bigW = append([]byte{0xc6, 0, 0, 0, 0}, bytes.Repeat([]byte{0x42}, payloadBufferSize+16)...)
+		)
+
+		binary.BigEndian.PutUint32(bigW[1:5], uint32(payloadBufferSize+16))
+		r = NewReader(bytes.NewBuffer(append([]byte(nil), bigW[1:]...)))
+		if err = r.SetLimits(ReaderLimits{MaxPayloadBytes: payloadBufferSize + 64}); err != nil {
+			t.Fatalf("SetLimits = %v", err)
+		}
+
+		r.state.hasTag = true
+		r.state.tag = 0xc6
+		if got, err = r.readPayload("decode bytes", false, make([]byte, 0, payloadBufferSize+32)); err != nil || len(got) != payloadBufferSize+16 {
+			t.Fatalf("readPayload dst reuse = (len %d, %v)", len(got), err)
+		}
+
+		r = NewReader(&decoderTestReader{data: []byte{0xa0}})
+		if got, err = r.readPayload("decode string", true, nil); err != nil || len(got) != 0 {
+			t.Fatalf("readPayload empty string = (%v, %v)", got, err)
+		}
+
+		r = NewReader(&decoderTestReader{data: []byte{0xc4, 0}})
+		if got, err = r.readPayload("decode bytes", false, make([]byte, 4)); err != nil || len(got) != 0 {
+			t.Fatalf("readPayload empty dst = (%v, %v)", got, err)
+		}
+
+		var strSmall = append([]byte{0xa4}, []byte("abcd")...)
+		r = NewReader(&decoderTestReader{data: strSmall})
+		if got, err = r.readPayload("decode string", true, nil); err != nil || string(got) != "abcd" {
+			t.Fatalf("readPayload scratch string = (%q, %v)", got, err)
+		}
+
+		var strMed = append([]byte{0xd9, 80}, bytes.Repeat([]byte{'z'}, 80)...)
+		r = NewReader(&decoderTestReader{data: strMed})
+		if got, err = r.readPayload("decode string", true, nil); err != nil || len(got) != 80 {
+			t.Fatalf("readPayload pooled string = (len %d, %v)", len(got), err)
+		}
+
+		r = NewReader(bytes.NewReader(strMed))
+		if got = r.payloadTarget(true, 80, nil); len(got) != 80 {
+			t.Fatalf("payloadTarget pooled string len = %d, want 80", len(got))
+		}
+
+		r = NewReader(bytes.NewReader(nil))
+		if got = r.payloadBuffer(0); got != nil {
+			t.Fatalf("payloadBuffer(0) = %v, want nil", got)
+		}
+
+		if n, wErr := r.readFullContinue("op", nil, true, 0, nil); wErr != nil || n != 0 {
+			t.Fatalf("readFullContinue(nil) = (%d, %v)", n, wErr)
+		}
+
+		// Force readStreamBytes into generic path for str16/str32 header wide errors.
+		for _, tc := range []struct {
+			name string
+			wire []byte
+		}{
+			{name: "str16-trunc", wire: []byte{0xda, 0x00}},
+			{name: "str32-trunc", wire: []byte{0xdb, 0x00, 0x00}},
+			{name: "bad-tag", wire: []byte{0xc1}},
+		} {
+			r = NewReader(&decoderTestReader{data: tc.wire})
+			if _, err = r.DecodeString(); err == nil {
+				t.Fatalf("readStringHeaderWide %s: expected error", tc.name)
+			}
+		}
+	})
+
+	t.Run("concrete slice reader/buffer/generic edges", func(t *testing.T) {
+		var (
+			r   *Reader
+			err error
+		)
+
+		// Mismatched reader type guards on internal fast-path entry points.
+		r = NewReader(&decoderTestReader{data: []byte{0x90}})
+		r.state.kind = readerKindBytesBuffer
+		var (
+			sI64  []int64
+			sInt  []int
+			sU64  []uint64
+			sF64  []float64
+			sBool []bool
+			sStr  []string
+			mInt  map[string]int
+			mI64  map[string]int64
+			mU64  map[string]uint64
+			mF64  map[string]float64
+			mBool map[string]bool
+			mStr  map[string]string
+		)
+
+		if ok, _ := r.decodeInt64Slice(sI64); ok {
+			t.Fatalf("expected false for mismatched buffer int64 slice")
+		}
+
+		if ok, _ := r.decodeIntSlice(sInt); ok {
+			t.Fatalf("expected false for mismatched buffer int slice")
+		}
+
+		if ok, _ := r.decodeUint64Slice(sU64); ok {
+			t.Fatalf("expected false for mismatched buffer uint64 slice")
+		}
+
+		if ok, _ := r.decodeFloat64Slice(sF64); ok {
+			t.Fatalf("expected false for mismatched buffer float64 slice")
+		}
+
+		if ok, _ := r.decodeBoolSlice(sBool); ok {
+			t.Fatalf("expected false for mismatched buffer bool slice")
+		}
+
+		if ok, _ := r.decodeStringSlice(sStr); ok {
+			t.Fatalf("expected false for mismatched buffer string slice")
+		}
+
+		r.state.kind = readerKindBytesReader
+		if ok, _ := r.decodeInt64Slice(sI64); ok {
+			t.Fatalf("expected false for mismatched reader int64 slice")
+		}
+
+		if ok, _ := r.decodeIntSlice(sInt); ok {
+			t.Fatalf("expected false for mismatched reader int slice")
+		}
+
+		if ok, _ := r.decodeUint64Slice(sU64); ok {
+			t.Fatalf("expected false for mismatched reader uint64 slice")
+		}
+
+		if ok, _ := r.decodeFloat64Slice(sF64); ok {
+			t.Fatalf("expected false for mismatched reader float64 slice")
+		}
+
+		if ok, _ := r.decodeBoolSlice(sBool); ok {
+			t.Fatalf("expected false for mismatched reader bool slice")
+		}
+
+		if ok, _ := r.decodeStringSlice(sStr); ok {
+			t.Fatalf("expected false for mismatched reader string slice")
+		}
+
+		var zeroReader Reader
+		if ok, _ := zeroReader.decodeStringSlice(sStr); ok {
+			t.Fatalf("expected false for uninitialized string slice fast")
+		}
+
+		// Mismatched map reader guards.
+		r.state.kind = readerKindBytesBuffer
+		if ok, _ := r.decodeMapStringInt(mInt, 0); ok {
+			t.Fatalf("expected false for mismatched map[string]int")
+		}
+
+		if ok, _ := r.decodeMapStringInt64(mI64, 0); ok {
+			t.Fatalf("expected false for mismatched map[string]int64")
+		}
+
+		if ok, _ := r.decodeMapStringUint64(mU64, 0); ok {
+			t.Fatalf("expected false for mismatched map[string]uint64")
+		}
+
+		if ok, _ := r.decodeMapStringFloat64(mF64, 0); ok {
+			t.Fatalf("expected false for mismatched map[string]float64")
+		}
+
+		if ok, _ := r.decodeMapStringBool(mBool, 0); ok {
+			t.Fatalf("expected false for mismatched map[string]bool")
+		}
+
+		if ok, _ := r.decodeMapStringString(mStr, 0); ok {
+			t.Fatalf("expected false for mismatched map[string]string")
+		}
+
+		// Slices >512B on *bytes.Reader triggering refillReaderBuf with kept bytes.
+		var (
+			largeN  = 80
+			i64Wire = make([]byte, 0, 3+largeN*9)
+			intWire = make([]byte, 0, 3+largeN*9)
+			u64Wire = make([]byte, 0, 3+largeN*9)
+			f64Wire = make([]byte, 0, 3+largeN*9)
+			f32bits [4]byte
+			f64bits [8]byte
+		)
+
+		binary.BigEndian.PutUint32(f32bits[:], math.Float32bits(2.5))
+		binary.BigEndian.PutUint64(f64bits[:], math.Float64bits(3.5))
+		i64Wire = append(i64Wire, 0xdc, 0, byte(largeN))
+		intWire = append(intWire, 0xdc, 0, byte(largeN))
+		u64Wire = append(u64Wire, 0xdc, 0, byte(largeN))
+		f64Wire = append(f64Wire, 0xdc, 0, byte(largeN))
+		for index := 0; index < largeN; index++ {
+			i64Wire = append(i64Wire, 0xd3, 0, 0, 0, 0, 0, 0, 0, byte(index))
+			intWire = append(intWire, 0xd3, 0, 0, 0, 0, 0, 0, 0, byte(index))
+			u64Wire = append(u64Wire, 0xcf, 0, 0, 0, 0, 0, 0, 0, byte(index))
+			if index%2 == 0 {
+				f64Wire = append(append(f64Wire, 0xcb), f64bits[:]...)
+			} else {
+				f64Wire = append(append(f64Wire, 0xca), f32bits[:]...)
+			}
+		}
+
+		for _, mode := range []string{"buffer", "reader"} {
+			var makeSrc = func(w []byte) io.Reader {
+				if mode == "buffer" {
+					return bytes.NewBuffer(append([]byte(nil), w...))
+				}
+
+				return bytes.NewReader(w)
+			}
+
+			if err = NewDecoder(makeSrc(i64Wire)).Decode(&sI64); err != nil || len(sI64) != largeN {
+				t.Fatalf("%s large []int64 = (len %d, %v)", mode, len(sI64), err)
+			}
+
+			if err = NewDecoder(makeSrc(intWire)).Decode(&sInt); err != nil || len(sInt) != largeN {
+				t.Fatalf("%s large []int = (len %d, %v)", mode, len(sInt), err)
+			}
+
+			if err = NewDecoder(makeSrc(u64Wire)).Decode(&sU64); err != nil || len(sU64) != largeN {
+				t.Fatalf("%s large []uint64 = (len %d, %v)", mode, len(sU64), err)
+			}
+
+			if err = NewDecoder(makeSrc(f64Wire)).Decode(&sF64); err != nil || len(sF64) != largeN {
+				t.Fatalf("%s large []float64 = (len %d, %v)", mode, len(sF64), err)
+			}
+		}
+
+		// []int64 type error on buffer arm; []uint64 negative fixint/signed overflows on buffer/reader.
+		var badI64 = []byte{0x91, 0xc3}
+		if err = NewDecoder(bytes.NewBuffer(badI64)).Decode(&sI64); !errors.Is(err, ErrTypeMismatch) {
+			t.Fatalf("badI64 err = %v, want ErrTypeMismatch", err)
+		}
+
+		for _, tc := range []struct {
+			name string
+			wire []byte
+		}{
+			{name: "negfix", wire: []byte{0x91, 0xff}},
+			{name: "i8neg", wire: []byte{0x91, 0xd0, 0x80}},
+			{name: "i16neg", wire: []byte{0x91, 0xd1, 0x80, 0x00}},
+			{name: "i32neg", wire: []byte{0x91, 0xd2, 0x80, 0x00, 0x00, 0x00}},
+		} {
+			if err = NewDecoder(bytes.NewBuffer(append([]byte(nil), tc.wire...))).Decode(&sU64); !errors.Is(err, ErrOverflow) {
+				t.Fatalf("[]uint64 %s err = %v, want ErrOverflow", tc.name, err)
+			}
+		}
+
+		if err = NewDecoder(bytes.NewBuffer([]byte{0x91, 0xd2, 0x00, 0x00, 0x01, 0x00})).Decode(&sU64); err != nil || sU64[0] != 256 {
+			t.Fatalf("[]uint64 pos i32 = (%v, %v)", sU64, err)
+		}
+
+		// []string reader empty string and truncated outlier (>64B).
+		var strEdge = []byte{0x92, 0xa0, 0xd9, 80, 'a', 'b', 'c'}
+		if err = NewDecoder(bytes.NewReader(strEdge)).Decode(&sStr); err == nil {
+			t.Fatalf("expected truncated outlier string error in []string reader")
+		}
+
+		// Coalesced int64/uint64 truncations on generic io.Reader.
+		for _, tc := range []struct {
+			name string
+			wire []byte
+			dst  any
+		}{
+			{name: "u8", wire: []byte{0x91, 0xcc}, dst: &sU64},
+			{name: "u16", wire: []byte{0x91, 0xcd, 0x01}, dst: &sU64},
+			{name: "u32", wire: []byte{0x91, 0xce, 0x01, 0x02}, dst: &sU64},
+			{name: "i8", wire: []byte{0x91, 0xd0}, dst: &sI64},
+			{name: "i16", wire: []byte{0x91, 0xd1, 0x01}, dst: &sI64},
+			{name: "i32", wire: []byte{0x91, 0xd2, 0x01, 0x02}, dst: &sI64},
+			{name: "i64", wire: []byte{0x91, 0xd3, 0x01, 0x02}, dst: &sI64},
+		} {
+			if err = NewDecoder(&decoderTestReader{data: tc.wire, maxRead: 1}).Decode(tc.dst); err == nil {
+				t.Fatalf("coalesced %s truncation expected error", tc.name)
+			}
+		}
+	})
+
+	t.Run("typed map slab flush, refill, outlier truncations, and scalar helpers", func(t *testing.T) {
+		var (
+			f64bits [8]byte
+			f32bits [4]byte
+			count   = 40
+			mInt    = appendSafetyMapHeader(nil, uint32(count))
+			mI64    = appendSafetyMapHeader(nil, uint32(count))
+			mU64    = appendSafetyMapHeader(nil, uint32(count))
+			mF64    = appendSafetyMapHeader(nil, uint32(count))
+			mBool   = appendSafetyMapHeader(nil, uint32(count))
+		)
+
+		binary.BigEndian.PutUint64(f64bits[:], math.Float64bits(4.25))
+		binary.BigEndian.PutUint32(f32bits[:], math.Float32bits(1.25))
+		for index := 0; index < count; index++ {
+			var k = fmt.Sprintf("key-%02d-%s", index, strings.Repeat("k", 24))
+			mInt = append(appendSafetyString(mInt, k), 0x01)
+			mI64 = append(appendSafetyString(mI64, k), 0x01)
+			mU64 = append(appendSafetyString(mU64, k), 0x01)
+			mF64 = append(append(appendSafetyString(mF64, k), 0xcb), f64bits[:]...)
+			mBool = append(appendSafetyString(mBool, k), 0xc3)
+		}
+
+		for _, mode := range []string{"reader", "generic"} {
+			var makeSrc = func(w []byte) io.Reader {
+				if mode == "reader" {
+					return bytes.NewReader(w)
+				}
+
+				return &decoderTestReader{data: w, maxRead: 17}
+			}
+
+			var (
+				mi   map[string]int
+				mi64 map[string]int64
+				mu64 map[string]uint64
+				mf64 map[string]float64
+				mb   map[string]bool
+			)
+
+			if err := NewDecoder(makeSrc(mInt)).Decode(&mi); err != nil || len(mi) != count {
+				t.Fatalf("%s map[string]int = (len %d, %v)", mode, len(mi), err)
+			}
+
+			if err := NewDecoder(makeSrc(mI64)).Decode(&mi64); err != nil || len(mi64) != count {
+				t.Fatalf("%s map[string]int64 = (len %d, %v)", mode, len(mi64), err)
+			}
+
+			if err := NewDecoder(makeSrc(mU64)).Decode(&mu64); err != nil || len(mu64) != count {
+				t.Fatalf("%s map[string]uint64 = (len %d, %v)", mode, len(mu64), err)
+			}
+
+			if err := NewDecoder(makeSrc(mF64)).Decode(&mf64); err != nil || len(mf64) != count {
+				t.Fatalf("%s map[string]float64 = (len %d, %v)", mode, len(mf64), err)
+			}
+
+			if err := NewDecoder(makeSrc(mBool)).Decode(&mb); err != nil || len(mb) != count {
+				t.Fatalf("%s map[string]bool = (len %d, %v)", mode, len(mb), err)
+			}
+		}
+
+		// Truncated outlier keys on *bytes.Reader across all typed maps.
+		var truncKeyMap = appendSafetyMapHeader(nil, 1)
+		truncKeyMap = append(truncKeyMap, 0xd9, 200, 'a', 'b')
+		var truncOutlierVal = appendSafetyMapHeader(nil, 1)
+		truncOutlierVal = append(appendSafetyString(truncOutlierVal, strings.Repeat("x", 180)), 0xd9, 200, 'z')
+		for _, tc := range []struct {
+			name string
+			wire []byte
+			dst  any
+		}{
+			{name: "int-key", wire: truncKeyMap, dst: new(map[string]int)},
+			{name: "i64-key", wire: truncKeyMap, dst: new(map[string]int64)},
+			{name: "u64-key", wire: truncKeyMap, dst: new(map[string]uint64)},
+			{name: "f64-key", wire: truncKeyMap, dst: new(map[string]float64)},
+			{name: "bool-key", wire: truncKeyMap, dst: new(map[string]bool)},
+			{name: "str-key", wire: truncKeyMap, dst: new(map[string]string)},
+			{name: "str-outlier-val-trunc", wire: truncOutlierVal, dst: new(map[string]string)},
+			{name: "str-val-trunc", wire: append(appendSafetyString(appendSafetyMapHeader(nil, 1), "k"), 0xd9, 200, 'q'), dst: new(map[string]string)},
+		} {
+			if err := NewDecoder(bytes.NewReader(tc.wire)).Decode(tc.dst); err == nil {
+				t.Fatalf("typed map %s expected error", tc.name)
+			}
+		}
+
+		// Generic map key/val truncation after outlier key.
+		var (
+			outlierKey    = appendSafetyString(appendSafetyMapHeader(nil, 1), strings.Repeat("q", 200))
+			outlierNoVal  = append([]byte(nil), outlierKey...)
+			outlierF64    = append(append([]byte(nil), outlierKey...), 0xcb, 0x01)
+			outlierF32    = append(append([]byte(nil), outlierKey...), 0xca, 0x01)
+			outlierF64End = append(append(appendSafetyString(appendSafetyMapHeader(nil, 2), "a"), 0xcb), f64bits[:]...)
+			badStrKey     = appendSafetyMapHeader(nil, 1)
+		)
+
+		badStrKey = append(badStrKey, 0xd9, 200, 'a')
+		for _, tc := range []struct {
+			name string
+			wire []byte
+			dst  any
+		}{
+			{name: "i64-outlier-key-trunc", wire: badStrKey, dst: new(map[string]int64)},
+			{name: "i64-outlier-noval", wire: outlierNoVal, dst: new(map[string]int64)},
+			{name: "u64-outlier-key-trunc", wire: badStrKey, dst: new(map[string]uint64)},
+			{name: "u64-outlier-noval", wire: outlierNoVal, dst: new(map[string]uint64)},
+			{name: "f64-outlier-key-trunc", wire: badStrKey, dst: new(map[string]float64)},
+			{name: "f64-outlier-noval", wire: outlierNoVal, dst: new(map[string]float64)},
+			{name: "f64-outlier-f32-trunc", wire: outlierF32, dst: new(map[string]float64)},
+			{name: "f64-nonoutlier-f64-trunc", wire: append(appendSafetyString(appendSafetyMapHeader(nil, 1), "a"), 0xcb, 1, 2), dst: new(map[string]float64)},
+			{name: "bool-outlier-key-trunc", wire: badStrKey, dst: new(map[string]bool)},
+			{name: "bool-outlier-noval", wire: outlierNoVal, dst: new(map[string]bool)},
+			{name: "str-outlier-key-trunc", wire: badStrKey, dst: new(map[string]string)},
+			{name: "str-outlier-noval", wire: outlierNoVal, dst: new(map[string]string)},
+			{name: "str-val-trunc", wire: append(appendSafetyString(appendSafetyMapHeader(nil, 1), "a"), 0xd9, 200, 'z'), dst: new(map[string]string)},
+		} {
+			if err := NewDecoder(&decoderTestReader{data: tc.wire, maxRead: 7}).Decode(tc.dst); err == nil {
+				t.Fatalf("generic map %s expected error", tc.name)
+			}
+		}
+
+		_ = outlierF64
+		_ = outlierF64End
+
+		// Direct scalar buffer/reader helpers for negative fixint and float64 0xcb.
+		var (
+			r   = NewReader(bytes.NewReader(nil))
+			buf [512]byte
+		)
+
+		if v, p, err := r.decodeInt64FromBuffer(bytes.NewBuffer(nil), []byte{0xfe}, 0); err != nil || v != -2 || p != 1 {
+			t.Fatalf("decodeInt64FromBuffer negfix = (%d, %d, %v)", v, p, err)
+		}
+
+		copy(buf[:], []byte{0xfe})
+		if v, p, n, err := r.decodeInt64FromReaderBuf(bytes.NewReader(nil), &buf, 0, 1); err != nil || v != -2 || p != 1 || n != 1 {
+			t.Fatalf("decodeInt64FromReaderBuf negfix = (%d, %d, %d, %v)", v, p, n, err)
+		}
+
+		var fWire = append([]byte{0xcb}, f64bits[:]...)
+		if v, p, err := r.decodeFloat64FromBuffer(bytes.NewBuffer(nil), fWire, 0); err != nil || v != 4.25 || p != 9 {
+			t.Fatalf("decodeFloat64FromBuffer 0xcb = (%v, %d, %v)", v, p, err)
+		}
+
+		if _, _, err := r.decodeFloat64FromBuffer(bytes.NewBuffer(fWire[:8]), fWire[:8], 0); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("decodeFloat64FromBuffer short 0xcb err = %v, want io.ErrUnexpectedEOF", err)
+		}
+
+		copy(buf[:], fWire)
+		if v, p, n, err := r.decodeFloat64FromReaderBuf(bytes.NewReader(nil), &buf, 0, 9); err != nil || v != 4.25 || p != 9 || n != 9 {
+			t.Fatalf("decodeFloat64FromReaderBuf 0xcb = (%v, %d, %d, %v)", v, p, n, err)
+		}
+
+		// readNullableBytes edge cases: empty with non-nil dst, generic partial read, bin32 trunc, eof, streaming.
+		var (
+			dstCap   = make([]byte, 0, 8)
+			bigBin32 = append([]byte{0xc6, 0, 0, 0, 0}, bytes.Repeat([]byte{0x55}, payloadBufferSize+12)...)
+		)
+
+		binary.BigEndian.PutUint32(bigBin32[1:5], uint32(payloadBufferSize+12))
+		r = NewReader(&decoderTestReader{data: []byte{0xc4, 0}})
+		if b, isNil, err := r.readNullableBytes(dstCap); err != nil || isNil || len(b) != 0 {
+			t.Fatalf("readNullableBytes empty dst = (%v, %v, %v)", b, isNil, err)
+		}
+
+		r = NewReader(&decoderTestReader{data: []byte{0xc4, 3, 'a', 'b', 'c'}, maxRead: 5})
+		if b, isNil, err := r.readNullableBytes(dstCap); err != nil || isNil || string(b) != "abc" {
+			t.Fatalf("readNullableBytes generic fast = (%q, %v, %v)", b, isNil, err)
+		}
+
+		r = NewReader(&decoderTestReader{data: []byte{0xc4}, maxRead: 1})
+		if _, _, err := r.readNullableBytes(nil); err == nil {
+			t.Fatalf("readNullableBytes trunc bin8 len expected error")
+		}
+
+		r = NewReader(&decoderTestReader{data: []byte{}, maxRead: 1})
+		if _, _, err := r.readNullableBytes(nil); err == nil {
+			t.Fatalf("readNullableBytes empty reader expected error")
+		}
+
+		r = NewReader(&decoderTestReader{data: []byte{0xc6, 0, 0}, maxRead: 1})
+		if _, _, err := r.readNullableBytes(nil); err == nil {
+			t.Fatalf("readNullableBytes trunc bin32 len expected error")
+		}
+
+		r = NewReader(&decoderTestReader{data: bigBin32, maxRead: 4096})
+		if err := r.SetLimits(ReaderLimits{MaxPayloadBytes: payloadBufferSize + 64}); err != nil {
+			t.Fatalf("SetLimits = %v", err)
+		}
+
+		if b, isNil, err := r.readNullableBytes(nil); err != nil || isNil || len(b) != payloadBufferSize+12 {
+			t.Fatalf("readNullableBytes streaming = (len %d, %v, %v)", len(b), isNil, err)
+		}
+
+		r = NewReader(&decoderTestReader{data: []byte{0xc4, 2, 'x'}, maxRead: 1})
+		r.state.eof = true
+		if _, _, err := r.readNullableBytesPayload(2, nil); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("readNullableBytesPayload eof = %v, want io.ErrUnexpectedEOF", err)
+		}
+
+		// Direct helper edge checks: decodeTaggedSignedInt64Fast, readUint16/32 header, decodeStringSliceGeneric str32 trunc.
+		if _, _, ok := decodeTaggedUint64Fast(0xcc, nil); ok {
+			t.Fatalf("decodeTaggedUint64Fast empty expected false")
+		}
+
+		if v, step, ok := decodeTaggedSignedInt64Fast(0xd1, []byte{0x01, 0x02}); !ok || step != 3 || v != 0x0102 {
+			t.Fatalf("decodeTaggedSignedInt64Fast 0xd1 = (%d, %d, %v)", v, step, ok)
+		}
+
+		var u16 = []byte{0x01, 0x02}
+		if v, step, err := decodeTaggedUint64Bytes(0xcd, u16); err != nil || v != 0x0102 || step != 2 {
+			t.Fatalf("decodeTaggedUint64Bytes 0xcd = (%d, %d, %v)", v, step, err)
+		}
+
+		var u32 = []byte{0x00, 0x00, 0x01, 0x02}
+		if v, step, err := decodeTaggedUint64Bytes(0xce, u32); err != nil || v != 0x0102 || step != 4 {
+			t.Fatalf("decodeTaggedUint64Bytes 0xce = (%d, %d, %v)", v, step, err)
+		}
+
+		var str32Trunc = []byte{0x91, 0xdb, 0x00, 0x00}
+		if err := NewDecoder(&decoderTestReader{data: str32Trunc, maxRead: 1}).Decode(new([]string)); err == nil {
+			t.Fatalf("str32Trunc expected error")
+		}
+
+		// batchSource mismatched concrete reader checks.
+		r = NewReader(&decoderTestReader{data: []byte{0xa1, 'x'}})
+		r.state.kind = readerKindBytesBuffer
+		if _, _, ok := r.batchSource(); ok {
+			t.Fatalf("batchSource mismatched buffer expected false")
+		}
+
+		r.state.kind = readerKindBytesReader
+		if _, _, ok := r.batchSource(); ok {
+			t.Fatalf("batchSource mismatched reader expected false")
+		}
+	})
+}
