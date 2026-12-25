@@ -1599,35 +1599,15 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 			}
 
 			if staging && vLen > stageMaxSize-5-len(prefix) {
-				if pos > 0 {
-					_, _ = buf.Write(dst[:pos])
-				}
-
-				if err = e.writer.flushStaged("encode value"); err != nil {
+				if dst, pos, err = e.encodeStructStagedString(buf, dst, pos, prefix, v); err != nil {
 					return nil, nil, 0, err
 				}
 
-				if err = e.writer.writeEncoded(prefix); err != nil {
-					return nil, nil, 0, err
-				}
-
-				if err = e.writer.EncodeString(v); err != nil {
-					return nil, nil, 0, err
-				}
-
-				dst = buf.AvailableBuffer()
-				dst = dst[:cap(dst)]
-				pos = 0
 				continue
 			}
 
 			if vLen > math.MaxInt-5-len(prefix) {
-				_, _ = buf.Write(dst[:pos])
-				_, _ = buf.Write(prefix)
-				e.writer.writeBufferString(v)
-				dst = buf.AvailableBuffer()
-				dst = dst[:cap(dst)]
-				pos = 0
+				dst, pos = e.encodeStructHugeString(buf, dst, pos, prefix, v)
 				continue
 			}
 
@@ -1694,35 +1674,15 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 			}
 
 			if staging && vLen > stageMaxSize-5-len(prefix) {
-				if pos > 0 {
-					_, _ = buf.Write(dst[:pos])
-				}
-
-				if err = e.writer.flushStaged("encode value"); err != nil {
+				if dst, pos, err = e.encodeStructStagedBytes(buf, dst, pos, prefix, v); err != nil {
 					return nil, nil, 0, err
 				}
 
-				if err = e.writer.writeEncoded(prefix); err != nil {
-					return nil, nil, 0, err
-				}
-
-				if err = e.writer.EncodeBytes(v); err != nil {
-					return nil, nil, 0, err
-				}
-
-				dst = buf.AvailableBuffer()
-				dst = dst[:cap(dst)]
-				pos = 0
 				continue
 			}
 
 			if vLen > math.MaxInt-5-len(prefix) {
-				_, _ = buf.Write(dst[:pos])
-				_, _ = buf.Write(prefix)
-				e.writer.writeBufferBytes(buf, v)
-				dst = buf.AvailableBuffer()
-				dst = dst[:cap(dst)]
-				pos = 0
+				dst, pos = e.encodeStructHugeBytes(buf, dst, pos, prefix, v)
 				continue
 			}
 
@@ -1788,6 +1748,68 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 		}
 	}
 	return buf, dst, pos, nil
+}
+
+func (e *reflectedEncoder) encodeStructStagedString(buf *bytes.Buffer, dst []byte, pos int, prefix []byte, value string) (outDst []byte, outPos int, err error) {
+	if pos > 0 {
+		_, _ = buf.Write(dst[:pos])
+	}
+
+	if err = e.writer.flushStaged("encode value"); err != nil {
+		return nil, 0, err
+	}
+
+	if err = e.writer.writeEncoded(prefix); err != nil {
+		return nil, 0, err
+	}
+
+	if err = e.writer.EncodeString(value); err != nil {
+		return nil, 0, err
+	}
+
+	outDst = buf.AvailableBuffer()
+	outDst = outDst[:cap(outDst)]
+	return outDst, 0, nil
+}
+
+func (e *reflectedEncoder) encodeStructHugeString(buf *bytes.Buffer, dst []byte, pos int, prefix []byte, value string) (outDst []byte, outPos int) {
+	_, _ = buf.Write(dst[:pos])
+	_, _ = buf.Write(prefix)
+	e.writer.writeBufferString(value)
+	outDst = buf.AvailableBuffer()
+	outDst = outDst[:cap(outDst)]
+	return outDst, 0
+}
+
+func (e *reflectedEncoder) encodeStructStagedBytes(buf *bytes.Buffer, dst []byte, pos int, prefix []byte, value []byte) (outDst []byte, outPos int, err error) {
+	if pos > 0 {
+		_, _ = buf.Write(dst[:pos])
+	}
+
+	if err = e.writer.flushStaged("encode value"); err != nil {
+		return nil, 0, err
+	}
+
+	if err = e.writer.writeEncoded(prefix); err != nil {
+		return nil, 0, err
+	}
+
+	if err = e.writer.EncodeBytes(value); err != nil {
+		return nil, 0, err
+	}
+
+	outDst = buf.AvailableBuffer()
+	outDst = outDst[:cap(outDst)]
+	return outDst, 0, nil
+}
+
+func (e *reflectedEncoder) encodeStructHugeBytes(buf *bytes.Buffer, dst []byte, pos int, prefix []byte, value []byte) (outDst []byte, outPos int) {
+	_, _ = buf.Write(dst[:pos])
+	_, _ = buf.Write(prefix)
+	e.writer.writeBufferBytes(buf, value)
+	outDst = buf.AvailableBuffer()
+	outDst = outDst[:cap(outDst)]
+	return outDst, 0
 }
 
 func (e *reflectedEncoder) flushPrefixAndOverflow(
