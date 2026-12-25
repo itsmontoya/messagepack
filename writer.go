@@ -483,6 +483,10 @@ func (w *Writer) EncodeString(value string) (err error) {
 		}
 	}
 
+	return w.encodeStringDirect(s, value)
+}
+
+func (w *Writer) encodeStringDirect(s *writerState, value string) (err error) {
 	if s.writer == nil {
 		return ErrUninitialized
 	}
