@@ -1035,26 +1035,10 @@ func (e *reflectedEncoder) encodeBufferMapStringAny(value map[string]any, depth 
 			_, _ = buf.Write(dst[:pos])
 			pos = 0
 			e.writer.writeBufferString(key)
-			if err = e.encodeAny(item, depth+1); err != nil {
+			if buf, dst, err = e.encodeBufferMapAnyRevalidate(buf, item, depth); err != nil {
 				return err
 			}
 
-			if e.writer.state == nil {
-				return ErrUninitialized
-			}
-
-			if e.writer.state.err != nil {
-				return e.writer.state.err
-			}
-
-			if e.writer.state.writer == nil || e.writer.state.bufferWriter != buf {
-				buf = nil
-				dst = nil
-				continue
-			}
-
-			dst = buf.AvailableBuffer()
-			dst = dst[:cap(dst)]
 			continue
 		}
 
@@ -1189,26 +1173,9 @@ func (e *reflectedEncoder) encodeBufferMapStringAny(value map[string]any, depth 
 			}
 
 			pos = 0
-			if err = e.encodeAny(item, depth+1); err != nil {
+			if buf, dst, err = e.encodeBufferMapAnyRevalidate(buf, item, depth); err != nil {
 				return err
 			}
-
-			if e.writer.state == nil {
-				return ErrUninitialized
-			}
-
-			if e.writer.state.err != nil {
-				return e.writer.state.err
-			}
-
-			if e.writer.state.writer == nil || e.writer.state.bufferWriter != buf {
-				buf = nil
-				dst = nil
-				continue
-			}
-
-			dst = buf.AvailableBuffer()
-			dst = dst[:cap(dst)]
 		}
 	}
 	if buf != nil {
@@ -1216,6 +1183,28 @@ func (e *reflectedEncoder) encodeBufferMapStringAny(value map[string]any, depth 
 	}
 
 	return nil
+}
+
+func (e *reflectedEncoder) encodeBufferMapAnyRevalidate(buf *bytes.Buffer, item any, depth int) (outBuf *bytes.Buffer, outDst []byte, err error) {
+	if err = e.encodeAny(item, depth+1); err != nil {
+		return nil, nil, err
+	}
+
+	if e.writer.state == nil {
+		return nil, nil, ErrUninitialized
+	}
+
+	if e.writer.state.err != nil {
+		return nil, nil, e.writer.state.err
+	}
+
+	if e.writer.state.writer == nil || e.writer.state.bufferWriter != buf {
+		return nil, nil, nil
+	}
+
+	outDst = buf.AvailableBuffer()
+	outDst = outDst[:cap(outDst)]
+	return buf, outDst, nil
 }
 
 func (e *reflectedEncoder) encodeMapAnyAny(value map[any]any, depth int) (err error) {
