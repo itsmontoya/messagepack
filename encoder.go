@@ -68,24 +68,20 @@ func (e *Encoder) Encode(value any) (err error) {
 			var reflected = reflect.ValueOf(value)
 
 			e.reflected.nonAddressable = false
-			if reflected.IsValid() {
-				var plan = e.reflected.lastPlan
-				if plan != nil && reflected.Type() == e.reflected.lastType && plan.encodeKind == planKindPointer && !reflected.IsNil() {
-					var elem = plan.element
-					if elem != nil && elem.initialized.Load() && elem.encodeKind == planKindStruct {
-						err = e.reflected.encodeStructBuffer(s.bufferWriter, elem, reflected.Elem(), 1)
-					} else {
-						err = e.reflected.encodePlanned(reflected, plan, 0)
-					}
-				} else if !supportsReflection(reflected.Kind()) {
-					if stage != nil && s.bufferWriter == stage {
-						s.bufferWriter = nil
-					}
-
-					return ErrUnsupportedType
+			var plan = e.reflected.lastPlan
+			if plan != nil && reflected.Type() == e.reflected.lastType && plan.encodeKind == planKindPointer && !reflected.IsNil() {
+				var elem = plan.element
+				if elem != nil && elem.initialized.Load() && elem.encodeKind == planKindStruct {
+					err = e.reflected.encodeStructBuffer(s.bufferWriter, elem, reflected.Elem(), 1)
 				} else {
-					err = e.reflected.encode(reflected, 0)
+					err = e.reflected.encodePlanned(reflected, plan, 0)
 				}
+			} else if !supportsReflection(reflected.Kind()) {
+				if stage != nil && s.bufferWriter == stage {
+					s.bufferWriter = nil
+				}
+
+				return ErrUnsupportedType
 			} else {
 				err = e.reflected.encode(reflected, 0)
 			}

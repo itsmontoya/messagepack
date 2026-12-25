@@ -3133,3 +3133,42 @@ func TestDecoderCoverageEdgesPass3(t *testing.T) {
 		}
 	})
 }
+
+func TestDecoderCachedStructDispatch(t *testing.T) {
+	type sample struct {
+		ID   int64
+		Name string
+	}
+
+	var (
+		wire bytes.Buffer
+		in   = sample{ID: 42, Name: "ok"}
+	)
+
+	if err := NewEncoder(&wire).Encode(&in); err != nil {
+		t.Fatalf("encode sample = %v", err)
+	}
+
+	var (
+		raw = append(append([]byte(nil), wire.Bytes()...), wire.Bytes()...)
+		dec = NewDecoder(bytes.NewReader(raw))
+		out sample
+		ch  chan int
+	)
+
+	if err := dec.Decode(&out); err != nil {
+		t.Fatalf("first *sample = %v", err)
+	}
+
+	if err := dec.Decode(&out); err != nil {
+		t.Fatalf("cached *sample = %v", err)
+	}
+
+	if out != in {
+		t.Fatalf("got %+v, want %+v", out, in)
+	}
+
+	if err := dec.Decode(&ch); !errors.Is(err, ErrUnsupportedType) {
+		t.Fatalf("unsupported after cached *sample = %v, want %v", err, ErrUnsupportedType)
+	}
+}
