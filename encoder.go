@@ -67,16 +67,28 @@ func (e *Encoder) Encode(value any) (err error) {
 		if handled, err = e.reflected.encodeConcrete(value); !handled {
 			var reflected = reflect.ValueOf(value)
 
-			if reflected.IsValid() && !supportsReflection(reflected.Kind()) {
-				if stage != nil && s.bufferWriter == stage {
-					s.bufferWriter = nil
-				}
-
-				return ErrUnsupportedType
-			}
-
 			e.reflected.nonAddressable = false
-			err = e.reflected.encode(reflected, 0)
+			if reflected.IsValid() {
+				var plan = e.reflected.lastPlan
+				if plan != nil && reflected.Type() == e.reflected.lastType && plan.encodeKind == planKindPointer && !reflected.IsNil() {
+					var elem = plan.element
+					if elem != nil && elem.initialized.Load() && elem.encodeKind == planKindStruct {
+						err = e.reflected.encodeStructBuffer(s.bufferWriter, elem, reflected.Elem(), 1)
+					} else {
+						err = e.reflected.encodePlanned(reflected, plan, 0)
+					}
+				} else if !supportsReflection(reflected.Kind()) {
+					if stage != nil && s.bufferWriter == stage {
+						s.bufferWriter = nil
+					}
+
+					return ErrUnsupportedType
+				} else {
+					err = e.reflected.encode(reflected, 0)
+				}
+			} else {
+				err = e.reflected.encode(reflected, 0)
+			}
 		}
 	}
 
