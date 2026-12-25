@@ -328,32 +328,32 @@ Across Pass 3 optimizations (`benchstat`, `n=5`, `p=0.008`), batched concrete sl
 
 *(Synthetic in-memory and streaming endpoints at `200ms` sample targets; results vary by CPU, Go version, and payload shape.)*
 
-### Cross-Library Shootout (`messagepack-shootout v0.5.0`)
+### Cross-Library Shootout (`messagepack-shootout v0.6.0`)
 
-5-run medians (`-count=5`, `go1.27.3`, Apple M3 `darwin/arm64`) from [`itsmontoya/messagepack-shootout`](https://github.com/itsmontoya/messagepack-shootout) comparing `messagepack v0.7.1` against `vmihailenco/msgpack/v5` (`v5.4.1`), `shamaton/msgpack/v2` (`v2.4.6`), `ugorji/go/codec` (`v1.3.2`), and `tinylib/msgp` (`v1.6.5`, codegen + `unsafe`). Cells report `ns/op (B/op, allocs/op)` with row winners in **bold**:
+5-run medians (`-count=5`, `go1.27.3`, Apple M3 `darwin/arm64`) from [`github.com/itsmontoya/messagepack-shootout`](https://github.com/itsmontoya/messagepack-shootout) `v0.6.0` comparing `messagepack` `v0.8.0` against `vmihailenco/msgpack/v5` (`v5.4.1`), `shamaton/msgpack/v2` (`v2.4.6`), `ugorji/go/codec` (`v1.3.2`), and `tinylib/msgp` (`v1.6.5`, codegen + `unsafe`). Cells report `ns/op (B/op, allocs/op)` with row winners in **bold**:
 
 | Workload | `itsmontoya` (Reflect) | `itsmontoya` (Typed) | `vmihailenco/v5` | `shamaton/v2` | `ugorji/codec` | `tinylib/msgp` |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `SmallStruct` Encode | 52.03 (0 B, 0) | 46.60 (0 B, 0) | 138.00 (0 B, 0) | 141.60 (144 B, 2) | 91.74 (0 B, 0) | **31.45 (0 B, 0)** |
-| `SmallStruct` Decode | 85.28 (40 B, 2) | 94.22 (40 B, 2) | 262.80 (40 B, 2) | 128.80 (72 B, 3) | 177.40 (40 B, 2) | **45.81 (40 B, 2)** |
-| `DomainStruct` Encode | 98.85 (0 B, 0) | 91.05 (0 B, 0) | 293.90 (24 B, 1) | 290.10 (272 B, 4) | 169.30 (0 B, 0) | **66.12 (0 B, 0)** |
-| `DomainStruct` Decode | 191.60 (80 B, 3) | 206.80 (80 B, 7) | 517.70 (80 B, 7) | 295.00 (216 B, 10) | 359.60 (80 B, 7) | **118.80 (80 B, 7)** |
-| `Stream DomainStruct` Encode | 102.60 (0 B, 0) | **92.30 (0 B, 0)** | 841.80 (46 B, 23) | 280.50 (72 B, 2) | 250.50 (0 B, 0) | 108.10 (0 B, 0) |
-| `Stream DomainStruct` Decode | 284.80 (80 B, 3) | 323.50 (80 B, 7) | 550.10 (80 B, 7) | 697.50 (328 B, 26) | 634.70 (633 B, 7) | **211.60 (80 B, 7)** |
-| `[]int64` (128) Encode | **202.40 (24 B, 1)** | — | 1922.00 (24 B, 1) | 651.40 (712 B, 3) | 617.80 (24 B, 1) | 274.00 (0 B, 0) |
-| `[]int64` (128) Decode | **235.40 (0 B, 0)** | — | 2853.00 (24 B, 1) | 556.30 (1080 B, 3) | 488.00 (0 B, 0) | 257.40 (0 B, 0) |
-| `[]string` (64) Encode | **153.20 (24 B, 1)** | — | 399.80 (24 B, 1) | 316.10 (1608 B, 3) | 380.00 (24 B, 1) | 176.00 (0 B, 0) |
-| `[]string` (64) Decode | **456.80 (1408 B, 1)** | — | 1121.00 (1536 B, 64) | 815.60 (2744 B, 67) | 907.90 (1536 B, 64) | 578.60 (1536 B, 64) |
-| `map[string]int64` (32) Encode | **327.40 (0 B, 0)** | — | 1962.00 (768 B, 64) | 649.60 (528 B, 2) | 661.20 (96 B, 1) | 336.10 (0 B, 0) |
-| `map[string]int64` (32) Decode | **584.30 (288 B, 1)** | — | 3210.00 (1280 B, 96) | 935.70 (2424 B, 37) | 1373.00 (512 B, 32) | 703.60 (512 B, 32) |
-| `map[string]any` (16) Encode | **199.80 (0 B, 0)** | — | 350.60 (0 B, 0) | 1375.00 (2192 B, 40) | 261.10 (0 B, 0) | 216.10 (0 B, 0) |
-| `map[string]any` (16) Decode | **427.40 (232 B, 10)** | — | 819.70 (1496 B, 33) | 1541.00 (800 B, 62) | 1601.00 (336 B, 36) | 512.60 (272 B, 29) |
+| `SmallStruct` Encode | 49.10 (0 B, 0) | 45.98 (0 B, 0) | 137.40 (0 B, 0) | 141.90 (144 B, 2) | 91.57 (0 B, 0) | **31.47 (0 B, 0)** |
+| `SmallStruct` Decode | 83.14 (40 B, 2) | 94.94 (40 B, 2) | 261.20 (40 B, 2) | 128.30 (72 B, 3) | 174.80 (40 B, 2) | **46.08 (40 B, 2)** |
+| `DomainStruct` Encode | 94.12 (0 B, 0) | 90.68 (0 B, 0) | 286.90 (24 B, 1) | 293.80 (272 B, 4) | 169.80 (0 B, 0) | **66.54 (0 B, 0)** |
+| `DomainStruct` Decode | 174.90 (80 B, 3) | 204.20 (80 B, 7) | 520.80 (80 B, 7) | 295.10 (216 B, 10) | 356.50 (80 B, 7) | **118.50 (80 B, 7)** |
+| `Stream DomainStruct` Encode | 98.91 (0 B, 0) | **92.60 (0 B, 0)** | 815.90 (46 B, 23) | 281.60 (72 B, 2) | 251.80 (0 B, 0) | 108.20 (0 B, 0) |
+| `Stream DomainStruct` Decode | 277.70 (80 B, 3) | 319.40 (80 B, 7) | 550.30 (80 B, 7) | 695.10 (328 B, 26) | 630.80 (638 B, 7) | **212.30 (80 B, 7)** |
+| `[]int64` (128) Encode | **198.90 (24 B, 1)** | — | 1914.00 (24 B, 1) | 643.80 (712 B, 3) | 613.50 (24 B, 1) | 275.30 (0 B, 0) |
+| `[]int64` (128) Decode | **223.70 (0 B, 0)** | — | 3168.00 (24 B, 1) | 552.50 (1080 B, 3) | 486.90 (0 B, 0) | 257.60 (0 B, 0) |
+| `[]string` (64) Encode | **153.10 (24 B, 1)** | — | 381.30 (24 B, 1) | 317.50 (1608 B, 3) | 370.50 (24 B, 1) | 173.30 (0 B, 0) |
+| `[]string` (64) Decode | **458.60 (1408 B, 1)** | — | 1140.00 (1536 B, 64) | 814.60 (2744 B, 67) | 901.80 (1536 B, 64) | 578.50 (1536 B, 64) |
+| `map[string]int64` (32) Encode | **322.70 (0 B, 0)** | — | 1951.00 (768 B, 64) | 655.30 (528 B, 2) | 639.20 (96 B, 1) | 338.80 (0 B, 0) |
+| `map[string]int64` (32) Decode | **592.20 (288 B, 1)** | — | 3219.00 (1280 B, 96) | 926.40 (2424 B, 37) | 1387.00 (512 B, 32) | 707.80 (512 B, 32) |
+| `map[string]any` (16) Encode | **206.70 (0 B, 0)** | — | 361.00 (0 B, 0) | 1428.00 (2192 B, 40) | 277.80 (0 B, 0) | 229.70 (0 B, 0) |
+| `map[string]any` (16) Decode | **425.40 (232 B, 10)** | — | 816.80 (1480 B, 33) | 1558.00 (784 B, 62) | 1605.00 (320 B, 36) | 502.30 (272 B, 29) |
 
-Key takeaways (`v0.7.1`):
+Key takeaways (`v0.8.0`):
 
-- **Wins all 8 slice & map workloads** plus **`StreamDomainStruct` Encode** (`92.30 ns/op` typed, `102.60 ns/op` reflected vs. `108.10 ns/op` for `tinylib/msgp`).
-- **Cached reflection beats manual typed hooks on struct decode**: `itsmontoya` (Reflect) outperforms `itsmontoya` (Typed) across `SmallStruct` (`85.28` vs. `94.22 ns/op`), `DomainStruct` (`191.60` vs. `206.80 ns/op`, `3` vs. `7` allocs), and `StreamDomainStruct` (`284.80` vs. `323.50 ns/op`, `3` vs. `7` allocs).
-- **Batched string-slab decoding**: `[]string` (64) decodes in **1 allocation** (`1408 B/op`) and `map[string]int64` (32) decodes in **1 allocation** (`288 B/op`), compared to `64` and `32` allocations respectively in `vmihailenco/v5`, `ugorji/codec`, and `tinylib/msgp`.
+- **Sub-50 ns reflection encode & wins all 8 slice/map workloads + `StreamDomainStruct` Encode**: `itsmontoya` (Reflect) encodes `SmallStruct` in `49.10 ns/op` (`0 allocs/op`) and leads all 8 slice & map encode/decode workloads plus `StreamDomainStruct` Encode (`92.60 ns/op` typed, `98.91 ns/op` reflected vs. `108.20 ns/op` for `tinylib/msgp`).
+- **Cached reflection beats manual typed hooks on struct decode**: `itsmontoya` (Reflect) outperforms `itsmontoya` (Typed) across `SmallStruct` (`83.14` vs. `94.94 ns/op`), `DomainStruct` (`174.90` vs. `204.20 ns/op`, `3` vs. `7` allocs), and `StreamDomainStruct` (`277.70` vs. `319.40 ns/op`, `3` vs. `7` allocs).
+- **1-alloc string-slab decoding**: `[]string` (64) decodes in **1 allocation** (`1408 B/op`, `458.60 ns/op`) and `map[string]int64` (32) decodes in **1 allocation** (`288 B/op`, `592.20 ns/op`), compared to `64` and `32` allocations respectively in `vmihailenco/v5`, `ugorji/codec`, and `tinylib/msgp`.
 - **Methodology notes**: Buffers, codecs, and destinations are prewarmed outside the timed loop. Streaming rows wrap `io.Discard`/`*bytes.Buffer` and `*bytes.Reader` in opaque `io.Writer`/`io.Reader` adapters (`shamaton/v2` uses `MarshalWrite`/`UnmarshalRead`). Passing `[]int64` or `[]string` by value to `Encode(any)` accounts for the single `24 B / 1 alloc` slice-header interface box.
 
 ## Verification & Development
