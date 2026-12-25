@@ -4381,6 +4381,10 @@ func (d *reflectedDecoder) decodeStruct(value reflect.Value, fields []reflection
 		}
 	}
 
+	return d.decodeStructSlow(value, fields, fieldsByName, depth)
+}
+
+func (d *reflectedDecoder) decodeStructSlow(value reflect.Value, fields []reflectionField, fieldsByName map[string]int, depth int) (err error) {
 	var count uint32
 	if count, err = d.reader.DecodeMapHeader(); err != nil {
 		return err
