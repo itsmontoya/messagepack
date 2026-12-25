@@ -2369,3 +2369,43 @@ func TestEncoderCoverageEdgesSweep(t *testing.T) {
 		}
 	})
 }
+
+func TestEncoderCachedPointerDispatch(t *testing.T) {
+	type sample struct {
+		ID   int64
+		Name string
+	}
+
+	var (
+		buf  bytes.Buffer
+		enc  = NewEncoder(&buf)
+		v    = 7
+		s    = sample{ID: 1, Name: "ok"}
+		nilS *sample
+		ch   = make(chan int)
+	)
+
+	if err := enc.Encode(&v); err != nil {
+		t.Fatalf("first *int = %v", err)
+	}
+
+	if err := enc.Encode(&v); err != nil {
+		t.Fatalf("cached *int = %v", err)
+	}
+
+	if err := enc.Encode(&s); err != nil {
+		t.Fatalf("first *sample = %v", err)
+	}
+
+	if err := enc.Encode(&s); err != nil {
+		t.Fatalf("cached *sample = %v", err)
+	}
+
+	if err := enc.Encode(nilS); err != nil {
+		t.Fatalf("nil *sample = %v", err)
+	}
+
+	if err := enc.Encode(ch); !errors.Is(err, ErrUnsupportedType) {
+		t.Fatalf("unsupported after cached *sample = %v, want %v", err, ErrUnsupportedType)
+	}
+}

@@ -1863,7 +1863,7 @@ func (r *Reader) decodeInt64SliceBuffer(bb *bytes.Buffer, dst []int64) (err erro
 
 func (r *Reader) decodeInt64SliceReader(br *bytes.Reader, dst []int64) (err error) {
 	var (
-		buf     [256]byte
+		buf     [512]byte
 		n       int
 		rem     []byte
 		hasMore bool
@@ -2097,7 +2097,7 @@ func (r *Reader) decodeIntSliceBuffer(bb *bytes.Buffer, dst []int) (err error) {
 
 func (r *Reader) decodeIntSliceReader(br *bytes.Reader, dst []int) (err error) {
 	var (
-		buf     [256]byte
+		buf     [512]byte
 		n       int
 		rem     []byte
 		hasMore bool
@@ -2354,7 +2354,7 @@ func (r *Reader) decodeUint64SliceBuffer(bb *bytes.Buffer, dst []uint64) (err er
 
 func (r *Reader) decodeUint64SliceReader(br *bytes.Reader, dst []uint64) (err error) {
 	var (
-		buf     [256]byte
+		buf     [512]byte
 		n       int
 		rem     []byte
 		hasMore bool
@@ -2593,7 +2593,7 @@ func (r *Reader) decodeFloat64SliceBuffer(bb *bytes.Buffer, dst []float64) (err 
 
 func (r *Reader) decodeFloat64SliceReader(br *bytes.Reader, dst []float64) (err error) {
 	var (
-		buf     [256]byte
+		buf     [512]byte
 		n       int
 		rem     []byte
 		hasMore bool
@@ -2754,7 +2754,7 @@ func (r *Reader) decodeBoolSliceBuffer(bb *bytes.Buffer, dst []bool) (err error)
 
 func (r *Reader) decodeBoolSliceReader(br *bytes.Reader, dst []bool) (err error) {
 	var (
-		buf [256]byte
+		buf [512]byte
 		pos int
 		n   int
 	)
@@ -2892,7 +2892,7 @@ func (r *Reader) decodeStringSliceBuffer(bb *bytes.Buffer, dst []string) (err er
 
 func (r *Reader) decodeStringSliceReader(br *bytes.Reader, dst []string) (err error) {
 	var (
-		buf        [256]byte
+		buf        [512]byte
 		pos        int
 		n          int
 		maxPayload = r.state.limits.MaxPayloadBytes
@@ -3581,7 +3581,7 @@ func (r *Reader) batchSource() (bb *bytes.Buffer, br *bytes.Reader, ok bool) {
 	return nil, br, true
 }
 
-func refillReaderBuf(br *bytes.Reader, buf *[256]byte, pos int, n int) (nextPos int, nextN int) {
+func refillReaderBuf(br *bytes.Reader, buf *[512]byte, pos int, n int) (nextPos int, nextN int) {
 	if pos < n {
 		copy(buf[:], buf[pos:n])
 		n -= pos
@@ -4112,7 +4112,7 @@ func (r *Reader) readStringSpanFromBuffer(bb *bytes.Buffer, raw []byte, pos int,
 	return raw[pos : pos+size], pos + size, nil
 }
 
-func (r *Reader) readStringHeaderFromReaderBuf(br *bytes.Reader, buf *[256]byte, pos int, n int, maxPayload uint64) (length uint64, nextPos int, nextN int, err error) {
+func (r *Reader) readStringHeaderFromReaderBuf(br *bytes.Reader, buf *[512]byte, pos int, n int, maxPayload uint64) (length uint64, nextPos int, nextN int, err error) {
 	if n-pos < 5 && br.Len() > 0 {
 		pos, n = refillReaderBuf(br, buf, pos, n)
 	}
@@ -4157,7 +4157,7 @@ func (r *Reader) readStringHeaderFromReaderBuf(br *bytes.Reader, buf *[256]byte,
 	return length, pos, n, nil
 }
 
-func (r *Reader) readStringBytesFromReaderBuf(br *bytes.Reader, buf *[256]byte, pos int, n int, dst []byte) (nextPos int, nextN int, err error) {
+func (r *Reader) readStringBytesFromReaderBuf(br *bytes.Reader, buf *[512]byte, pos int, n int, dst []byte) (nextPos int, nextN int, err error) {
 	var (
 		size  = len(dst)
 		avail = n - pos
@@ -4182,7 +4182,7 @@ func (r *Reader) readStringBytesFromReaderBuf(br *bytes.Reader, buf *[256]byte, 
 	return 0, 0, nil
 }
 
-func (r *Reader) readStringBodyAllocFromReaderBuf(br *bytes.Reader, buf *[256]byte, pos int, n int, length uint64) (value string, nextPos int, nextN int, err error) {
+func (r *Reader) readStringBodyAllocFromReaderBuf(br *bytes.Reader, buf *[512]byte, pos int, n int, length uint64) (value string, nextPos int, nextN int, err error) {
 	rewindReaderBuf(br, pos, n)
 	if uint64(br.Len()) < length {
 		_, _ = br.Seek(0, io.SeekEnd)
@@ -4465,7 +4465,7 @@ func (r *Reader) decodeMapStringIntBuffer(bb *bytes.Buffer, dst map[string]int, 
 
 func (r *Reader) decodeMapStringIntReader(br *bytes.Reader, dst map[string]int, count uint32) (err error) {
 	var (
-		buf        [256]byte
+		buf        [512]byte
 		pos        int
 		n          int
 		maxPayload = r.state.limits.MaxPayloadBytes
@@ -4910,7 +4910,7 @@ func (r *Reader) decodeMapStringInt64Buffer(bb *bytes.Buffer, dst map[string]int
 
 func (r *Reader) decodeMapStringInt64Reader(br *bytes.Reader, dst map[string]int64, count uint32) (err error) {
 	var (
-		buf        [256]byte
+		buf        [512]byte
 		pos        int
 		n          int
 		maxPayload = r.state.limits.MaxPayloadBytes
@@ -5328,7 +5328,7 @@ func (r *Reader) decodeMapStringUint64Buffer(bb *bytes.Buffer, dst map[string]ui
 
 func (r *Reader) decodeMapStringUint64Reader(br *bytes.Reader, dst map[string]uint64, count uint32) (err error) {
 	var (
-		buf        [256]byte
+		buf        [512]byte
 		pos        int
 		n          int
 		maxPayload = r.state.limits.MaxPayloadBytes
@@ -5713,7 +5713,7 @@ func (r *Reader) decodeMapStringFloat64Buffer(bb *bytes.Buffer, dst map[string]f
 
 func (r *Reader) decodeMapStringFloat64Reader(br *bytes.Reader, dst map[string]float64, count uint32) (err error) {
 	var (
-		buf        [256]byte
+		buf        [512]byte
 		pos        int
 		n          int
 		maxPayload = r.state.limits.MaxPayloadBytes
@@ -6025,7 +6025,7 @@ func (r *Reader) decodeMapStringBoolBuffer(bb *bytes.Buffer, dst map[string]bool
 
 func (r *Reader) decodeMapStringBoolReader(br *bytes.Reader, dst map[string]bool, count uint32) (err error) {
 	var (
-		buf        [256]byte
+		buf        [512]byte
 		pos        int
 		n          int
 		maxPayload = r.state.limits.MaxPayloadBytes
@@ -6428,7 +6428,7 @@ func (r *Reader) decodeMapStringStringBuffer(bb *bytes.Buffer, dst map[string]st
 
 func (r *Reader) decodeMapStringStringReader(br *bytes.Reader, dst map[string]string, count uint32) (err error) {
 	var (
-		buf        [256]byte
+		buf        [512]byte
 		pos        int
 		n          int
 		maxPayload = r.state.limits.MaxPayloadBytes
@@ -6653,7 +6653,7 @@ func (r *Reader) decodeInt64FromBuffer(bb *bytes.Buffer, raw []byte, pos int) (v
 	return value, pos + step, nil
 }
 
-func (r *Reader) decodeInt64FromReaderBuf(br *bytes.Reader, buf *[256]byte, pos int, n int) (value int64, nextPos int, nextN int, err error) {
+func (r *Reader) decodeInt64FromReaderBuf(br *bytes.Reader, buf *[512]byte, pos int, n int) (value int64, nextPos int, nextN int, err error) {
 	if n-pos < 9 && br.Len() > 0 {
 		pos, n = refillReaderBuf(br, buf, pos, n)
 	}
@@ -6721,7 +6721,7 @@ func (r *Reader) decodeUint64FromBuffer(bb *bytes.Buffer, raw []byte, pos int) (
 	return value, pos + step, nil
 }
 
-func (r *Reader) decodeUint64FromReaderBuf(br *bytes.Reader, buf *[256]byte, pos int, n int) (value uint64, nextPos int, nextN int, err error) {
+func (r *Reader) decodeUint64FromReaderBuf(br *bytes.Reader, buf *[512]byte, pos int, n int) (value uint64, nextPos int, nextN int, err error) {
 	if n-pos < 9 && br.Len() > 0 {
 		pos, n = refillReaderBuf(br, buf, pos, n)
 	}
@@ -6793,7 +6793,7 @@ func (r *Reader) decodeFloat64FromBuffer(bb *bytes.Buffer, raw []byte, pos int) 
 	}
 }
 
-func (r *Reader) decodeFloat64FromReaderBuf(br *bytes.Reader, buf *[256]byte, pos int, n int) (value float64, nextPos int, nextN int, err error) {
+func (r *Reader) decodeFloat64FromReaderBuf(br *bytes.Reader, buf *[512]byte, pos int, n int) (value float64, nextPos int, nextN int, err error) {
 	if n-pos >= 9 && buf[pos] == 0xcb {
 		return math.Float64frombits(binary.BigEndian.Uint64(buf[pos+1 : pos+9])), pos + 9, n, nil
 	}
@@ -6850,7 +6850,7 @@ func (r *Reader) decodeBoolFromBuffer(bb *bytes.Buffer, raw []byte, pos int) (va
 	}
 }
 
-func (r *Reader) decodeBoolFromReaderBuf(br *bytes.Reader, buf *[256]byte, pos int, n int) (value bool, nextPos int, nextN int, err error) {
+func (r *Reader) decodeBoolFromReaderBuf(br *bytes.Reader, buf *[512]byte, pos int, n int) (value bool, nextPos int, nextN int, err error) {
 	if pos >= n && br.Len() > 0 {
 		pos, n = refillReaderBuf(br, buf, pos, n)
 	}
@@ -6873,7 +6873,7 @@ func (r *Reader) decodeBoolFromReaderBuf(br *bytes.Reader, buf *[256]byte, pos i
 	}
 }
 
-func (r *Reader) decodeStringFromReaderBuf(br *bytes.Reader, buf *[256]byte, pos int, n int, maxPayload uint64) (value string, nextPos int, nextN int, err error) {
+func (r *Reader) decodeStringFromReaderBuf(br *bytes.Reader, buf *[512]byte, pos int, n int, maxPayload uint64) (value string, nextPos int, nextN int, err error) {
 	if pos < n {
 		var tag = buf[pos]
 		if tag >= 0xa0 && tag <= 0xbf {

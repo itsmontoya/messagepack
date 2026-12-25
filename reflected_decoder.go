@@ -1396,7 +1396,7 @@ func (d *reflectedDecoder) decodeAnySliceBody(dst *[]any, depth int) (err error)
 				}
 			} else {
 				var (
-					buf [256]byte
+					buf [512]byte
 					n   int
 				)
 
@@ -1512,7 +1512,7 @@ func (d *reflectedDecoder) decodeAnySliceBuffer(dst *[]any, depth int, bb *bytes
 
 func (d *reflectedDecoder) decodeAnySliceReader(dst *[]any, depth int, br *bytes.Reader) (err error) {
 	var (
-		buf   [256]byte
+		buf   [512]byte
 		n     int
 		count uint32
 		step  int
@@ -1811,7 +1811,7 @@ func (d *reflectedDecoder) decodeAnySliceElementsBufferBatched(decoded []any, de
 	return nil
 }
 
-func (d *reflectedDecoder) decodeAnySliceElementsReader(decoded []any, depth int, br *bytes.Reader, buf *[256]byte, pos int, n int) (err error) {
+func (d *reflectedDecoder) decodeAnySliceElementsReader(decoded []any, depth int, br *bytes.Reader, buf *[512]byte, pos int, n int) (err error) {
 	if depth+1 == maximumReflectionDepth {
 		rewindReaderBuf(br, pos, n)
 		return d.reader.fail(ErrLimitExceeded)
@@ -1900,7 +1900,7 @@ func (d *reflectedDecoder) decodeAnySliceElementsReader(decoded []any, depth int
 	return nil
 }
 
-func (d *reflectedDecoder) decodeAnySliceElementsReaderBatched(decoded []any, depth int, br *bytes.Reader, buf *[256]byte, pos int, n int) (err error) {
+func (d *reflectedDecoder) decodeAnySliceElementsReaderBatched(decoded []any, depth int, br *bytes.Reader, buf *[512]byte, pos int, n int) (err error) {
 	var (
 		maxPayload      = d.reader.state.limits.MaxPayloadBytes
 		canFastLeaf     = depth+2 < maximumReflectionDepth
@@ -3425,7 +3425,7 @@ func (d *reflectedDecoder) decodeMapStringAnyBufferBatched(decoded map[string]an
 
 func (d *reflectedDecoder) decodeMapStringAnyReader(dst *map[string]any, depth int, br *bytes.Reader) (err error) {
 	var (
-		buf        [256]byte
+		buf        [512]byte
 		pos        int
 		n          int
 		count      uint32
@@ -3499,7 +3499,7 @@ func (d *reflectedDecoder) decodeMapStringAnyReader(dst *map[string]any, depth i
 	return nil
 }
 
-func (d *reflectedDecoder) decodeMapStringAnyReaderSingle(decoded map[string]any, depth int, br *bytes.Reader, buf *[256]byte, pos int, n int, maxPayload uint64) (err error) {
+func (d *reflectedDecoder) decodeMapStringAnyReaderSingle(decoded map[string]any, depth int, br *bytes.Reader, buf *[512]byte, pos int, n int, maxPayload uint64) (err error) {
 	var (
 		canFastLeaf     = depth+2 < maximumReflectionDepth
 		remainingVisits = d.remainingVisits
@@ -3615,7 +3615,7 @@ func (d *reflectedDecoder) decodeMapStringAnyReaderSingle(decoded map[string]any
 	return nil
 }
 
-func (d *reflectedDecoder) decodeMapStringAnyReaderBatched(decoded map[string]any, count uint32, depth int, br *bytes.Reader, buf *[256]byte, pos int, n int, maxPayload uint64) (err error) {
+func (d *reflectedDecoder) decodeMapStringAnyReaderBatched(decoded map[string]any, count uint32, depth int, br *bytes.Reader, buf *[512]byte, pos int, n int, maxPayload uint64) (err error) {
 	var (
 		canFastLeaf     = depth+2 < maximumReflectionDepth
 		remainingVisits = d.remainingVisits
@@ -5612,7 +5612,7 @@ func (d *reflectedDecoder) decodeStringSliceBufferCursorBatched(decoded []string
 
 func (d *reflectedDecoder) decodeStructReader(value reflect.Value, fields []reflectionField, fieldsByName map[string]int, depth int, br *bytes.Reader) (err error) {
 	var (
-		buf [256]byte
+		buf [512]byte
 		pos int
 		n   int
 	)
@@ -5626,7 +5626,7 @@ func (d *reflectedDecoder) decodeStructReader(value reflect.Value, fields []refl
 	return nil
 }
 
-func (d *reflectedDecoder) decodeStructReaderCursor(value reflect.Value, fields []reflectionField, fieldsByName map[string]int, depth int, br *bytes.Reader, buf *[256]byte, pos int, n int) (nextPos int, nextN int, err error) {
+func (d *reflectedDecoder) decodeStructReaderCursor(value reflect.Value, fields []reflectionField, fieldsByName map[string]int, depth int, br *bytes.Reader, buf *[512]byte, pos int, n int) (nextPos int, nextN int, err error) {
 	var (
 		count        uint32
 		step         int
@@ -5962,7 +5962,7 @@ func (d *reflectedDecoder) decodeStructReaderCursor(value reflect.Value, fields 
 	return pos, n, nil
 }
 
-func (d *reflectedDecoder) decodeStringSliceReaderCursor(dst *[]string, depth int, br *bytes.Reader, buf *[256]byte, pos int, n int, maxPayload uint64) (nextPos int, nextN int, err error) {
+func (d *reflectedDecoder) decodeStringSliceReaderCursor(dst *[]string, depth int, br *bytes.Reader, buf *[512]byte, pos int, n int, maxPayload uint64) (nextPos int, nextN int, err error) {
 	if pos >= n && br.Len() > 0 {
 		pos, n = refillReaderBuf(br, buf, pos, n)
 	}
@@ -6050,7 +6050,7 @@ func (d *reflectedDecoder) decodeStringSliceReaderCursor(dst *[]string, depth in
 	return pos, n, nil
 }
 
-func (d *reflectedDecoder) decodeStringSliceReaderCursorBatched(decoded []string, br *bytes.Reader, buf *[256]byte, pos int, n int, maxPayload uint64) (nextPos int, nextN int, err error) {
+func (d *reflectedDecoder) decodeStringSliceReaderCursorBatched(decoded []string, br *bytes.Reader, buf *[512]byte, pos int, n int, maxPayload uint64) (nextPos int, nextN int, err error) {
 	var (
 		slabBuf [512]byte
 		indices [15]int

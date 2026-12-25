@@ -4372,7 +4372,7 @@ func TestReaderCoverageEdgesSweep(t *testing.T) {
 	t.Run("decodeStringFromReaderBuf direct edges", func(t *testing.T) {
 		var (
 			r   = NewReader(bytes.NewReader(nil))
-			buf [256]byte
+			buf [512]byte
 		)
 
 		// Empty reader -> EOF.
@@ -4670,7 +4670,7 @@ func TestReaderCoverageEdgesSweep(t *testing.T) {
 		}
 
 		// Direct decode{Int64,Uint64,Float64,Bool}FromBuffer and FromReaderBuf error paths.
-		var rb [256]byte
+		var rb [512]byte
 		r = NewReader(bytes.NewReader(nil))
 		for _, raw := range [][]byte{{0xc1}, {0x01}, {0xc3}, {0xd0}, {0xd1}, {0xd2}, {0xd3}, {0xcc}, {0xcd}, {0xce}, {0xcf}, {0xca}, {0xcb}} {
 			copy(rb[:], raw)

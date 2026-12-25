@@ -64,13 +64,24 @@ func (d *Decoder) Decode(value any) (err error) {
 				return ErrUnsupportedType
 			}
 
-			if !supportsReflection(reflected.Elem().Kind()) {
-				return ErrUnsupportedType
-			}
+			var (
+				elem = reflected.Elem()
+				plan = d.reflected.lastPlan
+			)
 
-			d.reflected.remainingVisits = maximumReflectionVisits
-			d.reflected.started = false
-			err = d.reflected.decode(reflected.Elem(), 0)
+			if plan != nil && elem.Type() == d.reflected.lastType && plan.initialized.Load() && plan.decodeKind == planKindStruct {
+				d.reflected.remainingVisits = maximumReflectionVisits - 1
+				d.reflected.started = false
+				err = d.reflected.decodeStruct(elem, plan.fields, plan.fieldsByName, 0)
+			} else {
+				if !supportsReflection(elem.Kind()) {
+					return ErrUnsupportedType
+				}
+
+				d.reflected.remainingVisits = maximumReflectionVisits
+				d.reflected.started = false
+				err = d.reflected.decode(elem, 0)
+			}
 		}
 
 		if err == nil {
