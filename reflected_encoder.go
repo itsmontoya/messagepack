@@ -232,6 +232,41 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		return e.writer.EncodeUint64(uint64(v))
 	case []string:
 		return e.encodeStringSlice(v, depth)
+	case []int:
+		return e.encodeIntSlice(v, depth)
+	case []int64:
+		return e.encodeInt64Slice(v, depth)
+	case []uint64:
+		return e.encodeUint64Slice(v, depth)
+	case []float64:
+		return e.encodeFloat64Slice(v, depth)
+	case []bool:
+		return e.encodeBoolSlice(v, depth)
+	case []any:
+		return e.encodeAnySlice(v, depth)
+	case map[string]string:
+		return e.encodeMapStringString(v, depth)
+	case map[string]int:
+		return e.encodeMapStringInt(v, depth)
+	case map[string]int64:
+		return e.encodeMapStringInt64(v, depth)
+	case map[string]uint64:
+		return e.encodeMapStringUint64(v, depth)
+	case map[string]float64:
+		return e.encodeMapStringFloat64(v, depth)
+	case map[string]bool:
+		return e.encodeMapStringBool(v, depth)
+	case map[string]any:
+		return e.encodeMapStringAny(v, depth)
+	case map[any]any:
+		return e.encodeMapAnyAny(v, depth)
+	default:
+		return e.encodeAnyFallback(value, depth)
+	}
+}
+
+func (e *reflectedEncoder) encodeAnyFallback(value any, depth int) (err error) {
+	switch v := value.(type) {
 	case *[]string:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -242,8 +277,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeStringSlice(*v, depth+1)
-	case []int:
-		return e.encodeIntSlice(v, depth)
 	case *[]int:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -254,8 +287,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeIntSlice(*v, depth+1)
-	case []int64:
-		return e.encodeInt64Slice(v, depth)
 	case *[]int64:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -266,8 +297,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeInt64Slice(*v, depth+1)
-	case []uint64:
-		return e.encodeUint64Slice(v, depth)
 	case *[]uint64:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -278,8 +307,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeUint64Slice(*v, depth+1)
-	case []float64:
-		return e.encodeFloat64Slice(v, depth)
 	case *[]float64:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -290,8 +317,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeFloat64Slice(*v, depth+1)
-	case []bool:
-		return e.encodeBoolSlice(v, depth)
 	case *[]bool:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -302,10 +327,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeBoolSlice(*v, depth+1)
-	case []any:
-		return e.encodeAnySlice(v, depth)
-	case map[string]string:
-		return e.encodeMapStringString(v, depth)
 	case *map[string]string:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -316,8 +337,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeMapStringString(*v, depth+1)
-	case map[string]int:
-		return e.encodeMapStringInt(v, depth)
 	case *map[string]int:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -328,8 +347,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeMapStringInt(*v, depth+1)
-	case map[string]int64:
-		return e.encodeMapStringInt64(v, depth)
 	case *map[string]int64:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -340,8 +357,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeMapStringInt64(*v, depth+1)
-	case map[string]uint64:
-		return e.encodeMapStringUint64(v, depth)
 	case *map[string]uint64:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -352,8 +367,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeMapStringUint64(*v, depth+1)
-	case map[string]float64:
-		return e.encodeMapStringFloat64(v, depth)
 	case *map[string]float64:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -364,8 +377,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeMapStringFloat64(*v, depth+1)
-	case map[string]bool:
-		return e.encodeMapStringBool(v, depth)
 	case *map[string]bool:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -376,8 +387,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeMapStringBool(*v, depth+1)
-	case map[string]any:
-		return e.encodeMapStringAny(v, depth)
 	case *map[string]any:
 		if v == nil {
 			return e.writer.EncodeNil()
@@ -388,8 +397,6 @@ func (e *reflectedEncoder) encodeAny(value any, depth int) (err error) {
 		}
 
 		return e.encodeMapStringAny(*v, depth+1)
-	case map[any]any:
-		return e.encodeMapAnyAny(v, depth)
 	default:
 		if hook, ok := value.(Encodee); ok {
 			if err = e.writer.flushStaged("encode value"); err != nil {
@@ -1035,26 +1042,10 @@ func (e *reflectedEncoder) encodeBufferMapStringAny(value map[string]any, depth 
 			_, _ = buf.Write(dst[:pos])
 			pos = 0
 			e.writer.writeBufferString(key)
-			if err = e.encodeAny(item, depth+1); err != nil {
+			if buf, dst, err = e.encodeBufferMapAnyRevalidate(buf, item, depth); err != nil {
 				return err
 			}
 
-			if e.writer.state == nil {
-				return ErrUninitialized
-			}
-
-			if e.writer.state.err != nil {
-				return e.writer.state.err
-			}
-
-			if e.writer.state.writer == nil || e.writer.state.bufferWriter != buf {
-				buf = nil
-				dst = nil
-				continue
-			}
-
-			dst = buf.AvailableBuffer()
-			dst = dst[:cap(dst)]
 			continue
 		}
 
@@ -1189,26 +1180,9 @@ func (e *reflectedEncoder) encodeBufferMapStringAny(value map[string]any, depth 
 			}
 
 			pos = 0
-			if err = e.encodeAny(item, depth+1); err != nil {
+			if buf, dst, err = e.encodeBufferMapAnyRevalidate(buf, item, depth); err != nil {
 				return err
 			}
-
-			if e.writer.state == nil {
-				return ErrUninitialized
-			}
-
-			if e.writer.state.err != nil {
-				return e.writer.state.err
-			}
-
-			if e.writer.state.writer == nil || e.writer.state.bufferWriter != buf {
-				buf = nil
-				dst = nil
-				continue
-			}
-
-			dst = buf.AvailableBuffer()
-			dst = dst[:cap(dst)]
 		}
 	}
 	if buf != nil {
@@ -1216,6 +1190,28 @@ func (e *reflectedEncoder) encodeBufferMapStringAny(value map[string]any, depth 
 	}
 
 	return nil
+}
+
+func (e *reflectedEncoder) encodeBufferMapAnyRevalidate(buf *bytes.Buffer, item any, depth int) (outBuf *bytes.Buffer, outDst []byte, err error) {
+	if err = e.encodeAny(item, depth+1); err != nil {
+		return nil, nil, err
+	}
+
+	if e.writer.state == nil {
+		return nil, nil, ErrUninitialized
+	}
+
+	if e.writer.state.err != nil {
+		return nil, nil, e.writer.state.err
+	}
+
+	if e.writer.state.writer == nil || e.writer.state.bufferWriter != buf {
+		return nil, nil, nil
+	}
+
+	outDst = buf.AvailableBuffer()
+	outDst = outDst[:cap(outDst)]
+	return buf, outDst, nil
 }
 
 func (e *reflectedEncoder) encodeMapAnyAny(value map[any]any, depth int) (err error) {
@@ -1599,35 +1595,15 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 			}
 
 			if staging && vLen > stageMaxSize-5-len(prefix) {
-				if pos > 0 {
-					_, _ = buf.Write(dst[:pos])
-				}
-
-				if err = e.writer.flushStaged("encode value"); err != nil {
+				if dst, pos, err = e.encodeStructStagedString(buf, dst, pos, prefix, v); err != nil {
 					return nil, nil, 0, err
 				}
 
-				if err = e.writer.writeEncoded(prefix); err != nil {
-					return nil, nil, 0, err
-				}
-
-				if err = e.writer.EncodeString(v); err != nil {
-					return nil, nil, 0, err
-				}
-
-				dst = buf.AvailableBuffer()
-				dst = dst[:cap(dst)]
-				pos = 0
 				continue
 			}
 
 			if vLen > math.MaxInt-5-len(prefix) {
-				_, _ = buf.Write(dst[:pos])
-				_, _ = buf.Write(prefix)
-				e.writer.writeBufferString(v)
-				dst = buf.AvailableBuffer()
-				dst = dst[:cap(dst)]
-				pos = 0
+				dst, pos = e.encodeStructHugeString(buf, dst, pos, prefix, v)
 				continue
 			}
 
@@ -1694,35 +1670,15 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 			}
 
 			if staging && vLen > stageMaxSize-5-len(prefix) {
-				if pos > 0 {
-					_, _ = buf.Write(dst[:pos])
-				}
-
-				if err = e.writer.flushStaged("encode value"); err != nil {
+				if dst, pos, err = e.encodeStructStagedBytes(buf, dst, pos, prefix, v); err != nil {
 					return nil, nil, 0, err
 				}
 
-				if err = e.writer.writeEncoded(prefix); err != nil {
-					return nil, nil, 0, err
-				}
-
-				if err = e.writer.EncodeBytes(v); err != nil {
-					return nil, nil, 0, err
-				}
-
-				dst = buf.AvailableBuffer()
-				dst = dst[:cap(dst)]
-				pos = 0
 				continue
 			}
 
 			if vLen > math.MaxInt-5-len(prefix) {
-				_, _ = buf.Write(dst[:pos])
-				_, _ = buf.Write(prefix)
-				e.writer.writeBufferBytes(buf, v)
-				dst = buf.AvailableBuffer()
-				dst = dst[:cap(dst)]
-				pos = 0
+				dst, pos = e.encodeStructHugeBytes(buf, dst, pos, prefix, v)
 				continue
 			}
 
@@ -1788,6 +1744,68 @@ func (e *reflectedEncoder) encodeStructBufferInto(
 		}
 	}
 	return buf, dst, pos, nil
+}
+
+func (e *reflectedEncoder) encodeStructStagedString(buf *bytes.Buffer, dst []byte, pos int, prefix []byte, value string) (outDst []byte, outPos int, err error) {
+	if pos > 0 {
+		_, _ = buf.Write(dst[:pos])
+	}
+
+	if err = e.writer.flushStaged("encode value"); err != nil {
+		return nil, 0, err
+	}
+
+	if err = e.writer.writeEncoded(prefix); err != nil {
+		return nil, 0, err
+	}
+
+	if err = e.writer.EncodeString(value); err != nil {
+		return nil, 0, err
+	}
+
+	outDst = buf.AvailableBuffer()
+	outDst = outDst[:cap(outDst)]
+	return outDst, 0, nil
+}
+
+func (e *reflectedEncoder) encodeStructHugeString(buf *bytes.Buffer, dst []byte, pos int, prefix []byte, value string) (outDst []byte, outPos int) {
+	_, _ = buf.Write(dst[:pos])
+	_, _ = buf.Write(prefix)
+	e.writer.writeBufferString(value)
+	outDst = buf.AvailableBuffer()
+	outDst = outDst[:cap(outDst)]
+	return outDst, 0
+}
+
+func (e *reflectedEncoder) encodeStructStagedBytes(buf *bytes.Buffer, dst []byte, pos int, prefix []byte, value []byte) (outDst []byte, outPos int, err error) {
+	if pos > 0 {
+		_, _ = buf.Write(dst[:pos])
+	}
+
+	if err = e.writer.flushStaged("encode value"); err != nil {
+		return nil, 0, err
+	}
+
+	if err = e.writer.writeEncoded(prefix); err != nil {
+		return nil, 0, err
+	}
+
+	if err = e.writer.EncodeBytes(value); err != nil {
+		return nil, 0, err
+	}
+
+	outDst = buf.AvailableBuffer()
+	outDst = outDst[:cap(outDst)]
+	return outDst, 0, nil
+}
+
+func (e *reflectedEncoder) encodeStructHugeBytes(buf *bytes.Buffer, dst []byte, pos int, prefix []byte, value []byte) (outDst []byte, outPos int) {
+	_, _ = buf.Write(dst[:pos])
+	_, _ = buf.Write(prefix)
+	e.writer.writeBufferBytes(buf, value)
+	outDst = buf.AvailableBuffer()
+	outDst = outDst[:cap(outDst)]
+	return outDst, 0
 }
 
 func (e *reflectedEncoder) flushPrefixAndOverflow(

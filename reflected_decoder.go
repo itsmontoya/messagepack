@@ -4381,6 +4381,10 @@ func (d *reflectedDecoder) decodeStruct(value reflect.Value, fields []reflection
 		}
 	}
 
+	return d.decodeStructSlow(value, fields, fieldsByName, depth)
+}
+
+func (d *reflectedDecoder) decodeStructSlow(value reflect.Value, fields []reflectionField, fieldsByName map[string]int, depth int) (err error) {
 	var count uint32
 	if count, err = d.reader.DecodeMapHeader(); err != nil {
 		return err
@@ -4432,80 +4436,11 @@ func (d *reflectedDecoder) decodeStruct(value reflect.Value, fields []reflection
 			}
 
 			d.remainingVisits--
-			switch field.decodeKind {
-			case planKindUint64:
-				var decoded uint64
-				if decoded, err = d.reader.DecodeUint64(); err != nil {
-					return err
-				}
-
-				value.Field(field.index).SetUint(decoded)
-				continue
-			case planKindInt64:
-				var decoded int64
-				if decoded, err = d.reader.DecodeInt64(); err != nil {
-					return err
-				}
-
-				value.Field(field.index).SetInt(decoded)
-				continue
-			case planKindString:
-				var decoded string
-				if decoded, err = d.reader.DecodeString(); err != nil {
-					return err
-				}
-
-				value.Field(field.index).SetString(decoded)
-				continue
-			case planKindBool:
-				var decoded bool
-				if decoded, err = d.reader.DecodeBool(); err != nil {
-					return err
-				}
-
-				value.Field(field.index).SetBool(decoded)
-				continue
-			case planKindFloat64:
-				var decoded float64
-				if decoded, err = d.reader.DecodeFloat64(); err != nil {
-					return err
-				}
-
-				value.Field(field.index).SetFloat(decoded)
-				continue
-			case planKindUint:
-				var decoded uint64
-				if decoded, err = d.reader.DecodeUint64(); err != nil {
-					return err
-				}
-
-				var target = value.Field(field.index)
-				if target.OverflowUint(decoded) {
-					return d.reader.fail(ErrOverflow)
-				}
-
-				target.SetUint(decoded)
-				continue
-			case planKindInt:
-				var decoded int64
-				if decoded, err = d.reader.DecodeInt64(); err != nil {
-					return err
-				}
-
-				var target = value.Field(field.index)
-				if target.OverflowInt(decoded) {
-					return d.reader.fail(ErrOverflow)
-				}
-
-				target.SetInt(decoded)
-				continue
-			case planKindFloat32:
-				if err = d.decodeFloat32Value(value.Field(field.index)); err != nil {
-					return err
-				}
-
-				continue
+			if err = d.decodeScalarFieldSlow(value.Field(field.index), field.decodeKind); err != nil {
+				return err
 			}
+
+			continue
 		}
 
 		var childPlan = field.plan
@@ -4578,20 +4513,8 @@ func (d *reflectedDecoder) decodeStructGeneric(value reflect.Value, fields []ref
 
 	if tag >= 0x80 && tag <= 0x8f {
 		count = uint32(tag & 0x0f)
-	} else if tag == 0xde {
-		if err = d.reader.readStreamBytes("decode map header", s.scratch[:2], true); err != nil {
-			return 0, false, err
-		}
-
-		count = uint32(binary.BigEndian.Uint16(s.scratch[:2]))
-	} else if tag == 0xdf {
-		if err = d.reader.readStreamBytes("decode map header", s.scratch[:4], true); err != nil {
-			return 0, false, err
-		}
-
-		count = binary.BigEndian.Uint32(s.scratch[:4])
-	} else {
-		return 0, false, d.reader.fail(readTypeError(tag))
+	} else if count, err = d.readMapHeaderGenericSlow(s, tag); err != nil {
+		return 0, false, err
 	}
 
 	d.started = true
@@ -4794,14 +4717,8 @@ func (d *reflectedDecoder) decodeStructGeneric(value reflect.Value, fields []ref
 				}
 
 				if valTag == 0xca {
-					if err = d.reader.readStreamBytes("decode float64", s.scratch[:4+extra], true); err != nil {
+					if nextTag, hasTag, err = d.decodeStructGenericFloat32AsFloat64(s, value.Field(field.index), extra); err != nil {
 						return 0, false, err
-					}
-
-					value.Field(field.index).SetFloat(float64(math.Float32frombits(binary.BigEndian.Uint32(s.scratch[:4]))))
-					if extra == 1 {
-						nextTag = s.scratch[4]
-						hasTag = true
 					}
 
 					continue
@@ -4940,6 +4857,39 @@ func (d *reflectedDecoder) decodeStructGeneric(value reflect.Value, fields []ref
 		hasTag = false
 	}
 	return nextTag, hasTag, nil
+}
+
+func (d *reflectedDecoder) readMapHeaderGenericSlow(s *readerState, tag byte) (count uint32, err error) {
+	if tag == 0xde {
+		if err = d.reader.readStreamBytes("decode map header", s.scratch[:2], true); err != nil {
+			return 0, err
+		}
+
+		return uint32(binary.BigEndian.Uint16(s.scratch[:2])), nil
+	}
+
+	if tag == 0xdf {
+		if err = d.reader.readStreamBytes("decode map header", s.scratch[:4], true); err != nil {
+			return 0, err
+		}
+
+		return binary.BigEndian.Uint32(s.scratch[:4]), nil
+	}
+
+	return 0, d.reader.fail(readTypeError(tag))
+}
+
+func (d *reflectedDecoder) decodeStructGenericFloat32AsFloat64(s *readerState, target reflect.Value, extra int) (outTag byte, outHasTag bool, err error) {
+	if err = d.reader.readStreamBytes("decode float64", s.scratch[:4+extra], true); err != nil {
+		return 0, false, err
+	}
+
+	target.SetFloat(float64(math.Float32frombits(binary.BigEndian.Uint32(s.scratch[:4]))))
+	if extra == 1 {
+		return s.scratch[4], true, nil
+	}
+
+	return 0, false, nil
 }
 
 func (d *reflectedDecoder) decodeStringSliceGenericField(dst *[]string, depth int, hasTag bool, tag byte, trailingNext bool) (outTag byte, outHasTag bool, err error) {

@@ -974,29 +974,14 @@ func (r *Reader) readStringPayloadTagged(tag byte) (value []byte, err error) {
 	var length uint64
 	if tag >= 0xa0 && tag <= 0xbf {
 		length = uint64(tag & 0x1f)
-	} else {
-		switch tag {
-		case 0xd9:
-			if err = r.readScalarBody("decode string", 2); err != nil {
-				return nil, err
-			}
-
-			length = uint64(r.state.scratch[1])
-		case 0xda:
-			if err = r.readScalarBody("decode string", 3); err != nil {
-				return nil, err
-			}
-
-			length = uint64(binary.BigEndian.Uint16(r.state.scratch[1:3]))
-		case 0xdb:
-			if err = r.readScalarBody("decode string", 5); err != nil {
-				return nil, err
-			}
-
-			length = uint64(binary.BigEndian.Uint32(r.state.scratch[1:5]))
-		default:
-			return nil, r.fail(readTypeError(tag))
+	} else if tag == 0xd9 {
+		if err = r.readScalarBody("decode string", 2); err != nil {
+			return nil, err
 		}
+
+		length = uint64(r.state.scratch[1])
+	} else if length, err = r.readStringHeaderWide(tag); err != nil {
+		return nil, err
 	}
 
 	if length > r.state.limits.MaxPayloadBytes {
@@ -1066,6 +1051,25 @@ func (r *Reader) readStringPayloadTagged(tag byte) (value []byte, err error) {
 	}
 
 	return r.readStreamingPayload("decode string", int(length))
+}
+
+func (r *Reader) readStringHeaderWide(tag byte) (length uint64, err error) {
+	switch tag {
+	case 0xda:
+		if err = r.readScalarBody("decode string", 3); err != nil {
+			return 0, err
+		}
+
+		return uint64(binary.BigEndian.Uint16(r.state.scratch[1:3])), nil
+	case 0xdb:
+		if err = r.readScalarBody("decode string", 5); err != nil {
+			return 0, err
+		}
+
+		return uint64(binary.BigEndian.Uint32(r.state.scratch[1:5])), nil
+	default:
+		return 0, r.fail(readTypeError(tag))
+	}
 }
 
 // DecodeBytes returns owned binary contents within MaxPayloadBytes.
