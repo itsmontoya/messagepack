@@ -5353,5 +5353,88 @@ func TestReaderOvernightCoverageExpansion(t *testing.T) {
 		if v, p, n, err := r.decodeFloat64FromReaderBuf(bytes.NewReader(nil), &buf, 0, 9); err != nil || v != 4.25 || p != 9 || n != 9 {
 			t.Fatalf("decodeFloat64FromReaderBuf 0xcb = (%v, %d, %d, %v)", v, p, n, err)
 		}
+
+		// readNullableBytes edge cases: empty with non-nil dst, generic partial read, bin32 trunc, eof, streaming.
+		var (
+			dstCap   = make([]byte, 0, 8)
+			bigBin32 = append([]byte{0xc6, 0, 0, 0, 0}, bytes.Repeat([]byte{0x55}, payloadBufferSize+12)...)
+		)
+
+		binary.BigEndian.PutUint32(bigBin32[1:5], uint32(payloadBufferSize+12))
+		r = NewReader(&decoderTestReader{data: []byte{0xc4, 0}})
+		if b, isNil, err := r.readNullableBytes(dstCap); err != nil || isNil || len(b) != 0 {
+			t.Fatalf("readNullableBytes empty dst = (%v, %v, %v)", b, isNil, err)
+		}
+
+		r = NewReader(&decoderTestReader{data: []byte{0xc4, 3, 'a', 'b', 'c'}, maxRead: 5})
+		if b, isNil, err := r.readNullableBytes(dstCap); err != nil || isNil || string(b) != "abc" {
+			t.Fatalf("readNullableBytes generic fast = (%q, %v, %v)", b, isNil, err)
+		}
+
+		r = NewReader(&decoderTestReader{data: []byte{0xc4}, maxRead: 1})
+		if _, _, err := r.readNullableBytes(nil); err == nil {
+			t.Fatalf("readNullableBytes trunc bin8 len expected error")
+		}
+
+		r = NewReader(&decoderTestReader{data: []byte{}, maxRead: 1})
+		if _, _, err := r.readNullableBytes(nil); err == nil {
+			t.Fatalf("readNullableBytes empty reader expected error")
+		}
+
+		r = NewReader(&decoderTestReader{data: []byte{0xc6, 0, 0}, maxRead: 1})
+		if _, _, err := r.readNullableBytes(nil); err == nil {
+			t.Fatalf("readNullableBytes trunc bin32 len expected error")
+		}
+
+		r = NewReader(&decoderTestReader{data: bigBin32, maxRead: 4096})
+		if err := r.SetLimits(ReaderLimits{MaxPayloadBytes: payloadBufferSize + 64}); err != nil {
+			t.Fatalf("SetLimits = %v", err)
+		}
+
+		if b, isNil, err := r.readNullableBytes(nil); err != nil || isNil || len(b) != payloadBufferSize+12 {
+			t.Fatalf("readNullableBytes streaming = (len %d, %v, %v)", len(b), isNil, err)
+		}
+
+		r = NewReader(&decoderTestReader{data: []byte{0xc4, 2, 'x'}, maxRead: 1})
+		r.state.eof = true
+		if _, _, err := r.readNullableBytesPayload(2, nil); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("readNullableBytesPayload eof = %v, want io.ErrUnexpectedEOF", err)
+		}
+
+		// Direct helper edge checks: decodeTaggedSignedInt64Fast, readUint16/32 header, decodeStringSliceGeneric str32 trunc.
+		if _, _, ok := decodeTaggedUint64Fast(0xcc, nil); ok {
+			t.Fatalf("decodeTaggedUint64Fast empty expected false")
+		}
+
+		if v, step, ok := decodeTaggedSignedInt64Fast(0xd1, []byte{0x01, 0x02}); !ok || step != 3 || v != 0x0102 {
+			t.Fatalf("decodeTaggedSignedInt64Fast 0xd1 = (%d, %d, %v)", v, step, ok)
+		}
+
+		var u16 = []byte{0x01, 0x02}
+		if v, step, err := decodeTaggedUint64Bytes(0xcd, u16); err != nil || v != 0x0102 || step != 2 {
+			t.Fatalf("decodeTaggedUint64Bytes 0xcd = (%d, %d, %v)", v, step, err)
+		}
+
+		var u32 = []byte{0x00, 0x00, 0x01, 0x02}
+		if v, step, err := decodeTaggedUint64Bytes(0xce, u32); err != nil || v != 0x0102 || step != 4 {
+			t.Fatalf("decodeTaggedUint64Bytes 0xce = (%d, %d, %v)", v, step, err)
+		}
+
+		var str32Trunc = []byte{0x91, 0xdb, 0x00, 0x00}
+		if err := NewDecoder(&decoderTestReader{data: str32Trunc, maxRead: 1}).Decode(new([]string)); err == nil {
+			t.Fatalf("str32Trunc expected error")
+		}
+
+		// batchSource mismatched concrete reader checks.
+		r = NewReader(&decoderTestReader{data: []byte{0xa1, 'x'}})
+		r.state.kind = readerKindBytesBuffer
+		if _, _, ok := r.batchSource(); ok {
+			t.Fatalf("batchSource mismatched buffer expected false")
+		}
+
+		r.state.kind = readerKindBytesReader
+		if _, _, ok := r.batchSource(); ok {
+			t.Fatalf("batchSource mismatched reader expected false")
+		}
 	})
 }

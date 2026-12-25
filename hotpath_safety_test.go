@@ -7619,7 +7619,7 @@ func TestCodecOvernightCoverageExpansion(t *testing.T) {
 			calls     int
 			failOn2nd = safetyFuncWriter(func(p []byte) (int, error) {
 				calls++
-				if calls >= 1 {
+				if calls >= 2 {
 					return 0, errors.New("boom")
 				}
 
@@ -7634,6 +7634,69 @@ func TestCodecOvernightCoverageExpansion(t *testing.T) {
 		calls = 0
 		if err := NewEncoder(failOn2nd).Encode(stagedPayload{B: bigBytes}); err == nil {
 			t.Fatalf("expected error on staged bytes prefix write")
+		}
+
+		// Trigger flushAndGrowBuffer on int value inside encodeBufferMapStringAny.
+		var (
+			tightMap = make(map[string]any, 40)
+			encBuf   bytes.Buffer
+		)
+
+		for index := 0; index < 40; index++ {
+			tightMap[fmt.Sprintf("k%02d-%s", index, strings.Repeat("m", index*3))] = index
+		}
+
+		if err := NewEncoder(&encBuf).Encode(tightMap); err != nil {
+			t.Fatalf("tightMap Encode = %v", err)
+		}
+
+		// Empty nested struct when buffer has 0 bytes left.
+		type emptySub struct{}
+		type withEmpty struct {
+			A string
+			E emptySub
+		}
+
+		if err := NewEncoder(&encBuf).Encode(withEmpty{A: strings.Repeat("a", 60)}); err != nil {
+			t.Fatalf("withEmpty Encode = %v", err)
+		}
+
+		// DecodeStructGeneric remainingVisits=0 at key entry, plus nested uninitialized childPlan.
+		type freshChild struct {
+			Z int64
+		}
+
+		type freshParent struct {
+			C freshChild
+		}
+
+		var (
+			freshWire = append(appendSafetyString(appendSafetyMapHeader(nil, 1), "C"), append(appendSafetyString(appendSafetyMapHeader(nil, 1), "Z"), 0x09)...)
+			gotParent freshParent
+		)
+
+		if err := NewDecoder(&decoderTestReader{data: freshWire, maxRead: 3}).Decode(&gotParent); err != nil || gotParent.C.Z != 9 {
+			t.Fatalf("freshParent generic = (%+v, %v)", gotParent, err)
+		}
+
+		// DecodeNil error paths inside decoder helpers via non-nil byte.
+		var (
+			badNil  = []byte{0x01}
+			gotMap  map[string]int64
+			gotSlc  []int64
+			gotByte []byte
+		)
+
+		if err := NewDecoder(bytes.NewReader(badNil)).Decode(&gotMap); err == nil {
+			t.Fatalf("expected error decoding 0x01 into map[string]int64")
+		}
+
+		if err := NewDecoder(bytes.NewReader(badNil)).Decode(&gotSlc); err == nil {
+			t.Fatalf("expected error decoding 0x01 into []int64")
+		}
+
+		if err := NewDecoder(bytes.NewReader(badNil)).Decode(&gotByte); err == nil {
+			t.Fatalf("expected error decoding 0x01 into []byte")
 		}
 
 		// encodeBufferMapAnyRevalidate with nil writer state.
